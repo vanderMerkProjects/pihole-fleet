@@ -16,7 +16,7 @@ import { PiholeApiError } from '../pihole/client.js';
 import type { BackupsConfig } from './config.js';
 import { decrypt, encrypt } from './crypto.js';
 import { type Destination, LocalDestination, S3Destination, WebDavDestination } from './destinations.js';
-import { type BackupReason, buildName, canonicalName, instanceSlug, parseName, reasonClass } from './naming.js';
+import { type BackupReason, buildName, canonicalName, instanceSlug, newBackupId, parseName, reasonClass } from './naming.js';
 
 export interface RestoreParts {
   config: boolean;
@@ -122,7 +122,7 @@ export class BackupService {
         }
         const encrypted = Boolean(this.cfg.passphrase);
         const data = this.cfg.passphrase ? encrypt(zip, this.cfg.passphrase) : zip;
-        const name = buildName({ instanceSlug: instanceSlug(instance), time: new Date(), reason, encrypted });
+        const name = buildName({ instanceSlug: instanceSlug(instance), time: new Date(), reason, encrypted, id: newBackupId() });
         await Promise.all(
           destinations.map(async (d) => {
             try {

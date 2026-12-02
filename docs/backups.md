@@ -65,7 +65,9 @@ Credentials never reach the browser; the Backups page shows destination ids and 
 Use a dedicated bucket prefix or folder for backups; retention and the backup list only look at their own
 `<instance>/` folders, but a dedicated place keeps listings fast. An instance name that is already a
 lowercase folder-safe name (`pihole1`) is used as is; any other name gets a short hash appended
-(`Pi Hole` → `pi-hole-1a2b3c`), so two instances never share a folder.
+(`Pi Hole` → `pi-hole-1a2b3c`), so two instances never share a folder. Each archive is named
+`<time>-<id>__<reason>.zip` (`.zip.enc` when encrypted), where the id is random per backup, so two
+backups taken in the same second never overwrite each other.
 
 **SMB / NFS**: mount the share on the Docker host (or as a Docker volume with the `cifs`/`nfs` driver) and point a
 `local` destination at it — more reliable than an SMB client inside the app.

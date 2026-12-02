@@ -1,7 +1,9 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 
-// Backup object names: `<instance-slug>/<YYYYMMDDTHHMMSSZ>__<reason>.zip[.enc]`
-// (below the destination's own prefix). Names coming from clients are parsed
+// Backup object names: `<instance-slug>/<YYYYMMDDTHHMMSSZ>-<id>__<reason>.zip[.enc]`
+// (below the destination's own prefix). The id is random per attempt, so two
+// backups of one instance in the same second never overwrite each other.
+// Names without an id (from earlier versions) are still recognized. Names coming from clients are parsed
 // with this exact pattern and rebuilt from the parsed parts, so a request can
 // only ever address a backup object, never an arbitrary path or key.
 
@@ -12,10 +14,13 @@ export interface BackupName {
   time: Date;
   reason: BackupReason;
   encrypted: boolean;
+  // Per-attempt id (8 hex characters); absent in names from earlier versions.
+  id?: string;
 }
 
 const SLUG = /^[a-z0-9][a-z0-9._-]{0,63}$/;
-const NAME = /^([a-z0-9][a-z0-9._-]{0,63})\/(\d{8}T\d{6}Z)__(manual|scheduled|pre-sync-[a-z0-9][a-z0-9-]{0,62})\.zip(\.enc)?$/;
+const ID = /^[0-9a-f]{8}$/;
+const NAME = /^([a-z0-9][a-z0-9._-]{0,63})\/(\d{8}T\d{6}Z)(-[0-9a-f]{8}|)__(manual|scheduled|pre-sync-[a-z0-9][a-z0-9-]{0,62})\.zip(\.enc)?$/;
 
 // Instance name → folder name (lowercase, safe characters only). A name that
 // already is a valid slug is used as is; any other name gets a short hash of
@@ -42,18 +47,26 @@ function parseStamp(s: string): Date {
   return new Date(iso);
 }
 
+// A fresh per-attempt id for buildName.
+export function newBackupId(): string {
+  return randomBytes(4).toString('hex');
+}
+
 export function buildName(n: BackupName): string {
   if (!SLUG.test(n.instanceSlug)) throw new Error('Invalid instance slug');
-  return `${n.instanceSlug}/${stamp(n.time)}__${n.reason}.zip${n.encrypted ? '.enc' : ''}`;
+  if (n.id !== undefined && !ID.test(n.id)) throw new Error('Invalid backup id');
+  const id = n.id === undefined ? '' : `-${n.id}`;
+  return `${n.instanceSlug}/${stamp(n.time)}${id}__${n.reason}.zip${n.encrypted ? '.enc' : ''}`;
 }
 
 export function parseName(key: string): BackupName | null {
   const m = NAME.exec(key);
   if (!m) return null;
-  const [, slug = '', ts = '', reason = '', enc] = m;
+  const [, slug = '', ts = '', dashId = '', reason = '', enc] = m;
+  const id = dashId.slice(1);
   const time = parseStamp(ts);
   if (Number.isNaN(time.getTime())) return null;
-  return { instanceSlug: slug, time, reason: reason as BackupReason, encrypted: Boolean(enc) };
+  return { instanceSlug: slug, time, reason: reason as BackupReason, encrypted: Boolean(enc), ...(id ? { id } : {}) };
 }
 
 // Validates a client-supplied name and returns the canonical form.

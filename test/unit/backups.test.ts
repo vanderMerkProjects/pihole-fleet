@@ -20,6 +20,16 @@ describe('backup names', () => {
     }
   });
 
+  it('carries a per-attempt id and still reads names without one', () => {
+    const name = buildName({ instanceSlug: 'pi-1', time: new Date('2026-12-02T10:11:12Z'), reason: 'manual', encrypted: false, id: '0a1b2c3d' });
+    expect(name).toBe('pi-1/20261202T101112Z-0a1b2c3d__manual.zip');
+    expect(parseName(name)).toMatchObject({ id: '0a1b2c3d', reason: 'manual' });
+    expect(canonicalName(name)).toBe(name);
+    expect(canonicalName('pi-1/20261202T101112Z__manual.zip')).toBe('pi-1/20261202T101112Z__manual.zip');
+    expect(canonicalName('pi-1/20261202T101112Z-XYZ__manual.zip')).toBeNull();
+    expect(() => buildName({ instanceSlug: 'pi-1', time: new Date(), reason: 'manual', encrypted: false, id: '../x' })).toThrow();
+  });
+
   it('makes safe folder names from instance names, distinct for distinct names', () => {
     expect(instanceSlug('pihole1')).toBe('pihole1');
     expect(instanceSlug('Raspberry Pi #2')).toMatch(/^raspberry-pi-2-[0-9a-f]{6}$/);
@@ -114,6 +124,18 @@ describe('backup service (local destination)', () => {
       expect(statSync(join(dir, 'a', files.at(0) ?? '')).mode & 0o777).toBe(0o600);
     }
   }, 20_000);
+
+  it('keeps every backup taken in the same second, also when they run at once', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'pf-bk-'));
+    const svc = service(dir, { BACKUP_KEEP_LAST: '10' });
+    const runs = await Promise.all([svc.backup(['a'], 'manual'), svc.backup(['a'], 'manual'), svc.backup(['a'], 'manual')]);
+    for (const run of runs) expect(run.results.every((r) => r.ok)).toBe(true);
+    const names = runs.flatMap((run) => run.results.map((r) => r.name));
+    expect(new Set(names).size).toBe(3);
+    const files = readdirSync(join(dir, 'a'));
+    expect(files.filter((f) => f.endsWith('.zip'))).toHaveLength(3);
+    expect(files.some((f) => f.endsWith('.tmp'))).toBe(false);
+  });
 
   it('reports instances that refuse exports, and encrypts when a passphrase is set', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'pf-bk-'));

@@ -5,6 +5,7 @@
 //            Cloudflare R2, Garage, rclone, …)
 //  - webdav: Nextcloud, ownCloud, most NAS boxes, rclone, …
 
+import { randomBytes } from 'node:crypto';
 import { chmod, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { AwsV4Signer } from 'aws4fetch';
@@ -90,12 +91,18 @@ export class LocalDestination implements Destination {
     const folder = join(this.dir, name.split('/').at(0) ?? '');
     // eslint-disable-next-line security/detect-non-literal-fs-filename -- configured backup dir + validated name
     await mkdir(folder, { recursive: true, mode: 0o700 });
-    const tmp = `${target}.tmp`;
-    // Archives contain password hashes: owner-only.
-    // eslint-disable-next-line security/detect-non-literal-fs-filename -- configured backup dir + validated name
-    await writeFile(tmp, data, { mode: 0o600 });
-    // eslint-disable-next-line security/detect-non-literal-fs-filename -- configured backup dir + validated name
-    await rename(tmp, target);
+    // A temp name of its own per write, so concurrent writes never share one.
+    const tmp = `${target}.${randomBytes(6).toString('hex')}.tmp`;
+    try {
+      // Archives contain password hashes: owner-only.
+      // eslint-disable-next-line security/detect-non-literal-fs-filename -- configured backup dir + validated name
+      await writeFile(tmp, data, { mode: 0o600 });
+      // eslint-disable-next-line security/detect-non-literal-fs-filename -- configured backup dir + validated name
+      await rename(tmp, target);
+    } catch (err) {
+      await rm(tmp, { force: true });
+      throw err;
+    }
     // eslint-disable-next-line security/detect-non-literal-fs-filename -- configured backup dir + validated name
     await chmod(target, 0o600).catch(() => undefined);
   }

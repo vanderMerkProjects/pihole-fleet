@@ -167,7 +167,7 @@ describe('backups', () => {
     const run = await runJob(app, job.id);
     expect(run.status, JSON.stringify(run)).toBe('ok');
     expect(run.backups?.map((b) => [b.instance, b.ok])).toEqual([[B.name, true]]);
-    expect(run.backups?.at(0)?.name).toMatch(new RegExp(`__pre-sync-${job.id}\\.zip\\.enc$`));
+    expect(run.backups?.at(0)?.name).toMatch(new RegExp(`-[0-9a-f]{8}__pre-sync-${job.id}\\.zip\\.enc$`));
     await api(app, 'POST', `/api/sync/jobs/${job.id}/delete`, {});
   });
 
