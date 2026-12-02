@@ -28,7 +28,9 @@ using it. Every backup is written to **all** destinations unless you pick some.
 
 With `DATA_DIR` set, **Admin → Backup settings** (also linked from the Backups page) adds, edits and removes
 destinations and sets the schedule, the instances to back up and retention. A destination is saved only after a
-test: the app writes, lists and deletes a small file (`.pihole-fleet-write-test`) there. Credentials are stored
+test: the app writes, lists and deletes a small file (`.pihole-fleet-write-test`) there. A folder must
+already exist in the container (mount your share or disk first), so a typo can't send backups into the
+container's own file system, where the next image update would lose them. Credentials are stored
 in `DATA_DIR/app-settings.json` (owner-only) and never shown again; leave a credential field empty to keep the
 stored one. A stored WebDAV password is kept only while the server and username stay the same, so it is never
 sent to another server.

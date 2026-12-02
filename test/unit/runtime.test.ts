@@ -789,10 +789,15 @@ describe('Backup settings page', () => {
     expect(v.schedule).toEqual({ source: 'default', value: { type: 'manual' } });
   });
 
-  it('adds a folder only after writing to it, and leaves no test file behind', async () => {
+  it('adds an existing folder only after writing to it, and leaves no test file behind', async () => {
     const folder = tempDir();
     const add = (json: unknown) => c.req('/api/admin/backups/destinations', { method: 'POST', json });
     expect((await add({ id: 'nas', type: 'local', path: 'relative/dir' })).status).toBe(400);
+    // A folder that isn't there (a typo, or a share not mounted) is refused, not created.
+    const missing = await add({ id: 'nas', type: 'local', path: join(folder, 'not-mounted') });
+    expect(missing.status).toBe(400);
+    expect(await error(missing)).toMatch(/not a folder/);
+    expect(readdirSync(folder)).toEqual([]);
     expect((await add({ id: 'local', type: 'local', path: folder })).status).toBe(409);
     expect((await add({ id: 'nas', type: 'local', path: folder })).status).toBe(200);
     expect(readdirSync(folder)).toEqual([]);

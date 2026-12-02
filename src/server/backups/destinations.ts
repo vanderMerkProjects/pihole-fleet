@@ -152,10 +152,13 @@ export class LocalDestination implements Destination {
     await rm(this.path(name), { force: true });
   }
 
+  // The folder must exist already: one created here by a typo would live in
+  // the container's own file system and be lost with the next image update.
   async probe(): Promise<void> {
     const marker = join(this.dir, PROBE_NAME);
     // eslint-disable-next-line security/detect-non-literal-fs-filename -- configured backup dir
-    await mkdir(this.dir, { recursive: true, mode: 0o700 });
+    const isDir = await stat(this.dir).then((st) => st.isDirectory(), () => false);
+    if (!isDir) throw new Error(`${this.dir} is not a folder in the container. Mount your share or disk there first.`);
     // eslint-disable-next-line security/detect-non-literal-fs-filename -- configured backup dir + fixed name
     await writeFile(marker, PROBE_DATA, { mode: 0o600 });
     try {
