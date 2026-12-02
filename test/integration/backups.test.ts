@@ -11,6 +11,7 @@ import { createApp } from '../../src/server/app.js';
 import { loadConfig, parsePiholeInstances } from '../../src/server/config.js';
 import { PiholeClient } from '../../src/server/pihole/client.js';
 import type { BackupRun, BackupsOverview, SyncJobView, SyncOverview, SyncRun } from '../../src/shared/types.js';
+import { waitReady } from './ready.js';
 
 const INSTANCES =
   process.env.PF_TEST_INSTANCES ??
@@ -65,18 +66,6 @@ async function api<R>(app: TestApp, method: string, path: string, body?: unknown
   return (text ? JSON.parse(text) : undefined) as R;
 }
 
-async function waitReady(c: PiholeClient) {
-  const deadline = Date.now() + 120_000;
-  for (;;) {
-    try {
-      await c.getBlocking();
-      return;
-    } catch (err) {
-      if (Date.now() > deadline) throw err;
-      await new Promise((r) => setTimeout(r, 1000));
-    }
-  }
-}
 
 async function runJob(app: TestApp, id: string): Promise<SyncRun> {
   const since = new Date().toISOString();

@@ -11,6 +11,7 @@ import { createApp } from '../../src/server/app.js';
 import { loadConfig, parsePiholeInstances } from '../../src/server/config.js';
 import { PiholeClient } from '../../src/server/pihole/client.js';
 import type { SyncJobView, SyncOverview, SyncRun } from '../../src/shared/types.js';
+import { waitReady } from './ready.js';
 
 const INSTANCES =
   process.env.PF_TEST_INSTANCES ??
@@ -83,19 +84,6 @@ const domainJob = (extra: Record<string, unknown>) => ({
   ...extra,
 });
 
-// FTL may still be restarting from an earlier suite's config change.
-async function waitReady(c: PiholeClient) {
-  const deadline = Date.now() + 120_000;
-  for (;;) {
-    try {
-      await c.getBlocking();
-      return;
-    } catch (err) {
-      if (Date.now() > deadline) throw err;
-      await new Promise((r) => setTimeout(r, 1000));
-    }
-  }
-}
 
 beforeAll(async () => {
   await Promise.all([waitReady(A), waitReady(B)]);

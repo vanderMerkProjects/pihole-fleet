@@ -10,6 +10,7 @@ import { createApp } from '../../src/server/app.js';
 import { loadConfig, parsePiholeInstances } from '../../src/server/config.js';
 import { PiholeClient } from '../../src/server/pihole/client.js';
 import type { DnsRecordEntry, DomainEntry, ListEntry, Matrix, SettingsDiff } from '../../src/shared/types.js';
+import { waitReady } from './ready.js';
 
 const INSTANCES =
   process.env.PF_TEST_INSTANCES ??
@@ -60,18 +61,6 @@ async function cleanup() {
   }
 }
 
-async function waitReady(c: PiholeClient) {
-  const deadline = Date.now() + 120_000;
-  for (;;) {
-    try {
-      await c.getBlocking();
-      return;
-    } catch (err) {
-      if (Date.now() > deadline) throw err;
-      await new Promise((r) => setTimeout(r, 2000));
-    }
-  }
-}
 
 beforeAll(async () => {
   await Promise.all([waitReady(A), waitReady(B)]);
