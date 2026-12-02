@@ -62,6 +62,14 @@ docker run -d --name pihole-fleet -p 8080:8080 \
 Open http://localhost:8080. For Compose, see [`docker-compose.yml`](docker-compose.yml)
 and [`.env.example`](.env.example).
 
+### Behind Traefik, built from source (e.g. Portainer)
+
+[`deploy/docker-compose.traefik.yml`](deploy/docker-compose.traefik.yml) builds the image from the
+repository and publishes it through an existing Traefik with the Docker provider. In Portainer:
+*Stacks → Add stack → Repository*, compose path `deploy/docker-compose.traefik.yml`, then set the
+variables listed at the top of that file (router rule, Traefik network, cert resolver) plus the app
+settings from `.env.example` as stack environment variables.
+
 ### Pi-hole side
 
 - **Create an app password on each Pi-hole** and use it in `PIHOLE_INSTANCES`: Settings → Web interface / API → *Configure app password*. The main admin password works too.
