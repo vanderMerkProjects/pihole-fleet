@@ -13,6 +13,32 @@ import type { AuthSettingsView, InstanceView, MeResponse } from '../../src/share
 
 const CODE = 'ABCD-EFGH-JKMN';
 
+// A stand-in identity provider: openid-client itself is tested upstream (and
+// refuses plain-http issuers). The authorization code is the email that signs
+// in, so a test chooses who comes back from the provider.
+vi.mock('openid-client', () => {
+  let n = 0;
+  const random = () => `r${String(++n)}`;
+  return {
+    discovery: async (issuer: URL) => ({ issuer: issuer.href }),
+    randomPKCECodeVerifier: random,
+    randomState: random,
+    randomNonce: random,
+    calculatePKCECodeChallenge: async (v: string) => `c-${v}`,
+    buildAuthorizationUrl: (config: { issuer: string }, p: Record<string, string>) => {
+      const url = new URL('authorize', config.issuer);
+      for (const [k, v] of Object.entries(p)) url.searchParams.set(k, v);
+      return url;
+    },
+    authorizationCodeGrant: async (_c: unknown, callback: URL, checks: { expectedState: string }) => {
+      if (callback.searchParams.get('state') !== checks.expectedState) throw new Error('state mismatch');
+      const email = callback.searchParams.get('code') ?? '';
+      return { access_token: 'at', claims: () => ({ sub: email, email, email_verified: true, groups: [] }) };
+    },
+    fetchUserInfo: async () => ({}),
+  };
+});
+
 // Minimal fake Pi-hole: sign-in, blocking state, sign-out.
 let fake: Server;
 let fakeUrl = '';
@@ -260,6 +286,87 @@ describe('Sign-in and Instances pages', () => {
     expect(view.oidc.source).toBeNull();
     expect(view.oidc.pending).toMatchObject({ issuer: 'https://idp.example.com', allowedEmails: ['me@example.com'], clientSecretSet: true });
     expect((await c.me()).methods.oidc).toBeNull();
+  });
+
+  it('switches SSO on after a successful test sign-in, and keeps it off otherwise', async () => {
+    // Starts a test sign-in as the signed-in admin and comes back from the
+    // provider as `email`; returns where the callback sends the browser.
+    const testAs = async (email: string, between?: () => Promise<void>) => {
+      const res = await c.req('/auth/oidc/test', { method: 'POST', json: {} });
+      expect(res.status).toBe(200);
+      const state = new URL(((await res.json()) as { url: string }).url).searchParams.get('state') ?? '';
+      await between?.();
+      const back = await c.req(`/auth/oidc/callback?code=${encodeURIComponent(email)}&state=${state}`);
+      return back.headers.get('location');
+    };
+    const view = async () => (await (await c.req('/api/admin/auth')).json()) as AuthSettingsView;
+    const pending = (await view()).oidc.pending;
+    expect(pending).not.toBeNull();
+    const input = { ...pending, clientSecret: undefined, allowEveryone: false } as Record<string, unknown>;
+    delete input.clientSecretSet;
+
+    expect(await testAs('stranger@example.com')).toBe('/signin?oidc=denied');
+    expect(await testAs('me@example.com', async () => {
+      expect((await c.req('/api/admin/auth/oidc', { method: 'PUT', json: { ...input, label: 'Changed' } })).status).toBe(200);
+    })).toBe('/signin?oidc=changed');
+    expect((await c.me()).methods.oidc).toBeNull();
+
+    // Someone already signed in with a password stays signed in.
+    const other = new Client(app.url);
+    expect((await other.login('admin', 'new password')).status).toBe(200);
+    expect(await testAs('me@example.com')).toBe('/signin?oidc=ok');
+    const after = await view();
+    expect(after.oidc).toMatchObject({ source: 'app', pending: null, settings: { label: 'Changed', clientSecretSet: true } });
+    expect((await c.me()).methods.oidc).toEqual({ label: 'Changed' });
+    expect((await other.me()).authenticated).toBe(true);
+
+    // A real SSO sign-in now works, and only for allowed accounts.
+    const ssoLogin = async (email: string) => {
+      const user = new Client(app.url);
+      const start = await user.req('/auth/oidc/login');
+      const state = new URL(start.headers.get('location') ?? '').searchParams.get('state') ?? '';
+      const back = await user.req(`/auth/oidc/callback?code=${encodeURIComponent(email)}&state=${state}`);
+      return { user, location: back.headers.get('location') };
+    };
+    expect((await ssoLogin('stranger@example.com')).location).toBe('/login?error=denied');
+    const { user: ssoUser, location } = await ssoLogin('me@example.com');
+    expect(location).toBe('/');
+    expect(await ssoUser.me()).toMatchObject({ authenticated: true, method: 'oidc', user: 'me@example.com' });
+
+    // A new SSO configuration signs out the SSO sessions of the old one.
+    expect((await c.req('/api/admin/auth/oidc', { method: 'PUT', json: { ...input, label: 'Changed', allowedEmails: ['me@example.com', 'you@example.com'] } })).status).toBe(200);
+    expect(await testAs('you@example.com')).toBe('/signin?oidc=ok');
+    expect((await ssoUser.me()).authenticated).toBe(false);
+  });
+
+  it('signs out other password sessions on a password change, and sessions of removed methods for good', async () => {
+    const other = new Client(app.url);
+    expect((await other.login('admin', 'new password')).status).toBe(200);
+    const ok = await c.req('/api/admin/auth/local', {
+      method: 'PUT',
+      json: { username: 'admin', password: 'third password', currentPassword: 'new password' },
+    });
+    expect(ok.status).toBe(200);
+    expect((await c.me()).authenticated).toBe(true);
+    expect((await other.me()).authenticated).toBe(false);
+
+    // An SSO session ends with SSO and doesn't come back when SSO is set up again.
+    const sso = new Client(app.url);
+    const start = await sso.req('/auth/oidc/login');
+    const state = new URL(start.headers.get('location') ?? '').searchParams.get('state') ?? '';
+    await sso.req(`/auth/oidc/callback?code=me%40example.com&state=${state}`);
+    expect((await sso.me()).authenticated).toBe(true);
+    const settings = (await (await c.req('/api/admin/auth')).json()) as AuthSettingsView;
+    expect((await c.req('/api/admin/auth/oidc', { method: 'DELETE' })).status).toBe(200);
+    expect((await sso.me()).authenticated).toBe(false);
+    const again = { ...settings.oidc.settings, allowEveryone: false } as Record<string, unknown>;
+    delete again.clientSecretSet;
+    // Without a stored secret any more, the secret has to be given again.
+    expect((await c.req('/api/admin/auth/oidc', { method: 'PUT', json: { ...again, clientSecret: 'super-secret-client' } })).status).toBe(200);
+    const res = await c.req('/auth/oidc/test', { method: 'POST', json: {} });
+    const s2 = new URL(((await res.json()) as { url: string }).url).searchParams.get('state') ?? '';
+    expect((await c.req(`/auth/oidc/callback?code=me%40example.com&state=${s2}`)).headers.get('location')).toBe('/signin?oidc=ok');
+    expect((await sso.me()).authenticated).toBe(false);
   });
 
   it('switches on Cloudflare Access only for a request that comes through Access', async () => {

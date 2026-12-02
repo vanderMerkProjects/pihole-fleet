@@ -28,7 +28,7 @@ import { type BuiltApp, createApp } from './app.js';
 import { AuditLog } from './audit.js';
 import { CfAccessVerifier } from './auth/cfaccess.js';
 import type { OidcTestHooks } from './auth/index.js';
-import type { Session } from './auth/session.js';
+import type { AuthMethod, Session } from './auth/session.js';
 import {
   type AppConfig,
   type InstanceConfig,
@@ -150,7 +150,7 @@ export class Runtime implements AdminApi {
 
   private readonly oidcHooks: OidcTestHooks = {
     pending: () => (this.pendingOidc ? { config: this.pendingOidc.config, hash: this.pendingOidc.hash } : null),
-    promote: (h, user) => this.promoteOidc(h, user),
+    promote: (h, user, keep) => this.promoteOidc(h, user, keep),
   };
 
   private build(): Express {
@@ -214,8 +214,16 @@ export class Runtime implements AdminApi {
   }
 
   // Applies a change to the stored sign-in settings, refusing one that would
-  // leave no way to sign in. Only the Auth is replaced.
-  private changeAuth(change: (auth: StoredSettings['auth']) => void, user: string, action: string, detail: string): Promise<void> {
+  // leave no way to sign in. Only the Auth is replaced. Sessions of methods
+  // that are now off are dropped (so they can't come back if the method is
+  // added again), and so are those of `revoke`, except the session `keep`.
+  private changeAuth(
+    change: (auth: StoredSettings['auth']) => void,
+    user: string,
+    action: string,
+    detail: string,
+    signOut: { revoke: AuthMethod[]; keep?: Session | null } = { revoke: [] }
+  ): Promise<void> {
     return this.queue(async () => {
       const file = this.requireFile();
       const next = structuredClone(this.stored ?? emptySettings());
@@ -228,6 +236,14 @@ export class Runtime implements AdminApi {
       this.stored = next;
       this.merged = merged;
       this.built?.replaceAuth(merged.cfg);
+      const sessions = this.built?.auth().sessions;
+      if (sessions) {
+        const a = merged.cfg.auth;
+        if (!a.local) sessions.revokeMethod('local');
+        if (!a.oidc) sessions.revokeMethod('oidc');
+        if (!a.disabled) sessions.revokeMethod('none');
+        for (const m of signOut.revoke) sessions.revokeMethod(m, signOut.keep);
+      }
       this.audit.record(user, action, detail, []);
     });
   }
@@ -271,7 +287,8 @@ export class Runtime implements AdminApi {
       },
       session.u,
       'signin.local',
-      input.password ? 'password set' : 'username changed'
+      input.password ? 'password set' : 'username changed',
+      { revoke: ['local'], keep: session }
     );
   }
 
@@ -307,7 +324,7 @@ export class Runtime implements AdminApi {
     this.pendingOidc = null;
   }
 
-  private async promoteOidc(h: string, user: string): Promise<void> {
+  private async promoteOidc(h: string, user: string, keep: Session | null): Promise<void> {
     const pending = this.pendingOidc;
     if (!pending || pending.hash !== h) throw new Error('The SSO settings changed during the test');
     await this.changeAuth(
@@ -317,7 +334,9 @@ export class Runtime implements AdminApi {
       },
       pending.by,
       'signin.oidc',
-      `switched on after a test sign-in as ${user}`
+      `switched on after a test sign-in as ${user}`,
+      // The allowlist may have changed: other SSO sessions sign in again.
+      { revoke: ['oidc'], keep }
     );
     if (this.pendingOidc?.hash === h) this.pendingOidc = null;
   }
@@ -362,7 +381,6 @@ export class Runtime implements AdminApi {
     }
     // Switching sign-in off removes the stored methods in the same step:
     // removing the last one on its own is refused.
-    if (enabled) this.pendingOidc = null;
     await this.changeAuth(
       (auth) => {
         if (enabled) {
@@ -378,6 +396,7 @@ export class Runtime implements AdminApi {
       'signin.nologin',
       enabled ? 'no login switched on' : 'no login switched off'
     );
+    if (enabled) this.pendingOidc = null;
   }
 
   // ── Instances ─────────────────────────────────────────────────────────────

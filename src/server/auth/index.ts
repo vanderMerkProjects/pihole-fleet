@@ -26,8 +26,9 @@ const CF_HEADER = 'cf-access-jwt-assertion';
 export interface OidcTestHooks {
   // The configuration waiting for its test, with a hash identifying it.
   pending(): { config: OidcConfig; hash: string } | null;
-  // Switches the tested configuration on; `user` is the identity that passed.
-  promote(hash: string, user: string): Promise<void>;
+  // Switches the tested configuration on; `user` is the identity that passed,
+  // `keep` the tester's own session (other SSO sessions are signed out).
+  promote(hash: string, user: string, keep: Session | null): Promise<void>;
 }
 
 export interface AuthOptions {
@@ -234,6 +235,10 @@ export class Auth {
         }
         const tester = new OidcAuth(pending.config, `${this.cfg.baseUrl}/auth/oidc/callback`);
         const start = await tester.start();
+        // The URL comes from the issuer's discovery document: the browser is
+        // only sent to a web address.
+        const protocol = new URL(start.url).protocol;
+        if (protocol !== 'https:' && protocol !== 'http:') throw new Error(`authorization endpoint uses ${protocol}`);
         this.sessions.setTransient(
           res,
           OIDC_COOKIE,
@@ -302,7 +307,7 @@ export class Auth {
     try {
       const tester = new OidcAuth(waiting.config, `${this.cfg.baseUrl}/auth/oidc/callback`);
       const user = await tester.finish(new URL(req.originalUrl, this.cfg.baseUrl), pending);
-      await this.oidcTest?.promote(pending.test, user);
+      await this.oidcTest?.promote(pending.test, user, this.sessions.read(req));
       back('ok');
     } catch (err) {
       console.warn(`OIDC test sign-in failed: ${err instanceof Error ? err.message : String(err)}`);
