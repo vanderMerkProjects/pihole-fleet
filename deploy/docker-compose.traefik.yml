@@ -23,8 +23,12 @@ services:
     image: ${PF_IMAGE:-ghcr.io/vandermerkprojects/pihole-fleet:latest}
     pull_policy: ${PF_PULL_POLICY:-always}
     restart: unless-stopped
+    # Give a running sync / rolling settings change time to finish on stop.
+    stop_grace_period: 2m
     environment:
       - BASE_URL=${BASE_URL:-}
+      # Traefik terminates TLS here, so cookies are Secure unless you say otherwise.
+      - COOKIE_SECURE=${COOKIE_SECURE:-true}
       - PORT=8080
       - PIHOLE_INSTANCES=${PIHOLE_INSTANCES:-}
       - CONFIG_FILE=${CONFIG_FILE:-}
@@ -43,8 +47,10 @@ services:
       - OIDC_ALLOWED_EMAILS=${OIDC_ALLOWED_EMAILS:-}
       - OIDC_ALLOWED_GROUPS=${OIDC_ALLOWED_GROUPS:-}
       - OIDC_GROUPS_CLAIM=${OIDC_GROUPS_CLAIM:-groups}
+      - OIDC_ACCEPT_STRING_EMAIL_VERIFIED=${OIDC_ACCEPT_STRING_EMAIL_VERIFIED:-false}
       - CF_ACCESS_TEAM_DOMAIN=${CF_ACCESS_TEAM_DOMAIN:-}
       - CF_ACCESS_AUD=${CF_ACCESS_AUD:-}
+      - AUTH_DISABLED=${AUTH_DISABLED:-false}
     labels:
       - traefik.enable=true
       - traefik.docker.network=${TRAEFIK_NETWORK:-traefik}

@@ -102,7 +102,9 @@ also accept a `_FILE` variant, for example `SESSION_SECRET_FILE` or
 | `SESSION_SECRET` | Required for local and OIDC login; at least 32 characters. |
 | `ADMIN_USERNAME`, `ADMIN_PASSWORD_HASH` | Local login. `ADMIN_PASSWORD_HASH` is an argon2id hash from `hash-password.js`. In Docker Compose files and Portainer stack variables, double every `$` (`$$argon2id$$…`); `hash-password.js` prints that form too. |
 | `OIDC_ISSUER`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET` | OIDC SSO. Register the redirect URI `<BASE_URL>/auth/oidc/callback`. |
-| `OIDC_ALLOWED_EMAILS`, `OIDC_ALLOWED_GROUPS`, `OIDC_GROUPS_CLAIM` | Restrict SSO logins. |
+| `OIDC_ALLOWED_EMAILS`, `OIDC_ALLOWED_GROUPS`, `OIDC_GROUPS_CLAIM` | Restrict SSO logins. Emails only match when the provider marks them verified (`email_verified: true`). |
+| `OIDC_ACCEPT_STRING_EMAIL_VERIFIED` | Also accept `email_verified` sent as the string `"true"` (some providers, e.g. AWS Cognito). |
+| `PF_PORT`, `COOKIE_SECURE` | Compose only: host port (the container listens on 8080), and forcing `Secure` cookies (default: from `BASE_URL`; on in the Traefik compose). |
 | `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD` | Cloudflare Access JWT verification. |
 | `AUTH_DISABLED=true` | No login, for use only behind another auth layer. Writes still need the CSRF token. |
 | `SETTINGS_DIFF_IGNORE` | Extra glob patterns to hide from the settings diff (e.g. `dhcp.*`). |

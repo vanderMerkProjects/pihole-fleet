@@ -318,3 +318,14 @@ describe('stats and status', () => {
     expect(longRange.errors).toEqual({});
   });
 });
+
+describe('instance selection', () => {
+  it('rejects an explicit empty instance list instead of acting on all instances', async () => {
+    const res = await fetch(`${base}/api/domains/delete`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-csrf-token': csrf, cookie },
+      body: JSON.stringify({ keys: [`deny/exact/never.${T}.test`], instances: [] }),
+    });
+    expect(res.status).toBe(400);
+  });
+});

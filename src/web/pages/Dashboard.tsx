@@ -39,11 +39,18 @@ export function Dashboard() {
     return () => { clearInterval(t); };
   }, [load, run]);
 
+  // Always reload with the *current* range, even if it changed while a write
+  // was in flight.
+  const loadRef = useRef(load);
+  useEffect(() => {
+    loadRef.current = load;
+  }, [load]);
+
   const setBlocking = async (blocking: boolean, timer: number | null) => {
     const r = await run(() => postJson<Results>('/api/blocking', { blocking, timer }));
     if (r) {
       setResults(r.results);
-      await load();
+      await loadRef.current();
     }
   };
 

@@ -35,6 +35,8 @@ export interface OidcConfig {
   allowedEmails: string[];
   allowedGroups: string[];
   groupsClaim: string;
+  // Accept email_verified as the string "true" (some providers, e.g. AWS Cognito).
+  acceptStringEmailVerified: boolean;
 }
 
 export interface AuthConfig {
@@ -208,6 +210,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
             allowedEmails: list(env.OIDC_ALLOWED_EMAILS).map((e) => e.toLowerCase()),
             allowedGroups: list(env.OIDC_ALLOWED_GROUPS),
             groupsClaim: env.OIDC_GROUPS_CLAIM || 'groups',
+            acceptStringEmailVerified: env.OIDC_ACCEPT_STRING_EMAIL_VERIFIED === 'true',
           }
         : null,
     cfAccess: cfTeam && cfAud ? { teamDomain: normalizeTeamDomain(cfTeam), aud: cfAud } : null,

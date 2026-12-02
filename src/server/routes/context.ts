@@ -10,12 +10,12 @@ export interface Ctx {
   audit: AuditLog;
 }
 
-// The UI sends [] for "all instances"; normalise that to undefined so the fleet
-// can treat an explicit empty list as "none".
+// Omitted = all instances. An explicit list must name at least one: an empty
+// selection is a mistake to report, never a silent "everything".
 export const instancesSchema = z
   .array(z.string().min(1))
-  .optional()
-  .transform((v) => (v && v.length > 0 ? v : undefined));
+  .min(1, 'Select at least one instance')
+  .optional();
 
 export function userOf(req: Request): string {
   return req.session?.u ?? 'unknown';

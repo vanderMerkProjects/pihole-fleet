@@ -226,16 +226,42 @@ describe('cookie purposes', () => {
 });
 
 describe('login limiter', () => {
-  it('caps failed logins across all client addresses', async () => {
+  it('locks out only the failing client, not other clients', async () => {
     const { LocalAuth } = await import('../../src/server/auth/local.js');
-    const auth = new LocalAuth('admin', await hash('right password'), 2, 60_000);
-    // 2 per IP, 20 globally: rotate IPs to get past the per-IP limit.
-    for (let i = 0; i < 20; i++) expect(await auth.check(`10.0.0.${i}`, 'admin', 'wrong')).toBe('invalid');
-    expect(await auth.check('10.0.1.1', 'admin', 'right password')).toBe('rate_limited');
+    const auth = new LocalAuth('admin', await hash('right password'), 2, 60_000, 1000);
+    expect(await auth.check('10.0.0.1', 'admin', 'wrong')).toBe('invalid');
+    expect(await auth.check('10.0.0.1', 'admin', 'wrong')).toBe('invalid');
+    expect(await auth.check('10.0.0.1', 'admin', 'right password')).toBe('rate_limited');
+    // Many other failing clients don't lock the admin's address out.
+    for (let i = 2; i < 40; i++) await auth.check(`10.0.0.${i}`, 'admin', 'wrong');
+    expect(await auth.check('10.0.9.9', 'admin', 'right password')).toBe('ok');
+  });
+
+  it('throttles password checks fleet-wide, reserving before the slow check', async () => {
+    const { LocalAuth } = await import('../../src/server/auth/local.js');
+    // 3 checks per minute, 2 at a time.
+    const auth = new LocalAuth('admin', await hash('right password'), 100, 60_000, 3, 2);
+    const burst = await Promise.all(
+      Array.from({ length: 10 }, (_, i) => auth.check(`10.1.0.${i}`, 'admin', 'wrong'))
+    );
+    expect(burst.filter((r) => r === 'invalid')).toHaveLength(2); // concurrency cap
+    expect(burst.filter((r) => r === 'busy')).toHaveLength(8);
+    expect(await auth.check('10.1.1.1', 'admin', 'wrong')).toBe('invalid'); // third token
+    expect(await auth.check('10.1.1.2', 'admin', 'right password')).toBe('busy'); // bucket empty
   });
 });
 
 describe('OIDC identity resolution', () => {
+  it('accepts only a boolean true for email_verified unless opted in', async () => {
+    const { verifiedEmailOf } = await import('../../src/server/auth/oidc.js');
+    expect(verifiedEmailOf({ email: 'a@x.io', email_verified: true })).toBe('a@x.io');
+    expect(verifiedEmailOf({ email: 'a@x.io', email_verified: 'true' })).toBeUndefined();
+    expect(verifiedEmailOf({ email: 'a@x.io', email_verified: false })).toBeUndefined();
+    expect(verifiedEmailOf({ email: 'a@x.io' })).toBeUndefined();
+    expect(verifiedEmailOf({ email: 'a@x.io', email_verified: 'true' }, true)).toBe('a@x.io');
+    expect(verifiedEmailOf({ email: 'a@x.io', email_verified: 'false' }, true)).toBeUndefined();
+  });
+
   it('binds email verification to the claim set that carries the email', async () => {
     const { resolveIdentity } = await import('../../src/server/auth/oidc.js');
     // ID token email unverified; userinfo verifies a *different* address.

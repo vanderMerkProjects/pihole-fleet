@@ -9,9 +9,11 @@ const str = (v: unknown): string | undefined => (typeof v === 'string' && v ? v 
 
 // The email of a claim set, but only when that same claim set marks it
 // verified: a verification flag never vouches for an email from elsewhere.
-export function verifiedEmailOf(claims: Record<string, unknown>): string | undefined {
+// Only a boolean `true` counts, unless the provider is known to send the
+// string "true" (e.g. AWS Cognito) and the operator opted in.
+export function verifiedEmailOf(claims: Record<string, unknown>, acceptString = false): string | undefined {
   const email = str(claims.email)?.toLowerCase();
-  const verified = claims.email_verified === true || claims.email_verified === 'true';
+  const verified = claims.email_verified === true || (acceptString && claims.email_verified === 'true');
   return email && verified ? email : undefined;
 }
 
@@ -28,13 +30,15 @@ function groupsOf(claims: Record<string, unknown>, claim: string): string[] | un
 export function resolveIdentity(
   idClaims: Record<string, unknown>,
   userinfo: Record<string, unknown>,
-  groupsClaim: string
+  groupsClaim: string,
+  acceptStringVerified = false
 ): { name?: string; verifiedEmail?: string; groups: string[] } {
   const idEmail = str(idClaims.email)?.toLowerCase();
   const infoEmail = str(userinfo.email)?.toLowerCase();
   const sameAccount = !idEmail || !infoEmail || idEmail === infoEmail;
   const verifiedEmail =
-    verifiedEmailOf(idClaims) ?? (sameAccount ? verifiedEmailOf(userinfo) : undefined);
+    verifiedEmailOf(idClaims, acceptStringVerified) ??
+    (sameAccount ? verifiedEmailOf(userinfo, acceptStringVerified) : undefined);
   const groups = groupsOf(idClaims, groupsClaim) ?? groupsOf(userinfo, groupsClaim) ?? [];
   const name =
     idEmail ??
@@ -105,7 +109,7 @@ export class OidcAuth {
     const sub = typeof idClaims.sub === 'string' ? idClaims.sub : undefined;
     let userinfo: Record<string, unknown> = {};
     const needsUserinfo =
-      !verifiedEmailOf(idClaims) || own(idClaims, this.cfg.groupsClaim) === undefined || idClaims.email === undefined;
+      !verifiedEmailOf(idClaims, this.cfg.acceptStringEmailVerified) || own(idClaims, this.cfg.groupsClaim) === undefined || idClaims.email === undefined;
     if (sub && needsUserinfo) {
       try {
         userinfo = { ...(await client.fetchUserInfo(config, tokens.access_token, sub)) };
@@ -113,7 +117,7 @@ export class OidcAuth {
         /* userinfo is optional */
       }
     }
-    const id = resolveIdentity(idClaims, userinfo, this.cfg.groupsClaim);
+    const id = resolveIdentity(idClaims, userinfo, this.cfg.groupsClaim, this.cfg.acceptStringEmailVerified);
     if (!this.isAllowed(id.verifiedEmail, id.groups)) {
       throw new OidcDeniedError('This account is not allowed to use this app.');
     }

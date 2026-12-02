@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { ConfigRow, InstanceResult, SettingsDiff } from '../../shared/types.js';
 import { getJson, postJson, type Results } from '../api';
-import { ErrorBox, InstanceErrors, InstancePicker, Modal, ResultsPanel, useBusy } from '../components';
+import { ErrorBox, InstanceErrors, InstancePicker, Modal, noneSelected, requestInstances, ResultsPanel, type Selection, useBusy } from '../components';
 import { useInstances } from '../instances';
 
 interface Change {
@@ -24,7 +24,7 @@ export function Settings() {
   const [showAll, setShowAll] = useState(false);
   const [showIgnored, setShowIgnored] = useState(false);
   const [search, setSearch] = useState('');
-  const [pending, setPending] = useState<{ changes: Change[]; targets: string[] } | null>(null);
+  const [pending, setPending] = useState<{ changes: Change[]; targets: Selection } | null>(null);
   const [editing, setEditing] = useState<ConfigRow | null>(null);
   const [results, setResults] = useState<InstanceResult[] | null>(null);
   const { busy, error, run } = useBusy();
@@ -156,11 +156,11 @@ export function Settings() {
   );
 }
 
-function SetValue({ row, onClose, onNext }: { row: ConfigRow; onClose: () => void; onNext: (c: Change, targets: string[]) => void }) {
+function SetValue({ row, onClose, onNext }: { row: ConfigRow; onClose: () => void; onNext: (c: Change, targets: Selection) => void }) {
   const first = Object.values(row.values).find((v) => v !== undefined);
   const isString = typeof first === 'string';
   const [text, setText] = useState(isString ? String(first) : JSON.stringify(first, null, 1));
-  const [targets, setTargets] = useState<string[]>([]);
+  const [targets, setTargets] = useState<Selection>(null);
   const [err, setErr] = useState('');
   const next = () => {
     let value: unknown = text;
@@ -186,7 +186,7 @@ function SetValue({ row, onClose, onNext }: { row: ConfigRow; onClose: () => voi
         <InstancePicker value={targets} onChange={setTargets} />
         <div className="row gap end">
           <button type="button" onClick={onClose}>Cancel</button>
-          <button type="button" className="primary" onClick={next}>
+          <button type="button" className="primary" onClick={next} disabled={noneSelected(targets)}>
             Preview
           </button>
         </div>
@@ -202,7 +202,7 @@ function ApplyPreview({
   onDone,
 }: {
   changes: Change[];
-  targets: string[];
+  targets: Selection;
   onClose: () => void;
   onDone: (r: Results) => Promise<void>;
 }) {
@@ -211,7 +211,7 @@ function ApplyPreview({
 
   useEffect(() => {
     void run(async () => {
-      setPlan(await postJson<Plan>('/api/settings/preview', { changes, instances: targets }));
+      setPlan(await postJson<Plan>('/api/settings/preview', { changes, instances: requestInstances(targets) }));
     });
   }, [changes, targets, run]);
 
@@ -268,7 +268,7 @@ function ApplyPreview({
             className="primary"
             disabled={busy || !plan || total === 0 || plan.problems.length > 0}
             onClick={() =>
-              void run(() => postJson<Results>('/api/settings/apply', { changes, instances: targets, expected: plan?.perInstance })).then((r) => r && onDone(r))
+              void run(() => postJson<Results>('/api/settings/apply', { changes, instances: requestInstances(targets), expected: plan?.perInstance })).then((r) => r && onDone(r))
             }
           >
             {busy && plan ? 'Applying…' : `Apply ${total} change(s)`}

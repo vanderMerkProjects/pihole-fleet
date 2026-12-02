@@ -132,7 +132,12 @@ export class Auth {
       }
       const result = await this.local.check(req.ip ?? 'unknown', parsed.data.username, parsed.data.password);
       if (result === 'rate_limited') {
-        res.status(429).json({ error: 'Too many attempts — try again later' });
+        res.status(429).json({ error: 'Too many attempts from this address — try again later' });
+        return;
+      }
+      if (result === 'busy') {
+        res.set('Retry-After', '5');
+        res.status(429).json({ error: 'Too many sign-in attempts right now — try again in a few seconds' });
         return;
       }
       if (result !== 'ok') {

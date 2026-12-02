@@ -1,20 +1,20 @@
 import { useState } from 'react';
 import type { InstanceResult } from '../../shared/types.js';
 import { postJson, type Results } from '../api';
-import { ErrorBox, InstancePicker, ResultsPanel, useBusy } from '../components';
+import { ErrorBox, InstancePicker, noneSelected, requestInstances, ResultsPanel, type Selection, useBusy } from '../components';
 import { useInstances } from '../instances';
 import { GravityRunner } from './Entries';
 
 export function Tools() {
   const instances = useInstances();
   const [gravity, setGravity] = useState(false);
-  const [targets, setTargets] = useState<string[]>([]);
+  const [targets, setTargets] = useState<Selection>(null);
   const [results, setResults] = useState<InstanceResult[] | null>(null);
   const { busy, error, run } = useBusy();
 
   const restart = async () => {
     if (!window.confirm('Restart the DNS resolver on the selected instances, one at a time?')) return;
-    const r = await run(() => postJson<Results>('/api/actions/restartdns', { instances: targets }));
+    const r = await run(() => postJson<Results>('/api/actions/restartdns', { instances: requestInstances(targets) }));
     if (r) setResults(r.results);
   };
 
@@ -52,7 +52,7 @@ export function Tools() {
         <p className="muted small">Instances restart one at a time; the next waits until the previous answers again.</p>
         <div className="row gap">
           <InstancePicker value={targets} onChange={setTargets} label="Instances" />
-          <button type="button" className="danger" onClick={() => void restart()} disabled={busy}>
+          <button type="button" className="danger" onClick={() => void restart()} disabled={busy || noneSelected(targets)}>
             {busy ? 'Restarting…' : 'Restart'}
           </button>
         </div>
