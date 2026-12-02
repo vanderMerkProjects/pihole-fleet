@@ -1,0 +1,8 @@
+node_modules/
+dist/
+.env
+config.yml
+*.log
+coverage/
+.claude/
+data/

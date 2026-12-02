@@ -1,0 +1,315 @@
+// Domains, adlists, groups and clients: presence matrix, apply-to-instances,
+// delete-on-instances, and sync-from-source. All four share one adapter shape.
+
+import express, { type Router } from 'express';
+import { z } from 'zod';
+import type {
+  ClientEntry,
+  DomainEntry,
+  GroupEntry,
+  InstanceResult,
+  ListEntry,
+  PiGroup,
+} from '../../shared/types.js';
+import {
+  buildMatrix,
+  domainKey,
+  groupNames,
+  listKey,
+  namesToIds,
+  normalizeClient,
+  normalizeDomain,
+  normalizeGroup,
+  normalizeList,
+} from '../fleet/diff.js';
+import { errorResult } from '../fleet/fleet.js';
+import { field } from '../../shared/safe.js';
+import type { PiholeClient } from '../pihole/client.js';
+import { checkInstances, type Ctx, instancesSchema, mapLimit, parseBody, userOf, wrap } from './context.js';
+
+export interface Adapter<E extends object> {
+  path: string;
+  label: string;
+  schema: z.ZodType<E>;
+  keyOf: (e: E) => string;
+  compareFields: (keyof E)[];
+  usesGroups: boolean;
+  groupsOf: (e: E) => string[];
+  read: (c: PiholeClient, groups: PiGroup[]) => Promise<E[]>;
+  upsert: (c: PiholeClient, e: E, groupIds: number[]) => Promise<unknown>;
+  remove: (c: PiholeClient, entries: E[]) => Promise<void>;
+}
+
+const groupNamesSchema = z.array(z.string().min(1).max(200)).default([]);
+const comment = z.string().max(2000).nullable().default(null);
+
+const domainAdapter: Adapter<DomainEntry> = {
+  path: 'domains',
+  label: 'domain',
+  schema: z.object({
+    domain: z.string().trim().min(1).max(1000),
+    type: z.enum(['allow', 'deny']),
+    kind: z.enum(['exact', 'regex']),
+    comment,
+    groups: groupNamesSchema,
+    enabled: z.boolean().default(true),
+  }) as z.ZodType<DomainEntry>,
+  keyOf: domainKey,
+  compareFields: ['enabled', 'comment', 'groups'],
+  usesGroups: true,
+  groupsOf: (e) => e.groups,
+  read: async (c, groups) => {
+    const names = groupNames(groups);
+    return (await c.getDomains()).map((d) => normalizeDomain(d, names));
+  },
+  upsert: (c, e, ids) => c.upsertDomain({ ...e, groups: ids }),
+  remove: (c, es) => c.deleteDomains(es),
+};
+
+const listAdapter: Adapter<ListEntry> = {
+  path: 'lists',
+  label: 'list',
+  schema: z.object({
+    address: z.string().trim().min(1).max(2000),
+    type: z.enum(['block', 'allow']),
+    comment,
+    groups: groupNamesSchema,
+    enabled: z.boolean().default(true),
+  }) as z.ZodType<ListEntry>,
+  keyOf: listKey,
+  compareFields: ['enabled', 'comment', 'groups'],
+  usesGroups: true,
+  groupsOf: (e) => e.groups,
+  read: async (c, groups) => {
+    const names = groupNames(groups);
+    return (await c.getLists()).map((l) => normalizeList(l, names));
+  },
+  upsert: (c, e, ids) =>
+    c.upsertList({ address: e.address, type: e.type, comment: e.comment, groups: ids, enabled: e.enabled }),
+  remove: (c, es) => c.deleteLists(es),
+};
+
+const groupAdapter: Adapter<GroupEntry> = {
+  path: 'groups',
+  label: 'group',
+  schema: z.object({
+    name: z.string().trim().min(1).max(200),
+    comment,
+    enabled: z.boolean().default(true),
+  }) as z.ZodType<GroupEntry>,
+  keyOf: (g) => g.name,
+  compareFields: ['enabled', 'comment'],
+  usesGroups: false,
+  groupsOf: () => [],
+  read: async (_c, groups) => groups.map(normalizeGroup),
+  upsert: (c, e) => c.upsertGroup(e),
+  remove: (c, es) => c.deleteGroups(es.map((g) => g.name).filter((n) => n !== 'Default')),
+};
+
+const clientAdapter: Adapter<ClientEntry> = {
+  path: 'clients',
+  label: 'client',
+  schema: z.object({
+    client: z.string().trim().min(1).max(500),
+    comment,
+    groups: groupNamesSchema,
+  }) as z.ZodType<ClientEntry>,
+  keyOf: (c) => c.client.toLowerCase(),
+  compareFields: ['comment', 'groups'],
+  usesGroups: true,
+  groupsOf: (e) => e.groups,
+  read: async (c, groups) => {
+    const names = groupNames(groups);
+    return (await c.getClients()).map((cl) => normalizeClient(cl, names));
+  },
+  upsert: (c, e, ids) => c.upsertClient({ client: e.client, comment: e.comment, groups: ids }),
+  remove: (c, es) => c.deleteClients(es.map((e) => e.client)),
+};
+
+export const adapters = [domainAdapter, listAdapter, groupAdapter, clientAdapter] as Adapter<object>[];
+
+export interface ApplyStats {
+  created: number;
+  updated: number;
+  unchanged: number;
+  deleted: number;
+  createdGroups: string[];
+}
+
+// Upserts `entries` on one instance, mapping group names to that instance's ids.
+export async function applyOnInstance<E extends object>(
+  a: Adapter<E>,
+  c: PiholeClient,
+  entries: E[],
+  createMissingGroups: boolean,
+  current?: Map<string, E>
+): Promise<ApplyStats> {
+  const stats: ApplyStats = { created: 0, updated: 0, unchanged: 0, deleted: 0, createdGroups: [] };
+  let groups = a.usesGroups ? await c.getGroups() : [];
+
+  if (a.usesGroups) {
+    const wanted = [...new Set(entries.flatMap((e) => a.groupsOf(e)))];
+    const { missing } = namesToIds(wanted, groups);
+    if (missing.length) {
+      if (!createMissingGroups) {
+        throw new Error(`Group(s) missing on ${c.name}: ${missing.join(', ')} — create them first or allow creating missing groups.`);
+      }
+      for (const name of missing) {
+        await c.upsertGroup({ name, comment: null, enabled: true });
+        stats.createdGroups.push(name);
+      }
+      groups = await c.getGroups();
+    }
+  }
+
+  const failures: string[] = [];
+  await mapLimit(entries, 4, async (e) => {
+    const existing = current?.get(a.keyOf(e));
+    if (existing && a.compareFields.every((f) => JSON.stringify(field(existing, f)) === JSON.stringify(field(e, f)))) {
+      stats.unchanged++;
+      return;
+    }
+    try {
+      const ids = a.usesGroups ? namesToIds(a.groupsOf(e), groups).ids : [];
+      const r = await a.upsert(c, e, ids);
+      if (r === 'created') stats.created++;
+      else stats.updated++;
+    } catch (err) {
+      failures.push(`${a.keyOf(e)}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  });
+  if (failures.length) {
+    const more = failures.length > 5 ? ` (+${failures.length - 5} more)` : '';
+    throw new Error(`${failures.length} ${a.label}(s) failed: ${failures.slice(0, 5).join('; ')}${more}`);
+  }
+  return stats;
+}
+
+export function entriesRouter(ctx: Ctx): Router {
+  const r = express.Router();
+
+  for (const a of adapters) {
+    const readAll = async () => {
+      const data: Record<string, object[]> = {};
+      const errors: Record<string, string> = {};
+      const results = await ctx.fleet.runAll(async (c) => a.read(c, await c.getGroups()));
+      for (const res of results) {
+        if (res.ok) data[res.instance] = res.data;
+        else errors[res.instance] = res.error;
+      }
+      return buildMatrix(ctx.fleet.names(), data, errors, a.keyOf, a.compareFields);
+    };
+
+    r.get(`/${a.path}`, wrap(async (_req, res) => {
+      res.json(await readAll());
+    }));
+
+    const applySchema = z.object({
+      entries: z.array(a.schema).min(1).max(5000),
+      instances: instancesSchema,
+      createMissingGroups: z.boolean().default(false),
+    });
+    r.post(`/${a.path}/apply`, wrap(async (req, res) => {
+      const body = parseBody(applySchema, req, res);
+      if (!body || !checkInstances(ctx, body.instances, res)) return;
+      const results = await ctx.fleet.runAll(
+        (c) => applyOnInstance(a, c, body.entries as object[], body.createMissingGroups),
+        body.instances
+      );
+      ctx.audit.record(userOf(req), `${a.path}.apply`, summarize(body.entries.map(a.keyOf)), results);
+      res.json({ results });
+    }));
+
+    const deleteSchema = z.object({
+      keys: z.array(z.string().min(1)).min(1).max(5000),
+      instances: instancesSchema,
+    });
+    r.post(`/${a.path}/delete`, wrap(async (req, res) => {
+      const body = parseBody(deleteSchema, req, res);
+      if (!body || !checkInstances(ctx, body.instances, res)) return;
+      const keys = new Set(body.keys);
+      const results = await ctx.fleet.runAll(async (c) => {
+        const present = (await a.read(c, await c.getGroups())).filter((e) => keys.has(a.keyOf(e)));
+        await a.remove(c, present);
+        return { deleted: present.length };
+      }, body.instances);
+      ctx.audit.record(userOf(req), `${a.path}.delete`, summarize(body.keys), results);
+      res.json({ results });
+    }));
+
+    // Flip only `enabled` on the entries each instance already has, keeping
+    // that instance's own comment and groups. Instances without the entry are
+    // left alone.
+    const enabledSchema = z.object({
+      keys: z.array(z.string().min(1)).min(1).max(5000),
+      enabled: z.boolean(),
+      instances: instancesSchema,
+    });
+    r.post(`/${a.path}/set-enabled`, wrap(async (req, res) => {
+      const body = parseBody(enabledSchema, req, res);
+      if (!body || !checkInstances(ctx, body.instances, res)) return;
+      if (!a.compareFields.includes('enabled' as keyof object)) {
+        res.status(400).json({ error: `${a.label}s have no enabled state` });
+        return;
+      }
+      const keys = new Set(body.keys);
+      const results = await ctx.fleet.runAll(async (c) => {
+        const current = (await a.read(c, await c.getGroups())).filter((e) => keys.has(a.keyOf(e)));
+        const changed = current
+          .filter((e) => (e as { enabled?: boolean }).enabled !== body.enabled)
+          .map((e) => ({ ...e, enabled: body.enabled }));
+        return applyOnInstance(a, c, changed, false);
+      }, body.instances);
+      ctx.audit.record(userOf(req), `${a.path}.${body.enabled ? 'enable' : 'disable'}`, summarize(body.keys), results);
+      res.json({ results });
+    }));
+
+    // Make the targets match `source` for the given keys: copy entries the
+    // source has, delete those it doesn't.
+    const syncSchema = z.object({
+      keys: z.array(z.string().min(1)).min(1).max(5000),
+      source: z.string().min(1),
+      instances: instancesSchema,
+      createMissingGroups: z.boolean().default(true),
+    });
+    r.post(`/${a.path}/sync`, wrap(async (req, res) => {
+      const body = parseBody(syncSchema, req, res);
+      if (!body || !checkInstances(ctx, [body.source, ...(body.instances ?? [])], res)) return;
+      const keys = new Set(body.keys);
+      let sourceEntries: object[];
+      try {
+        const src = ctx.fleet.get(body.source);
+        sourceEntries = (await a.read(src, await src.getGroups())).filter((e) => keys.has(a.keyOf(e)));
+      } catch (err) {
+        const e = errorResult(body.source, err);
+        res.status(502).json({ error: `Cannot read source ${body.source}: ${e.ok ? '' : e.error}` });
+        return;
+      }
+      const sourceKeys = new Set(sourceEntries.map(a.keyOf));
+      const targets = (body.instances ?? ctx.fleet.names()).filter((n) => n !== body.source);
+      if (targets.length === 0) {
+        res.status(400).json({ error: 'No target instances besides the source' });
+        return;
+      }
+      const results: InstanceResult[] = await ctx.fleet.runAll(async (c) => {
+        const current = await a.read(c, await c.getGroups());
+        const currentByKey = new Map(current.map((e) => [a.keyOf(e), e]));
+        const toDelete = current.filter((e) => keys.has(a.keyOf(e)) && !sourceKeys.has(a.keyOf(e)));
+        const stats = sourceEntries.length
+          ? await applyOnInstance(a, c, sourceEntries, body.createMissingGroups, currentByKey)
+          : { created: 0, updated: 0, unchanged: 0, deleted: 0, createdGroups: [] };
+        await a.remove(c, toDelete);
+        stats.deleted = toDelete.length;
+        return stats;
+      }, targets);
+      ctx.audit.record(userOf(req), `${a.path}.sync`, `from ${body.source}: ${summarize(body.keys)}`, results);
+      res.json({ results });
+    }));
+  }
+
+  return r;
+}
+
+function summarize(keys: string[]): string {
+  return keys.length <= 3 ? keys.join(', ') : `${keys.slice(0, 3).join(', ')} (+${keys.length - 3} more)`;
+}

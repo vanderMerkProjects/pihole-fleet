@@ -1,0 +1,59 @@
+{
+  "name": "pihole-fleet",
+  "version": "0.1.0",
+  "description": "One web UI to manage several Pi-hole v6 instances: sync allow/deny lists, adlists and settings, see drift, and view combined stats.",
+  "license": "MIT",
+  "type": "module",
+  "private": true,
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "dev": "concurrently -n server,web \"tsx watch --env-file-if-exists=.env src/server/index.ts\" \"vite\"",
+    "build": "tsc -p tsconfig.server.json && vite build",
+    "start": "node dist/server/index.js",
+    "hash-password": "node dist/server/hash-password.js",
+    "lint": "eslint . && biome lint",
+    "typecheck": "tsc -p tsconfig.server.json --noEmit && tsc -p tsconfig.web.json --noEmit && tsc -p tsconfig.test.json --noEmit",
+    "test": "vitest run test/unit",
+    "test:integration": "vitest run test/integration --no-file-parallelism",
+    "dev:piholes": "docker compose -f docker-compose.dev.yml up -d --wait"
+  },
+  "dependencies": {
+    "@node-rs/argon2": "^2.2.2",
+    "aws4fetch": "^1.0.20",
+    "cookie-parser": "^1.4.7",
+    "croner": "^11.0.1",
+    "express": "^5.3.0",
+    "fast-xml-parser": "^5.12.1",
+    "helmet": "^8.3.0",
+    "jose": "^6.2.19",
+    "openid-client": "^6.9.1",
+    "undici": "^8.14.0",
+    "yaml": "^2.9.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^2.6.9",
+    "@eslint/js": "^10.0.1",
+    "@types/cookie-parser": "^1.4.10",
+    "@types/express": "^5.0.6",
+    "@types/node": "^24.19.4",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "concurrently": "^10.1.0",
+    "eslint": "^10.16.0",
+    "eslint-plugin-react-hooks": "^7.1.1",
+    "eslint-plugin-security": "^4.2.1",
+    "globals": "^17.15.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "react-router-dom": "^7.18.7",
+    "tsx": "^4.23.15",
+    "typescript": "~6.0.3",
+    "typescript-eslint": "^8.74.0",
+    "vite": "^8.4.1",
+    "vitest": "^5.1.2"
+  }
+}

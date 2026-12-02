@@ -1,0 +1,207 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { NavLink, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
+import type { MeResponse } from '../shared/types.js';
+import { fetchMe, getJson, postJson } from './api';
+import { Logo } from './components';
+import { type Instance, InstancesContext } from './instances';
+import { latestOnly } from './latest';
+import { Activity } from './pages/Activity';
+import { Dashboard } from './pages/Dashboard';
+import { DnsRecords } from './pages/DnsRecords';
+import { EntriesPage } from './pages/Entries';
+import { Login } from './pages/Login';
+import { Backups } from './pages/Backups';
+import { InstancesAdmin } from './pages/InstancesAdmin';
+import { Settings } from './pages/Settings';
+import { Setup } from './pages/Setup';
+import { SignIn } from './pages/SignIn';
+import { Sync } from './pages/Sync';
+import { Tools } from './pages/Tools';
+
+const NO_METHODS: MeResponse = { authenticated: false, methods: { local: false, oidc: null, cfAccess: false } };
+
+export function App() {
+  const [me, setMe] = useState<MeResponse | null>(null);
+  const [instances, setInstances] = useState<Instance[]>([]);
+  const [inventoryError, setInventoryError] = useState<string | null>(null);
+  // Fleet pages only render once the instance list has loaded: without it,
+  // an action with the default selection would mean "all instances" while
+  // the user can't see which those are.
+  const [inventoryLoaded, setInventoryLoaded] = useState(false);
+  const navigate = useNavigate();
+  const location = useLocation();
+
+  // The instance list is loaded separately from the session: a failure here
+  // (e.g. a proxy hiccup) must not look like being signed out.
+  // Only the newest request's answer counts; a session change (below) also
+  // starts a new request generation, so an answer for the old session is
+  // dropped even if it arrives after the new session's request.
+  const [startInventory] = useState(latestOnly);
+  const loadInventory = useCallback(async () => {
+    const latest = startInventory();
+    try {
+      const list = await getJson<Instance[]>('/api/instances');
+      if (!latest()) return;
+      setInstances(list);
+      setInventoryError(null);
+      setInventoryLoaded(true);
+    } catch (e) {
+      if (latest()) setInventoryError(e instanceof Error ? e.message : String(e));
+    }
+  }, [startInventory]);
+
+  // Who the loaded instance list belongs to. When the session ends or another
+  // user signs in, the old list is dropped, so fleet pages stay hidden until
+  // the new session's list has loaded.
+  const sessionRef = useRef<string | null>(null);
+  const refresh = useCallback(async () => {
+    const m = await fetchMe();
+    const session = m.authenticated ? `${m.method ?? ''}:${m.user ?? ''}` : null;
+    if (session !== sessionRef.current) {
+      sessionRef.current = session;
+      startInventory(); // invalidates requests from the previous session
+      setInstances([]);
+      setInventoryLoaded(false);
+      setInventoryError(null);
+    }
+    setMe(m);
+    if (m.authenticated) await loadInventory();
+  }, [loadInventory, startInventory]);
+
+  useEffect(() => {
+    refresh().catch(() => {
+      setMe(NO_METHODS);
+    });
+    const onUnauthorized = () => {
+      void refresh();
+    };
+    window.addEventListener('pf:unauthorized', onUnauthorized);
+    return () => { window.removeEventListener('pf:unauthorized', onUnauthorized); };
+  }, [refresh]);
+
+  if (!me) return <div className="splash">Loading…</div>;
+
+  if (me.setupRequired) {
+    return (
+      <Routes>
+        <Route path="/setup" element={<Setup onDone={() => {
+              void refresh().then(() => {
+                navigate('/');
+              });
+            }} />} />
+        <Route path="*" element={<Navigate to="/setup" replace />} />
+      </Routes>
+    );
+  }
+
+  if (!me.authenticated) {
+    return (
+      <Routes>
+        <Route path="/login" element={<Login
+              me={me}
+              onLoggedIn={() => {
+                void refresh().then(() => {
+                  navigate('/');
+                });
+              }}
+            />} />
+        <Route path="*" element={<Navigate to="/login" replace />} />
+      </Routes>
+    );
+  }
+
+  // The admin pages work without any instance (that is where they are added).
+  const adminPage = Boolean(me.managed) && ['/instances', '/signin'].includes(location.pathname);
+
+  const logout = async () => {
+    await postJson('/auth/logout', {});
+    await refresh();
+    navigate('/login');
+  };
+
+  return (
+    <InstancesContext.Provider value={instances}>
+      <div className="shell">
+        <aside className="sidebar">
+          <div className="brand">
+            <Logo size={26} />
+            <span>Pi-hole Fleet</span>
+          </div>
+          <nav>
+            <NavLink to="/" end>
+              Dashboard
+            </NavLink>
+            <div className="nav-section">Lists</div>
+            <NavLink to="/domains">Allow / deny</NavLink>
+            <NavLink to="/lists">Adlists</NavLink>
+            <NavLink to="/groups">Groups</NavLink>
+            <NavLink to="/clients">Clients</NavLink>
+            <NavLink to="/dns">Local DNS</NavLink>
+            <div className="nav-section">System</div>
+            <NavLink to="/sync">Sync jobs</NavLink>
+            <NavLink to="/backups">Backups</NavLink>
+            <NavLink to="/settings">Settings diff</NavLink>
+            <NavLink to="/tools">Tools &amp; backups</NavLink>
+            <NavLink to="/activity">Activity</NavLink>
+            {me.managed && (
+              <>
+                <div className="nav-section">Admin</div>
+                <NavLink to="/instances">Pi-hole instances</NavLink>
+                <NavLink to="/signin">Sign-in</NavLink>
+              </>
+            )}
+          </nav>
+          <div className="who">
+            <span title={`Signed in via ${me.method ?? ''}`}>{me.user}</span>
+            {me.method !== 'cfaccess' && me.method !== 'none' && (
+              <button type="button" className="link" onClick={() => void logout()}>
+                Sign out
+              </button>
+            )}
+          </div>
+        </aside>
+        <main className="content">
+          {inventoryError && (
+            <div className="error-box row between">
+              <span>Could not load the Pi-hole instances: {inventoryError}</span>
+              <button type="button" onClick={() => void loadInventory()}>
+                Retry
+              </button>
+            </div>
+          )}
+          {!inventoryLoaded && !inventoryError && <div className="muted">Loading instances…</div>}
+          {inventoryLoaded && instances.length === 0 && !adminPage && (
+            <div className="card">
+              No Pi-hole instances are set up yet.{' '}
+              {me.managed ? <NavLink to="/instances">Add your Pi-holes</NavLink> : 'Add them with PIHOLE_INSTANCES or the config file.'}
+            </div>
+          )}
+          {me.managed && (
+            <Routes>
+              <Route path="/instances" element={<InstancesAdmin onChanged={loadInventory} />} />
+              <Route path="/signin" element={<SignIn me={me} onChanged={refresh} />} />
+              <Route path="*" element={null} />
+            </Routes>
+          )}
+          {inventoryLoaded && instances.length > 0 && !adminPage && (
+          <Routes>
+            <Route path="/" element={<Dashboard />} />
+            {/* Keyed by kind so filters and selection reset when switching pages. */}
+            <Route path="/domains" element={<EntriesPage key="domains" kind="domains" />} />
+            <Route path="/lists" element={<EntriesPage key="lists" kind="lists" />} />
+            <Route path="/groups" element={<EntriesPage key="groups" kind="groups" />} />
+            <Route path="/clients" element={<EntriesPage key="clients" kind="clients" />} />
+            <Route path="/dns" element={<DnsRecords />} />
+            <Route path="/settings" element={<Settings />} />
+            <Route path="/sync" element={<Sync />} />
+            <Route path="/backups" element={<Backups />} />
+            <Route path="/tools" element={<Tools />} />
+            <Route path="/activity" element={<Activity />} />
+            <Route path="*" element={<Navigate to="/" replace />} />
+          </Routes>
+          )}
+        </main>
+      </div>
+    </InstancesContext.Provider>
+  );
+}

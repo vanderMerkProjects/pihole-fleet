@@ -1,0 +1,109 @@
+# Run Pi-hole Fleet behind an existing Traefik (Docker provider). Works as a
+# Portainer "stack from repository": compose path
+# deploy/docker-compose.traefik.yml, with the variables below set as stack
+# environment variables (Portainer doesn't ship a .env file with repository
+# stacks, so everything is passed by ${VAR} substitution).
+#
+# Image:
+#   PF_IMAGE               image to run (default: the latest release on GHCR).
+#                          Use a tag like :pr-<n> to test a pull request, or a
+#                          locally built image (see docker-compose.build.yml).
+#   PF_PULL_POLICY         compose pull_policy (default: always; use `missing`
+#                          or `never` for locally built images)
+# Traefik:
+#   PF_TRAEFIK_RULE        router rule, e.g. Host(`fleet.example.com`)
+#   TRAEFIK_NETWORK        the external network Traefik reaches services on
+#   TRAEFIK_ENTRYPOINT     TLS entrypoint name (default: websecure)
+#   TRAEFIK_CERTRESOLVER   certificate resolver name (empty = Traefik default cert)
+# App variables: see .env.example. Set TRUST_PROXY to the Traefik network's
+# subnet so login rate limiting sees real client IPs.
+
+services:
+  app:
+    image: ${PF_IMAGE:-ghcr.io/vandermerkprojects/pihole-fleet:latest}
+    pull_policy: ${PF_PULL_POLICY:-always}
+    restart: unless-stopped
+    volumes:
+      # Sync jobs, two-way sync state and run history.
+      - data:/data
+    # Give a running sync / rolling settings change time to finish on stop.
+    stop_grace_period: 2m
+    environment:
+      - BASE_URL=${BASE_URL:-}
+      # Traefik terminates TLS here, so cookies are Secure unless you say otherwise.
+      - COOKIE_SECURE=${COOKIE_SECURE:-true}
+      - PORT=8080
+      - PIHOLE_INSTANCES=${PIHOLE_INSTANCES:-}
+      - CONFIG_FILE=${CONFIG_FILE:-}
+      - PIHOLE_TIMEOUT_MS=${PIHOLE_TIMEOUT_MS:-15000}
+      - SETTINGS_DIFF_IGNORE=${SETTINGS_DIFF_IGNORE:-}
+      - TRUST_PROXY=${TRUST_PROXY:-}
+      - SESSION_SECRET=${SESSION_SECRET:-}
+      - SESSION_TTL_HOURS=${SESSION_TTL_HOURS:-12}
+      - ADMIN_USERNAME=${ADMIN_USERNAME:-admin}
+      - ADMIN_PASSWORD_HASH=${ADMIN_PASSWORD_HASH:-}
+      - OIDC_ISSUER=${OIDC_ISSUER:-}
+      - OIDC_CLIENT_ID=${OIDC_CLIENT_ID:-}
+      - OIDC_CLIENT_SECRET=${OIDC_CLIENT_SECRET:-}
+      - OIDC_SCOPES=${OIDC_SCOPES:-openid profile email}
+      - OIDC_LABEL=${OIDC_LABEL:-}
+      - OIDC_ALLOWED_EMAILS=${OIDC_ALLOWED_EMAILS:-}
+      - OIDC_ALLOWED_GROUPS=${OIDC_ALLOWED_GROUPS:-}
+      - OIDC_GROUPS_CLAIM=${OIDC_GROUPS_CLAIM:-groups}
+      - OIDC_ACCEPT_STRING_EMAIL_VERIFIED=${OIDC_ACCEPT_STRING_EMAIL_VERIFIED:-false}
+      - CF_ACCESS_TEAM_DOMAIN=${CF_ACCESS_TEAM_DOMAIN:-}
+      - CF_ACCESS_AUD=${CF_ACCESS_AUD:-}
+      - DATA_DIR=${DATA_DIR:-/data}
+      - TZ=${TZ:-}
+      - PIHOLE_CONCURRENCY=${PIHOLE_CONCURRENCY:-}
+      - STATS_TOP_DEPTH=${STATS_TOP_DEPTH:-}
+      - HEALTH_TIMEOUT_SECONDS=${HEALTH_TIMEOUT_SECONDS:-}
+      - HEALTH_PROBE_NAME=${HEALTH_PROBE_NAME:-}
+      - LOGIN_MAX_ATTEMPTS=${LOGIN_MAX_ATTEMPTS:-}
+      - LOGIN_WINDOW_MINUTES=${LOGIN_WINDOW_MINUTES:-}
+      - LOGIN_CHECKS_PER_MINUTE=${LOGIN_CHECKS_PER_MINUTE:-}
+      - LOGIN_MAX_CONCURRENT=${LOGIN_MAX_CONCURRENT:-}
+      - AUDIT_LOG_SIZE=${AUDIT_LOG_SIZE:-}
+      - SYNC_RUN_HISTORY=${SYNC_RUN_HISTORY:-}
+      - BACKUP_DIR=${BACKUP_DIR:-}
+      - BACKUP_DEFAULT_LOCAL=${BACKUP_DEFAULT_LOCAL:-}
+      - BACKUP_S3_ENDPOINT=${BACKUP_S3_ENDPOINT:-}
+      - BACKUP_S3_REGION=${BACKUP_S3_REGION:-}
+      - BACKUP_S3_BUCKET=${BACKUP_S3_BUCKET:-}
+      - BACKUP_S3_PREFIX=${BACKUP_S3_PREFIX:-}
+      - BACKUP_S3_ACCESS_KEY_ID=${BACKUP_S3_ACCESS_KEY_ID:-}
+      - BACKUP_S3_SECRET_ACCESS_KEY=${BACKUP_S3_SECRET_ACCESS_KEY:-}
+      - BACKUP_S3_FORCE_PATH_STYLE=${BACKUP_S3_FORCE_PATH_STYLE:-}
+      - BACKUP_S3_INSECURE_TLS=${BACKUP_S3_INSECURE_TLS:-}
+      - BACKUP_WEBDAV_URL=${BACKUP_WEBDAV_URL:-}
+      - BACKUP_WEBDAV_USERNAME=${BACKUP_WEBDAV_USERNAME:-}
+      - BACKUP_WEBDAV_PASSWORD=${BACKUP_WEBDAV_PASSWORD:-}
+      - BACKUP_WEBDAV_INSECURE_TLS=${BACKUP_WEBDAV_INSECURE_TLS:-}
+      - BACKUP_SCHEDULE=${BACKUP_SCHEDULE:-}
+      - BACKUP_TIMEZONE=${BACKUP_TIMEZONE:-}
+      - BACKUP_KEEP_LAST=${BACKUP_KEEP_LAST:-}
+      - BACKUP_KEEP_DAYS=${BACKUP_KEEP_DAYS:-}
+      - BACKUP_KEEP_PRE_SYNC=${BACKUP_KEEP_PRE_SYNC:-}
+      - BACKUP_PASSPHRASE=${BACKUP_PASSPHRASE:-}
+      - AUTH_DISABLED=${AUTH_DISABLED:-false}
+    labels:
+      - traefik.enable=true
+      - traefik.docker.network=${TRAEFIK_NETWORK:-traefik}
+      - traefik.http.routers.pihole-fleet.rule=${PF_TRAEFIK_RULE:-Host(`pihole-fleet.localhost`)}
+      - traefik.http.routers.pihole-fleet.entrypoints=${TRAEFIK_ENTRYPOINT:-websecure}
+      - traefik.http.routers.pihole-fleet.tls=true
+      - traefik.http.routers.pihole-fleet.tls.certresolver=${TRAEFIK_CERTRESOLVER:-}
+      - traefik.http.routers.pihole-fleet.service=pihole-fleet
+      - traefik.http.services.pihole-fleet.loadbalancer.server.port=8080
+    networks:
+      # default: outbound access to the Pi-holes; traefik: inbound from Traefik.
+      - default
+      - traefik
+
+networks:
+  traefik:
+    external: true
+    name: ${TRAEFIK_NETWORK:-traefik}
+
+volumes:
+  data:

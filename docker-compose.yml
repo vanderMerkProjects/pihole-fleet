@@ -1,0 +1,81 @@
+# Example deployment. Copy .env.example to .env and fill it in, or set the
+# same variables in your orchestrator (Portainer stack env, etc.).
+services:
+  pihole-fleet:
+    image: ghcr.io/vandermerkprojects/pihole-fleet:latest
+    restart: unless-stopped
+    # Give a running sync / rolling settings change time to finish on stop.
+    stop_grace_period: 2m
+    ports:
+      # The app listens on 8080 in the container; change the host side here.
+      - "${PF_PORT:-8080}:8080"
+    environment:
+      # Public URL of this app (used for SSO redirects and secure cookies).
+      - BASE_URL=${BASE_URL:-http://localhost:8080}
+      # true when users reach the app over HTTPS (default: derived from BASE_URL).
+      - COOKIE_SECURE=${COOKIE_SECURE:-}
+      # name|url|password, comma-separated. Use Pi-hole app passwords.
+      - PIHOLE_INSTANCES=${PIHOLE_INSTANCES:-}
+      # Optional YAML config (instances, settings-diff ignore list).
+      - CONFIG_FILE=${CONFIG_FILE:-}
+      # ── Authentication (or leave empty and set it up in the app) ──
+      - SESSION_SECRET=${SESSION_SECRET:-}
+      - ADMIN_USERNAME=${ADMIN_USERNAME:-admin}
+      - ADMIN_PASSWORD_HASH=${ADMIN_PASSWORD_HASH:-}
+      - OIDC_ISSUER=${OIDC_ISSUER:-}
+      - OIDC_CLIENT_ID=${OIDC_CLIENT_ID:-}
+      - OIDC_CLIENT_SECRET=${OIDC_CLIENT_SECRET:-}
+      - OIDC_SCOPES=${OIDC_SCOPES:-openid profile email}
+      - OIDC_LABEL=${OIDC_LABEL:-}
+      - OIDC_ALLOWED_EMAILS=${OIDC_ALLOWED_EMAILS:-}
+      - OIDC_ALLOWED_GROUPS=${OIDC_ALLOWED_GROUPS:-}
+      - OIDC_GROUPS_CLAIM=${OIDC_GROUPS_CLAIM:-groups}
+      - OIDC_ACCEPT_STRING_EMAIL_VERIFIED=${OIDC_ACCEPT_STRING_EMAIL_VERIFIED:-false}
+      - CF_ACCESS_TEAM_DOMAIN=${CF_ACCESS_TEAM_DOMAIN:-}
+      - CF_ACCESS_AUD=${CF_ACCESS_AUD:-}
+      # ── Optional ──
+      - DATA_DIR=${DATA_DIR:-/data}
+      - TZ=${TZ:-}
+      - PIHOLE_CONCURRENCY=${PIHOLE_CONCURRENCY:-}
+      - PIHOLE_TIMEOUT_MS=${PIHOLE_TIMEOUT_MS:-}
+      - STATS_TOP_DEPTH=${STATS_TOP_DEPTH:-}
+      - HEALTH_TIMEOUT_SECONDS=${HEALTH_TIMEOUT_SECONDS:-}
+      - HEALTH_PROBE_NAME=${HEALTH_PROBE_NAME:-}
+      - LOGIN_MAX_ATTEMPTS=${LOGIN_MAX_ATTEMPTS:-}
+      - LOGIN_WINDOW_MINUTES=${LOGIN_WINDOW_MINUTES:-}
+      - LOGIN_CHECKS_PER_MINUTE=${LOGIN_CHECKS_PER_MINUTE:-}
+      - LOGIN_MAX_CONCURRENT=${LOGIN_MAX_CONCURRENT:-}
+      - AUDIT_LOG_SIZE=${AUDIT_LOG_SIZE:-}
+      - SYNC_RUN_HISTORY=${SYNC_RUN_HISTORY:-}
+      - BACKUP_DIR=${BACKUP_DIR:-}
+      - BACKUP_DEFAULT_LOCAL=${BACKUP_DEFAULT_LOCAL:-}
+      - BACKUP_S3_ENDPOINT=${BACKUP_S3_ENDPOINT:-}
+      - BACKUP_S3_REGION=${BACKUP_S3_REGION:-}
+      - BACKUP_S3_BUCKET=${BACKUP_S3_BUCKET:-}
+      - BACKUP_S3_PREFIX=${BACKUP_S3_PREFIX:-}
+      - BACKUP_S3_ACCESS_KEY_ID=${BACKUP_S3_ACCESS_KEY_ID:-}
+      - BACKUP_S3_SECRET_ACCESS_KEY=${BACKUP_S3_SECRET_ACCESS_KEY:-}
+      - BACKUP_S3_FORCE_PATH_STYLE=${BACKUP_S3_FORCE_PATH_STYLE:-}
+      - BACKUP_S3_INSECURE_TLS=${BACKUP_S3_INSECURE_TLS:-}
+      - BACKUP_WEBDAV_URL=${BACKUP_WEBDAV_URL:-}
+      - BACKUP_WEBDAV_USERNAME=${BACKUP_WEBDAV_USERNAME:-}
+      - BACKUP_WEBDAV_PASSWORD=${BACKUP_WEBDAV_PASSWORD:-}
+      - BACKUP_WEBDAV_INSECURE_TLS=${BACKUP_WEBDAV_INSECURE_TLS:-}
+      - BACKUP_SCHEDULE=${BACKUP_SCHEDULE:-}
+      - BACKUP_TIMEZONE=${BACKUP_TIMEZONE:-}
+      - BACKUP_KEEP_LAST=${BACKUP_KEEP_LAST:-}
+      - BACKUP_KEEP_DAYS=${BACKUP_KEEP_DAYS:-}
+      - BACKUP_KEEP_PRE_SYNC=${BACKUP_KEEP_PRE_SYNC:-}
+      - BACKUP_PASSPHRASE=${BACKUP_PASSPHRASE:-}
+      # Only behind another layer that authenticates every request.
+      - AUTH_DISABLED=${AUTH_DISABLED:-false}
+      - SESSION_TTL_HOURS=${SESSION_TTL_HOURS:-12}
+      - SETTINGS_DIFF_IGNORE=${SETTINGS_DIFF_IGNORE:-}
+      - TRUST_PROXY=${TRUST_PROXY:-}
+    volumes:
+      # Sync jobs, two-way sync state and run history.
+      - pihole-fleet-data:/data
+      # - ./config.yml:/config/config.yml:ro   # then CONFIG_FILE=/config/config.yml
+
+volumes:
+  pihole-fleet-data:
