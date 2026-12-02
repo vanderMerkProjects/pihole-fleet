@@ -141,7 +141,8 @@ also accept a `_FILE` variant, for example `SESSION_SECRET_FILE` or
 | `SESSION_SECRET` | Required for local and OIDC login set in the environment; at least 32 characters. With `DATA_DIR`, the app otherwise generates one and stores it. |
 | `ADMIN_USERNAME`, `ADMIN_PASSWORD_HASH` | Local login. `ADMIN_PASSWORD_HASH` is an argon2id hash from `hash-password.js`. In Docker Compose files and Portainer stack variables, double every `$` (`$$argon2id$$…`); `hash-password.js` prints that form too. |
 | `OIDC_ISSUER`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET` | OIDC SSO. Register the redirect URI `<BASE_URL>/auth/oidc/callback`. |
-| `OIDC_ALLOWED_EMAILS`, `OIDC_ALLOWED_GROUPS`, `OIDC_GROUPS_CLAIM` | Restrict SSO logins. Emails only match when the provider marks them verified (`email_verified: true`). |
+| `OIDC_ALLOWED_EMAILS`, `OIDC_ALLOWED_GROUPS`, `OIDC_GROUPS_CLAIM` | Restrict SSO logins. `OIDC_ALLOWED_EMAILS` lists the allowed values of the `OIDC_ALLOWLIST_CLAIM` claim (emails by default). |
+| `OIDC_ALLOWLIST_CLAIM` | The claim `OIDC_ALLOWED_EMAILS` is matched against (default `email`). `email` only matches when the provider marks it verified (`email_verified: true`). Any other claim, such as `preferred_username`, `upn`, `oid` or a custom one, is matched as the provider sends it, without a verified check: `preferred_username` and `upn` ignoring case, `oid` and custom claims exactly. See [Microsoft Entra ID](#microsoft-entra-id). |
 | `OIDC_ACCEPT_STRING_EMAIL_VERIFIED` | Also accept `email_verified` sent as the string `"true"` (some providers, e.g. AWS Cognito). |
 | `PF_PORT`, `COOKIE_SECURE` | Compose only: host port (the container listens on 8080), and forcing `Secure` cookies (default: from `BASE_URL`; on in the Traefik compose). |
 | `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD` | Cloudflare Access JWT verification. |
@@ -162,6 +163,38 @@ variables win.
 
 Without any sign-in method and without `DATA_DIR`, the app refuses to start. With
 `DATA_DIR`, it starts the first-run setup instead (see [Quick start](#quick-start)).
+
+### Microsoft Entra ID
+
+Entra ID never sends `email_verified`, so an allowlist matched on the email lets
+nobody in (the Sign-in page and the startup log warn about this). Match it on
+another claim instead, on the Sign-in page ("Match allowed accounts on") or with
+`OIDC_ALLOWLIST_CLAIM`:
+
+- `oid` (recommended): the account's object ID, which never changes and is
+  never given to another account (the user's Object ID in the Entra admin
+  center; Entra sends it with the `profile` scope, which the default scopes
+  include). An object ID belongs to one tenant, so use the tenant-specific
+  issuer `https://login.microsoftonline.com/<tenant-id>/v2.0`, never `common`
+  or `organizations`. The session and activity log then show the user as
+  `me@contoso.com (<object-id>)`.
+- `preferred_username`: easier to read, but Microsoft documents it as mutable
+  and not for authorization decisions. A renamed account loses access, and a
+  name later given to another account lets that account in until the list is
+  updated. It is usually the user principal name, but can also be an email
+  address or phone number, so list the value Entra actually sends. Only for a
+  single-tenant app whose names you don't reuse; remove departed users from
+  the list.
+
+```env
+OIDC_ISSUER=https://login.microsoftonline.com/<tenant-id>/v2.0
+OIDC_ALLOWLIST_CLAIM=oid
+OIDC_ALLOWED_EMAILS=<object-id>,<object-id>
+```
+
+Groups (`OIDC_ALLOWED_GROUPS` with the group object IDs, after adding a groups
+claim to the token) and Entra's "Assignment required" on the enterprise app work
+as well.
 
 ## Development
 

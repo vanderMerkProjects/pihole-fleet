@@ -344,6 +344,97 @@ describe('OIDC identity resolution', () => {
       { groups: ['admins'] },
       'groups'
     );
-    expect(fromToken).toEqual({ name: 'me@example.com', verifiedEmail: 'me@example.com', groups: ['admins'] });
+    expect(fromToken).toEqual({ name: 'me@example.com', verifiedEmail: 'me@example.com', allowlistValue: 'me@example.com', groups: ['admins'] });
+  });
+
+  // An Entra ID token: no email_verified, so its email never counts as verified.
+  const entra = {
+    sub: 'pairwise-sub',
+    oid: '0f1e2d3c-AbCd-4000-8000-000000000001',
+    preferred_username: 'Me@Contoso.com',
+    upn: 'Me@Contoso.com',
+    email: 'Me@Contoso.com',
+    employee_id: 'E-12',
+    numeric: 12,
+    list: ['a'],
+  };
+
+  it('matches the allowlist on the chosen claim, and requires verification only for email', async () => {
+    const { resolveIdentity } = await import('../../src/server/auth/oidc.js');
+    const value = (claim: string, id: Record<string, unknown> = entra, info: Record<string, unknown> = {}) =>
+      resolveIdentity(id, info, 'groups', false, claim).allowlistValue;
+    expect(value('email')).toBeUndefined();
+    expect(value('email', { ...entra, email_verified: true })).toBe('me@contoso.com');
+    expect(value('preferred_username')).toBe('me@contoso.com');
+    expect(value('upn')).toBe('me@contoso.com');
+    // Identifiers are kept as sent.
+    expect(value('oid')).toBe('0f1e2d3c-AbCd-4000-8000-000000000001');
+    expect(value('employee_id')).toBe('E-12');
+    // Missing, empty or non-string claims match nothing.
+    expect(value('missing')).toBeUndefined();
+    expect(value('numeric')).toBeUndefined();
+    expect(value('list')).toBeUndefined();
+    expect(value('upn', { ...entra, upn: '' })).toBeUndefined();
+    // Prototype keys are never read as claims.
+    expect(value('__proto__')).toBeUndefined();
+    expect(value('constructor')).toBeUndefined();
+    // Userinfo fills a gap; the ID token wins.
+    expect(value('upn', { sub: 's' }, { upn: 'Info@Contoso.com' })).toBe('info@contoso.com');
+    expect(value('upn', entra, { upn: 'other@contoso.com' })).toBe('me@contoso.com');
+    // The default is still the verified email.
+    expect(resolveIdentity(entra, {}, 'groups').allowlistValue).toBeUndefined();
+    // Whatever the claim, an unverified email never names the user.
+    expect(resolveIdentity({ sub: 's', email: 'boss@example.com' }, {}, 'groups', false, 'email').name).toBe('s');
+  });
+
+  it('names the user by the identity the allowlist checked', async () => {
+    const { resolveIdentity } = await import('../../src/server/auth/oidc.js');
+    const name = (claim: string, id: Record<string, unknown> = entra) => resolveIdentity(id, {}, 'groups', false, claim).name;
+    // A matched username names the user as sent.
+    expect(name('upn', { ...entra, preferred_username: 'renamed-by-user' })).toBe('Me@Contoso.com');
+    expect(name('preferred_username')).toBe('Me@Contoso.com');
+    // An identifier claim keeps the identifier next to the readable name, which may be editable.
+    expect(name('oid')).toBe('Me@Contoso.com (0f1e2d3c-AbCd-4000-8000-000000000001)');
+    expect(name('oid', { ...entra, preferred_username: 'admin' })).toBe('admin (0f1e2d3c-AbCd-4000-8000-000000000001)');
+    expect(name('employee_id', { sub: 'E-12', employee_id: 'E-12' })).toBe('E-12');
+    // A verified email is shown, with the identifier.
+    expect(name('oid', { ...entra, email_verified: true })).toBe('me@contoso.com (0f1e2d3c-AbCd-4000-8000-000000000001)');
+    // Allowed by a group without the claim: the usual name.
+    expect(name('oid', { sub: 's', preferred_username: 'me' })).toBe('me');
+  });
+
+  it('compares names ignoring case and identifiers exactly', async () => {
+    const { OidcAuth } = await import('../../src/server/auth/oidc.js');
+    const auth = (allowlistClaim: string, allowedEmails: string[], allowedGroups: string[] = []) =>
+      new OidcAuth(
+        { issuer: 'https://idp', clientId: 'c', clientSecret: 's', scopes: 'openid', label: '', groupsClaim: 'groups', acceptStringEmailVerified: false, allowlistClaim, allowedEmails, allowedGroups },
+        'http://localhost/cb'
+      );
+    expect(auth('preferred_username', ['Me@Contoso.com']).isAllowed('me@contoso.com', [])).toBe(true);
+    expect(auth('upn', ['me@contoso.com']).isAllowed('you@contoso.com', [])).toBe(false);
+    expect(auth('oid', ['0f1e2d3c-abcd']).isAllowed('0f1e2d3c-abcd', [])).toBe(true);
+    expect(auth('oid', ['0f1e2d3c-abcd']).isAllowed('0f1e2d3c-ABCD', [])).toBe(false);
+    expect(auth('employee_id', ['e-12']).isAllowed('E-12', [])).toBe(false);
+    expect(auth('oid', ['x']).isAllowed(undefined, [])).toBe(false);
+    // Groups still admit, and empty lists still admit everyone.
+    expect(auth('oid', ['x'], ['admins']).isAllowed(undefined, ['admins'])).toBe(true);
+    expect(auth('oid', []).isAllowed(undefined, [])).toBe(true);
+  });
+
+  it('reads the claim from OIDC_ALLOWLIST_CLAIM, keeping identifiers as written', () => {
+    const base = { OIDC_ISSUER: 'https://idp', OIDC_CLIENT_ID: 'c', OIDC_CLIENT_SECRET: 's' };
+    expect(loadConfig({ ...base, OIDC_ALLOWED_EMAILS: 'Me@Example.com' }).auth.oidc).toMatchObject({
+      allowlistClaim: 'email',
+      allowedEmails: ['me@example.com'],
+    });
+    expect(loadConfig({ ...base, OIDC_ALLOWLIST_CLAIM: ' ', OIDC_ALLOWED_EMAILS: 'a@b.c' }).auth.oidc?.allowlistClaim).toBe('email');
+    expect(loadConfig({ ...base, OIDC_ALLOWLIST_CLAIM: 'preferred_username', OIDC_ALLOWED_EMAILS: 'Me@Contoso.com' }).auth.oidc).toMatchObject({
+      allowlistClaim: 'preferred_username',
+      allowedEmails: ['me@contoso.com'],
+    });
+    expect(loadConfig({ ...base, OIDC_ALLOWLIST_CLAIM: ' oid ', OIDC_ALLOWED_EMAILS: 'AbC-1, def-2' }).auth.oidc).toMatchObject({
+      allowlistClaim: 'oid',
+      allowedEmails: ['AbC-1', 'def-2'],
+    });
   });
 });

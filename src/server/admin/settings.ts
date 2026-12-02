@@ -11,7 +11,7 @@ import { randomBytes } from 'node:crypto';
 import { chmod, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { z } from 'zod';
-import type { AppConfig, InstanceConfig, OidcConfig } from '../config.js';
+import { type AppConfig, DEFAULT_ALLOWLIST_CLAIM, type InstanceConfig, type OidcConfig } from '../config.js';
 import { replaceFile } from '../fsutil.js';
 
 const oidcSchema = z.object({
@@ -24,6 +24,9 @@ const oidcSchema = z.object({
   allowedGroups: z.array(z.string()),
   groupsClaim: z.string().min(1),
   acceptStringEmailVerified: z.boolean(),
+  // Missing in settings saved before the claim could be chosen. Trimmed, as
+  // in the environment, for a hand-edited file.
+  allowlistClaim: z.string().trim().min(1).default(DEFAULT_ALLOWLIST_CLAIM),
 });
 
 const instanceSchema = z.object({
@@ -163,8 +166,14 @@ export function mergeSettings(envCfg: AppConfig, stored: StoredSettings | null):
 
   if (oidc && oidc.allowedEmails.length === 0 && oidc.allowedGroups.length === 0) {
     warnings.push(
-      'SSO has no allowed emails or groups, so every account the identity provider signs in gets access. ' +
+      `SSO has no allowed accounts (matched on the "${oidc.allowlistClaim}" claim) or groups, so every account the identity provider signs in gets access. ` +
         'Set OIDC_ALLOWED_EMAILS or OIDC_ALLOWED_GROUPS (or the allowlist on the Sign-in page) unless the provider itself limits who can sign in.'
+    );
+  }
+  if (oidc && oidc.allowlistClaim === 'email' && oidc.allowedEmails.length > 0 && isEntraIssuer(oidc.issuer)) {
+    warnings.push(
+      'SSO matches allowed accounts on a verified email, but Microsoft Entra ID never marks emails verified, so nobody on the list can sign in. ' +
+        'Set OIDC_ALLOWLIST_CLAIM (or the claim on the Sign-in page) to oid, the immutable object ID of the account.'
     );
   }
 
@@ -184,6 +193,15 @@ export function mergeSettings(envCfg: AppConfig, stored: StoredSettings | null):
     },
     warnings,
   };
+}
+
+// Microsoft Entra ID (global and national clouds) sends no email_verified.
+export function isEntraIssuer(issuer: string): boolean {
+  try {
+    return /(^|\.)microsoftonline\.(com|us|cn)$/.test(new URL(issuer).hostname);
+  } catch {
+    return false;
+  }
 }
 
 export function hasSignIn(cfg: AppConfig): boolean {

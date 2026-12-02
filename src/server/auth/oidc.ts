@@ -3,7 +3,7 @@
 
 import * as client from 'openid-client';
 import { own } from '../../shared/safe.js';
-import type { OidcConfig } from '../config.js';
+import { allowlistValue, DEFAULT_ALLOWLIST_CLAIM, isNameClaim, type OidcConfig } from '../config.js';
 
 const str = (v: unknown): string | undefined => (typeof v === 'string' && v ? v : undefined);
 
@@ -27,12 +27,17 @@ function groupsOf(claims: Record<string, unknown>, claim: string): string[] | un
 // Combines ID-token and userinfo claims. The ID token wins; userinfo only
 // fills gaps, and its verified email only counts if it is the same address
 // as the ID token's (or the ID token has none).
+//
+// `allowlistValue` is what the allowlist is matched against: the verified
+// email for the "email" claim, otherwise the string value of that claim
+// (verification flags only exist for email, so none is required).
 export function resolveIdentity(
   idClaims: Record<string, unknown>,
   userinfo: Record<string, unknown>,
   groupsClaim: string,
-  acceptStringVerified = false
-): { name?: string; verifiedEmail?: string; groups: string[] } {
+  acceptStringVerified = false,
+  allowlistClaim = DEFAULT_ALLOWLIST_CLAIM
+): { name?: string; verifiedEmail?: string; allowlistValue?: string; groups: string[] } {
   const idEmail = str(idClaims.email)?.toLowerCase();
   const infoEmail = str(userinfo.email)?.toLowerCase();
   const sameAccount = !idEmail || !infoEmail || idEmail === infoEmail;
@@ -40,10 +45,22 @@ export function resolveIdentity(
     verifiedEmailOf(idClaims, acceptStringVerified) ??
     (sameAccount ? verifiedEmailOf(userinfo, acceptStringVerified) : undefined);
   const groups = groupsOf(idClaims, groupsClaim) ?? groupsOf(userinfo, groupsClaim) ?? [];
+  const raw = allowlistClaim === 'email' ? verifiedEmail : (str(own(idClaims, allowlistClaim)) ?? str(own(userinfo, allowlistClaim)));
+  const matched = raw === undefined ? undefined : allowlistValue(allowlistClaim, raw);
   // The name goes into the session and the audit log, so an email address
   // is only used once verified: an unverified one could name someone else.
-  const name = verifiedEmail ?? str(idClaims.preferred_username) ?? str(idClaims.sub);
-  return { name, verifiedEmail, groups };
+  const display = verifiedEmail ?? str(idClaims.preferred_username) ?? str(idClaims.sub);
+  return { name: nameFor(allowlistClaim, raw, display), verifiedEmail, allowlistValue: matched, groups };
+}
+
+// The session name ties the audit log to the identity the allowlist checked.
+// A matched username is the name itself (as sent). With an identifier claim
+// (oid, custom) the readable name may be one the user can change, so the
+// matched identifier is added to it.
+function nameFor(claim: string, matched: string | undefined, display: string | undefined): string | undefined {
+  if (claim === 'email' || matched === undefined) return display;
+  if (isNameClaim(claim)) return matched;
+  return display && display !== matched ? `${display} (${matched})` : matched;
 }
 
 // The account authenticated, but isn't on the allowlist.
@@ -107,7 +124,10 @@ export class OidcAuth {
     const sub = typeof idClaims.sub === 'string' ? idClaims.sub : undefined;
     let userinfo: Record<string, unknown> = {};
     const needsUserinfo =
-      !verifiedEmailOf(idClaims, this.cfg.acceptStringEmailVerified) || own(idClaims, this.cfg.groupsClaim) === undefined || idClaims.email === undefined;
+      !verifiedEmailOf(idClaims, this.cfg.acceptStringEmailVerified) ||
+      own(idClaims, this.cfg.groupsClaim) === undefined ||
+      idClaims.email === undefined ||
+      str(own(idClaims, this.cfg.allowlistClaim)) === undefined;
     if (sub && needsUserinfo) {
       try {
         userinfo = { ...(await client.fetchUserInfo(config, tokens.access_token, sub)) };
@@ -115,18 +135,19 @@ export class OidcAuth {
         /* userinfo is optional */
       }
     }
-    const id = resolveIdentity(idClaims, userinfo, this.cfg.groupsClaim, this.cfg.acceptStringEmailVerified);
-    if (!this.isAllowed(id.verifiedEmail, id.groups)) {
+    const id = resolveIdentity(idClaims, userinfo, this.cfg.groupsClaim, this.cfg.acceptStringEmailVerified, this.cfg.allowlistClaim);
+    if (!this.isAllowed(id.allowlistValue, id.groups)) {
       throw new OidcDeniedError('This account is not allowed to use this app.');
     }
     if (!id.name) throw new Error('The identity provider returned no usable user identity.');
     return id.name;
   }
 
-  isAllowed(email: string | undefined, groups: string[]): boolean {
-    const { allowedEmails, allowedGroups } = this.cfg;
+  // `value`: the allowlist claim's value, as resolveIdentity returns it.
+  isAllowed(value: string | undefined, groups: string[]): boolean {
+    const { allowedEmails, allowedGroups, allowlistClaim } = this.cfg;
     if (allowedEmails.length === 0 && allowedGroups.length === 0) return true;
-    if (email && allowedEmails.includes(email)) return true;
+    if (value && allowedEmails.some((v) => allowlistValue(allowlistClaim, v) === value)) return true;
     return groups.some((g) => allowedGroups.includes(g));
   }
 }

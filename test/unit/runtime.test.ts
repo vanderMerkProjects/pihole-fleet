@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import express from 'express';
 import { createLocalJWKSet, exportJWK, generateKeyPair, type JWTVerifyGetKey, SignJWT } from 'jose';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { mergeSettings } from '../../src/server/admin/settings.js';
+import { mergeSettings, SettingsFile } from '../../src/server/admin/settings.js';
 import { loadConfig } from '../../src/server/config.js';
 import { Runtime, StartupError } from '../../src/server/runtime.js';
 import type { AuthSettingsView, InstanceView, MeResponse } from '../../src/shared/types.js';
@@ -15,8 +15,12 @@ const CODE = 'ABCD-EFGH-JKMN';
 
 // A stand-in identity provider: openid-client itself is tested upstream (and
 // refuses plain-http issuers). The authorization code is the email that signs
-// in, so a test chooses who comes back from the provider.
-const idp = vi.hoisted(() => ({ secrets: [] as (string | undefined)[] }));
+// in, so a test chooses who comes back from the provider. `claims` replaces
+// the ID token's claims for the given code (e.g. an Entra-shaped token).
+const idp = vi.hoisted(() => ({
+  secrets: [] as (string | undefined)[],
+  claims: null as ((code: string) => Record<string, unknown>) | null,
+}));
 
 vi.mock('openid-client', () => {
   let n = 0;
@@ -38,7 +42,8 @@ vi.mock('openid-client', () => {
     authorizationCodeGrant: async (_c: unknown, callback: URL, checks: { expectedState: string }) => {
       if (callback.searchParams.get('state') !== checks.expectedState) throw new Error('state mismatch');
       const email = callback.searchParams.get('code') ?? '';
-      return { access_token: 'at', claims: () => ({ sub: email, email, email_verified: true, groups: [] }) };
+      const claims = idp.claims?.(email) ?? { sub: email, email, email_verified: true, groups: [] };
+      return { access_token: 'at', claims: () => claims };
     },
     fetchUserInfo: async () => ({}),
   };
@@ -153,11 +158,67 @@ describe('stored settings', () => {
     expect(m.warnings.join(' ')).not.toMatch(/allowed emails/);
   });
 
+  const storedOidc = {
+    issuer: 'https://idp',
+    clientId: 'c',
+    clientSecret: 's',
+    scopes: 'openid',
+    label: 'SSO',
+    allowedEmails: [] as string[],
+    allowedGroups: [] as string[],
+    groupsClaim: 'groups',
+    acceptStringEmailVerified: false,
+    allowlistClaim: 'email',
+  };
+
   it('warns when SSO lets in every account of the identity provider', () => {
-    const oidc = { issuer: 'https://idp', clientId: 'c', clientSecret: 's', scopes: 'openid', label: '', allowedEmails: [], allowedGroups: [], groupsClaim: 'groups', acceptStringEmailVerified: false };
+    const oidc = storedOidc;
     const env = loadConfig({ PORT: '0' });
-    expect(mergeSettings(env, { version: 1, sessionSecret: 'x'.repeat(64), instances: [], auth: { oidc } }).warnings.join(' ')).toMatch(/no allowed emails or groups/);
-    expect(mergeSettings(env, { version: 1, sessionSecret: 'x'.repeat(64), instances: [], auth: { oidc: { ...oidc, allowedGroups: ['admins'] } } }).warnings).toEqual([]);
+    const stored = (o: typeof oidc) => ({ version: 1 as const, sessionSecret: 'x'.repeat(64), instances: [], auth: { oidc: o } });
+    expect(mergeSettings(env, stored(oidc)).warnings.join(' ')).toMatch(/no allowed accounts \(matched on the "email" claim\) or groups/);
+    expect(mergeSettings(env, stored({ ...oidc, allowlistClaim: 'oid' })).warnings.join(' ')).toMatch(/no allowed accounts \(matched on the "oid" claim\)/);
+    expect(mergeSettings(env, stored({ ...oidc, allowedGroups: ['admins'] })).warnings).toEqual([]);
+    expect(mergeSettings(env, stored({ ...oidc, allowlistClaim: 'oid', allowedEmails: ['x'] })).warnings).toEqual([]);
+  });
+
+  it('warns when an Entra ID allowlist is matched on the email, which Entra never verifies', () => {
+    const env = loadConfig({ PORT: '0' });
+    const entra = { ...storedOidc, issuer: 'https://login.microsoftonline.com/tenant-id/v2.0', allowedEmails: ['me@contoso.com'] };
+    const stored = (o: typeof entra) => ({ version: 1 as const, sessionSecret: 'x'.repeat(64), instances: [], auth: { oidc: o } });
+    expect(mergeSettings(env, stored(entra)).warnings.join(' ')).toMatch(/Microsoft Entra ID never marks emails verified/);
+    expect(mergeSettings(env, stored({ ...entra, allowlistClaim: 'preferred_username' })).warnings).toEqual([]);
+    expect(mergeSettings(env, stored({ ...entra, issuer: 'https://idp.example.com' })).warnings).toEqual([]);
+    // In the environment too.
+    const fromEnv = loadConfig({
+      PORT: '0',
+      OIDC_ISSUER: 'https://login.microsoftonline.us/tenant-id/v2.0',
+      OIDC_CLIENT_ID: 'c',
+      OIDC_CLIENT_SECRET: 's',
+      OIDC_ALLOWED_EMAILS: 'me@contoso.com',
+    });
+    expect(mergeSettings(fromEnv, null).warnings.join(' ')).toMatch(/OIDC_ALLOWLIST_CLAIM/);
+  });
+
+  it('takes the allowlist claim with the rest of the SSO settings, from the environment or from the app', () => {
+    const stored = { version: 1 as const, sessionSecret: 'x'.repeat(64), instances: [], auth: { oidc: { ...storedOidc, allowedEmails: ['me@example.com'] } } };
+    const env = loadConfig({ PORT: '0', OIDC_ISSUER: 'https://env-idp', OIDC_CLIENT_ID: 'c', OIDC_CLIENT_SECRET: 's', OIDC_ALLOWLIST_CLAIM: 'oid', OIDC_ALLOWED_EMAILS: 'ID-1' });
+    const fromEnv = mergeSettings(env, stored);
+    expect(fromEnv.sources.oidc).toBe('env');
+    expect(fromEnv.cfg.auth.oidc).toMatchObject({ issuer: 'https://env-idp', allowlistClaim: 'oid', allowedEmails: ['ID-1'] });
+    // The variable alone sets up no SSO and leaves the stored settings as they are.
+    const claimOnly = mergeSettings(loadConfig({ PORT: '0', OIDC_ALLOWLIST_CLAIM: 'oid' }), stored);
+    expect(claimOnly.sources.oidc).toBe('app');
+    expect(claimOnly.cfg.auth.oidc).toMatchObject({ issuer: 'https://idp', allowlistClaim: 'email', allowedEmails: ['me@example.com'] });
+  });
+
+  it('reads SSO settings saved before the claim could be chosen as matching the verified email', async () => {
+    const dir = tempDir();
+    const { allowlistClaim: _, ...old } = storedOidc;
+    writeFileSync(join(dir, 'app-settings.json'), JSON.stringify({ version: 1, sessionSecret: 'x'.repeat(64), instances: [], auth: { oidc: old } }));
+    expect((await new SettingsFile(dir).read())?.auth.oidc?.allowlistClaim).toBe('email');
+    // A hand-edited claim is trimmed like the environment variable.
+    writeFileSync(join(dir, 'app-settings.json'), JSON.stringify({ version: 1, sessionSecret: 'x'.repeat(64), instances: [], auth: { oidc: { ...old, allowlistClaim: ' oid ' } } }));
+    expect((await new SettingsFile(dir).read())?.auth.oidc?.allowlistClaim).toBe('oid');
   });
 
   it('refuses to start on an unreadable settings file instead of reopening setup', async () => {
@@ -472,5 +533,135 @@ describe('Sign-in and Instances pages', () => {
     expect(await c.me()).toMatchObject({ authenticated: true, method: 'none' });
     expect((await c.req('/api/admin/auth/local', { method: 'PUT', json: { username: 'admin', password: 'another password' } })).status).toBe(200);
     expect(await new Client(app.url).me()).toMatchObject({ authenticated: false });
+  });
+});
+
+describe('SSO allowlist claim', () => {
+  let app: Awaited<ReturnType<typeof start>>;
+  let c: Client;
+  const OIDS = new Map([
+    ['Me@Contoso.com', '0f1e2d3c-abcd-4000-8000-000000000001'],
+    ['Other@Contoso.com', '0f1e2d3c-abcd-4000-8000-000000000002'],
+  ]);
+  const base = {
+    issuer: 'https://login.microsoftonline.com/tenant-id/v2.0',
+    clientId: 'fleet',
+    clientSecret: 'entra-secret',
+    scopes: 'openid profile email',
+    label: 'Microsoft',
+    allowedGroups: [],
+    groupsClaim: 'groups',
+    acceptStringEmailVerified: false,
+    allowEveryone: false,
+  };
+  const save = async (allowlistClaim: string, allowedEmails: string[]) =>
+    (await c.req('/api/admin/auth/oidc', { method: 'PUT', json: { ...base, allowlistClaim, allowedEmails } })).status;
+  // Test sign-in as the Entra account `upn`; returns where the callback sends the browser.
+  const testAs = async (upn: string, between?: () => Promise<void>) => {
+    const res = await c.req('/auth/oidc/test', { method: 'POST', json: {} });
+    expect(res.status).toBe(200);
+    const state = new URL(((await res.json()) as { url: string }).url).searchParams.get('state') ?? '';
+    await between?.();
+    return (await c.req(`/auth/oidc/callback?code=${encodeURIComponent(upn)}&state=${state}`)).headers.get('location');
+  };
+  const view = async () => (await (await c.req('/api/admin/auth')).json()) as AuthSettingsView;
+
+  beforeAll(async () => {
+    // Entra ID tokens: no email_verified, a UPN and an immutable object ID.
+    idp.claims = (upn) => ({ sub: `pairwise-${upn}`, oid: OIDS.get(upn) ?? 'unknown', preferred_username: upn, email: upn, groups: [] });
+    app = await start({ DATA_DIR: tempDir(), PIHOLE_INSTANCES: `envpi|${fakeUrl}|pi-pw` });
+    c = new Client(app.url);
+    await c.req('/setup', { method: 'POST', json: { code: CODE, mode: 'password', username: 'admin', password: 'correct horse' } });
+    await c.login();
+  });
+  afterAll(async () => {
+    idp.claims = null;
+    await app.close();
+  });
+
+  it('denies an Entra account matched on the unverified email, and a claim change needs a new test', async () => {
+    expect(await save('email', ['me@contoso.com'])).toBe(200);
+    expect((await view()).oidc.pending).toMatchObject({ allowlistClaim: 'email' });
+    expect(await testAs('Me@Contoso.com')).toBe('/signin?oidc=denied');
+    // Changing only the claim during a test sign-in invalidates that test.
+    expect(await testAs('Me@Contoso.com', async () => {
+      expect(await save('preferred_username', ['me@contoso.com'])).toBe(200);
+    })).toBe('/signin?oidc=changed');
+    expect((await c.me()).methods.oidc).toBeNull();
+  });
+
+  it('switches SSO on for an account matched on preferred_username, ignoring case', async () => {
+    expect(await save('preferred_username', ['ME@contoso.COM'])).toBe(200);
+    expect((await view()).oidc.pending).toMatchObject({ allowlistClaim: 'preferred_username', allowedEmails: ['me@contoso.com'] });
+    expect(await testAs('Other@Contoso.com')).toBe('/signin?oidc=denied');
+    expect(await testAs('Me@Contoso.com')).toBe('/signin?oidc=ok');
+    expect((await view()).oidc).toMatchObject({ source: 'app', pending: null, settings: { allowlistClaim: 'preferred_username' } });
+    // A real sign-in: allowed account only, named by its username (its email is unverified).
+    const user = new Client(app.url);
+    const login = async (upn: string) => {
+      const start = await user.req('/auth/oidc/login');
+      const state = new URL(start.headers.get('location') ?? '').searchParams.get('state') ?? '';
+      return (await user.req(`/auth/oidc/callback?code=${encodeURIComponent(upn)}&state=${state}`)).headers.get('location');
+    };
+    expect(await login('Other@Contoso.com')).toBe('/login?error=denied');
+    expect(await login('Me@Contoso.com')).toBe('/');
+    expect(await user.me()).toMatchObject({ authenticated: true, method: 'oidc', user: 'Me@Contoso.com' });
+  });
+
+  it('matches the object ID exactly', async () => {
+    const oid = OIDS.get('Me@Contoso.com') ?? '';
+    // An object ID in other case is a different value, kept as entered.
+    expect(await save('oid', [oid.toUpperCase()])).toBe(200);
+    expect((await view()).oidc.pending).toMatchObject({ allowlistClaim: 'oid', allowedEmails: [oid.toUpperCase()] });
+    expect(await testAs('Me@Contoso.com')).toBe('/signin?oidc=denied');
+    expect(await save('oid', [oid])).toBe(200);
+    expect(await testAs('Other@Contoso.com')).toBe('/signin?oidc=denied');
+    expect(await testAs('Me@Contoso.com')).toBe('/signin?oidc=ok');
+    // The activity log names the user with the object ID that was checked.
+    const audit = await (await c.req('/api/audit')).text();
+    expect(audit).toContain(`Me@Contoso.com (${oid})`);
+    const stored = JSON.parse(readFileSync(join(app.runtime.config.dataDir as string, 'app-settings.json'), 'utf8')) as {
+      auth: { oidc: { allowlistClaim: string; allowedEmails: string[] } };
+    };
+    expect(stored.auth.oidc).toMatchObject({ allowlistClaim: 'oid', allowedEmails: [oid] });
+  });
+
+  it('does not switch on tested settings that were replaced while waiting to be written', async () => {
+    expect(await save('preferred_username', ['me@contoso.com'])).toBe(200);
+    const res = await c.req('/auth/oidc/test', { method: 'POST', json: {} });
+    const state = new URL(((await res.json()) as { url: string }).url).searchParams.get('state') ?? '';
+    // Hold the settings queue with another change, then let the test reach it.
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    const write = SettingsFile.prototype.write;
+    const writeSpy = vi.spyOn(SettingsFile.prototype, 'write').mockImplementationOnce(async function (this: SettingsFile, v) {
+      await gate;
+      return write.call(this, v);
+    });
+    const rt = app.runtime as unknown as { changeAuth: (...a: unknown[]) => Promise<void> };
+    let promoting!: () => void;
+    const promoteQueued = new Promise<void>((r) => { promoting = r; });
+    const changeAuth = rt.changeAuth.bind(rt);
+    const changeSpy = vi.spyOn(rt, 'changeAuth').mockImplementation((...args: unknown[]) => {
+      if (args[2] === 'signin.oidc') promoting();
+      return changeAuth(...args);
+    });
+    try {
+      const busy = c.req('/api/admin/auth/local', { method: 'PUT', json: { username: 'admin' } });
+      const callback = c.req(`/auth/oidc/callback?code=${encodeURIComponent('Me@Contoso.com')}&state=${state}`);
+      await promoteQueued;
+      expect(await save('upn', ['me@contoso.com'])).toBe(200);
+      release();
+      expect((await busy).status).toBe(200);
+      expect((await callback).headers.get('location')).toBe('/signin?oidc=changed');
+    } finally {
+      release();
+      writeSpy.mockRestore();
+      changeSpy.mockRestore();
+    }
+    // The tested settings were not switched on; the newer ones still wait for their test.
+    const after = (await view()).oidc;
+    expect(after.settings?.allowlistClaim).not.toBe('preferred_username');
+    expect(after.pending).toMatchObject({ allowlistClaim: 'upn' });
   });
 });

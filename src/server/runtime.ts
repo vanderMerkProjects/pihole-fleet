@@ -27,9 +27,10 @@ import { createSetupApp, newSetupCode, type SetupChoice } from './admin/setup.js
 import { type BuiltApp, createApp } from './app.js';
 import { AuditLog } from './audit.js';
 import { CfAccessVerifier } from './auth/cfaccess.js';
-import type { OidcTestHooks } from './auth/index.js';
+import { OidcTestStaleError, type OidcTestHooks } from './auth/index.js';
 import type { AuthMethod, Session } from './auth/session.js';
 import {
+  allowlistValue,
   type AppConfig,
   type InstanceConfig,
   normalizeTeamDomain,
@@ -65,6 +66,7 @@ function oidcView(c: OidcConfig): OidcSettingsView {
     allowedGroups: [...c.allowedGroups],
     groupsClaim: c.groupsClaim,
     acceptStringEmailVerified: c.acceptStringEmailVerified,
+    allowlistClaim: c.allowlistClaim,
   };
 }
 
@@ -303,7 +305,7 @@ export class Runtime implements AdminApi {
   async saveOidc(input: OidcInput, session: Session): Promise<void> {
     this.fromEnv(this.merged.sources.oidc, 'Single sign-on');
     if (input.allowedEmails.length === 0 && input.allowedGroups.length === 0 && !input.allowEveryone) {
-      throw new AdminError(400, 'Add allowed emails or groups, or choose to allow everyone the provider signs in');
+      throw new AdminError(400, 'Add allowed accounts or groups, or choose to allow everyone the provider signs in');
     }
     // A secret left empty keeps the one of the settings being edited: the
     // ones waiting for a test, otherwise the active ones.
@@ -315,10 +317,11 @@ export class Runtime implements AdminApi {
       clientSecret,
       scopes: input.scopes,
       label: input.label,
-      allowedEmails: input.allowedEmails.map((e) => e.toLowerCase()),
+      allowedEmails: input.allowedEmails.map((v) => allowlistValue(input.allowlistClaim, v)),
       allowedGroups: input.allowedGroups,
       groupsClaim: input.groupsClaim,
       acceptStringEmailVerified: input.acceptStringEmailVerified,
+      allowlistClaim: input.allowlistClaim,
     };
     const h = createHash('sha256').update(JSON.stringify(config)).digest('hex');
     this.pendingOidc = { config, hash: h, by: session.u };
@@ -331,9 +334,12 @@ export class Runtime implements AdminApi {
 
   private async promoteOidc(h: string, user: string, keep: Session | null): Promise<void> {
     const pending = this.pendingOidc;
-    if (!pending || pending.hash !== h) throw new Error('The SSO settings changed during the test');
+    if (!pending || pending.hash !== h) throw new OidcTestStaleError();
     await this.changeAuth(
       (auth) => {
+        // Checked again once it is this change's turn: settings saved while
+        // earlier changes were being written replace the tested ones.
+        if (this.pendingOidc?.hash !== h) throw new OidcTestStaleError();
         auth.oidc = pending.config;
         delete auth.noLogin;
       },
