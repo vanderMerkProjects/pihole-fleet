@@ -22,6 +22,9 @@ const T = 'pf-sync';
 let server: Server | undefined;
 let base = '';
 let csrf = '';
+// The app's own Pi-hole sessions: logged out at the end, or they pile up in
+// Pi-hole's limited session pool across test runs.
+let appFleet: { logoutAll(): Promise<void> } | undefined;
 let cookie = '';
 let stopSync: () => void = () => undefined;
 
@@ -103,6 +106,7 @@ beforeAll(async () => {
     DATA_DIR: mkdtempSync(join(tmpdir(), 'pf-sync-')),
   });
   const created = createApp(cfg);
+  appFleet = created.fleet;
   stopSync = () => {
     created.sync.stop();
   };
@@ -122,7 +126,7 @@ afterAll(async () => {
   await cleanup().catch(() => undefined);
   stopSync();
   server?.close();
-  await Promise.all([A.logout(), B.logout()]);
+  await Promise.all([A.logout(), B.logout(), appFleet?.logoutAll()]);
 });
 
 describe('one-way sync', () => {
