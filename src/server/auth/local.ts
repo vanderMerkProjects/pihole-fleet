@@ -43,20 +43,21 @@ export class LocalAuth {
 
   async check(ip: string, username: string, password: string): Promise<LoginResult> {
     const now = Date.now();
-    let a = this.attempts.get(ip);
-    if (!a || a.resetAt < now) {
-      a = { count: 0, resetAt: now + this.windowMs };
-      this.attempts.set(ip, a);
-    }
-    if (a.count >= this.maxAttempts) return 'rate_limited';
+    const existing = this.attempts.get(ip);
+    const current = existing && existing.resetAt >= now ? existing : undefined;
+    if (current && current.count >= this.maxAttempts) return 'rate_limited';
+    // Throttled requests return before anything is stored for their address.
     if (this.inFlight >= this.maxConcurrent || !this.takeToken(now)) return 'busy';
 
-    // Reserve before the await: the attempt counts even while it's checked.
-    a.count++;
-    this.inFlight++;
-    if (this.attempts.size > 10_000) {
+    // Admitted: record the attempt before the await, so it counts even while
+    // it's being checked. Expired entries are swept as the map grows.
+    if (this.attempts.size >= 10_000) {
       for (const [key, v] of this.attempts) if (v.resetAt < now) this.attempts.delete(key);
     }
+    const a = current ?? { count: 0, resetAt: now + this.windowMs };
+    a.count++;
+    this.attempts.set(ip, a);
+    this.inFlight++;
 
     let ok: boolean;
     try {

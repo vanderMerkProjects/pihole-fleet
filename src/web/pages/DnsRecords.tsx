@@ -36,31 +36,46 @@ const DEFS: Record<Kind, { title: string; keyLabel: string; valueLabel: string; 
 };
 
 export function DnsRecords() {
-  const [kind, setKind] = useState<Kind>('hosts');
+  // Every tab switch starts a new view generation. Data, results and errors
+  // belong to the generation that requested them, so a late answer from an
+  // earlier visit never shows up in the current one.
+  const [view, setView] = useState<{ kind: Kind; gen: number }>({ kind: 'hosts', gen: 0 });
+  const kind = view.kind;
+  const viewRef = useRef(view);
+  useEffect(() => {
+    viewRef.current = view;
+  }, [view]);
+  const switchKind = (k: Kind) => {
+    setView((v) => (v.kind === k ? v : { kind: k, gen: v.gen + 1 }));
+  };
   const def = own(DEFS, kind) ?? DEFS.hosts;
   const instances = useInstances();
-  // Tagged with the kind it was loaded for, so a stale hosts matrix can never
-  // drive actions on the CNAME tab (or vice versa).
-  const [loaded, setLoaded] = useState<{ kind: Kind; matrix: Matrix<DnsRecordEntry> } | null>(null);
-  const matrix = loaded?.kind === kind ? loaded.matrix : null;
+  const [loaded, setLoaded] = useState<{ gen: number; matrix: Matrix<DnsRecordEntry> } | null>(null);
+  const matrix = loaded?.gen === view.gen ? loaded.matrix : null;
   const [onlyDiff, setOnlyDiff] = useState(false);
   const [search, setSearch] = useState('');
   const [adding, setAdding] = useState(false);
   const [syncKeys, setSyncKeys] = useState<string[] | null>(null);
-  const [results, setResults] = useState<{ title: string; results: InstanceResult[] } | null>(null);
-  const { busy, error, run } = useBusy();
+  const [results, setResults] = useState<{ gen: number; title: string; results: InstanceResult[] } | null>(null);
+  const [failure, setFailure] = useState<{ gen: number; error: unknown } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const error = failure?.gen === view.gen ? failure.error : null;
 
-  const latest = useRef(0);
-  const load = useCallback(async () => {
-    const seq = ++latest.current;
-    const m = await getJson<Matrix<DnsRecordEntry>>(`/api/dns/${kind}`);
-    if (seq === latest.current) setLoaded({ kind, matrix: m });
-  }, [kind]);
+  // Loads the matrix for the *current* view; drops the answer if the view
+  // changed meanwhile.
+  const load = useCallback(async (target: { kind: Kind; gen: number }) => {
+    try {
+      const m = await getJson<Matrix<DnsRecordEntry>>(`/api/dns/${target.kind}`);
+      if (viewRef.current.gen === target.gen) setLoaded({ gen: target.gen, matrix: m });
+    } catch (e) {
+      if (viewRef.current.gen === target.gen) setFailure({ gen: target.gen, error: e });
+    }
+  }, []);
 
   useEffect(() => {
-    setResults(null);
-    void run(load);
-  }, [load, run]);
+    setFailure(null);
+    void load(view);
+  }, [view, load]);
 
   const rows = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -71,23 +86,27 @@ export function DnsRecords() {
     );
   }, [matrix, onlyDiff, search]);
 
-  // A write belongs to the tab it was started on: if the user switched tabs
-  // meanwhile, its result and reload must not touch the other tab's view
-  // (that tab reloads its own data when it is shown again).
-  const kindRef = useRef(kind);
-  useEffect(() => {
-    kindRef.current = kind;
-  }, [kind]);
-  const after = async (origin: Kind, title: string, r: Results | undefined) => {
-    if (!r || origin !== kindRef.current) return;
-    setResults({ title, results: r.results });
-    await run(load);
+  // After a write: show its result only in the view that started it, and
+  // reload whenever the user is (again) on that write's tab, so returning to
+  // it never leaves data from before the write.
+  const after = async (origin: { kind: Kind; gen: number }, title: string, r: Results | undefined) => {
+    if (!r) return;
+    if (viewRef.current.gen === origin.gen) setResults({ gen: origin.gen, title, results: r.results });
+    if (viewRef.current.kind === origin.kind) await load(viewRef.current);
   };
 
   const remove = async (key: string) => {
     if (!window.confirm(`Delete ${key} from all instances?`)) return;
-    const origin = kind;
-    await after(origin, 'Delete', await run(() => postJson<Results>(`/api/dns/${origin}/delete`, { keys: [key] })));
+    const origin = viewRef.current;
+    setBusy(true);
+    try {
+      const r = await postJson<Results>(`/api/dns/${origin.kind}/delete`, { keys: [key] });
+      await after(origin, 'Delete', r);
+    } catch (e) {
+      if (viewRef.current.gen === origin.gen) setFailure({ gen: origin.gen, error: e });
+    } finally {
+      setBusy(false);
+    }
   };
 
   return (
@@ -97,7 +116,7 @@ export function DnsRecords() {
         <div className="row gap">
           <div className="tabs" role="tablist">
             {(Object.keys(DEFS) as Kind[]).map((k) => (
-              <button type="button" key={k} role="tab" aria-selected={k === kind} className={k === kind ? 'active' : ''} onClick={() => { setKind(k); }}>
+              <button type="button" key={k} role="tab" aria-selected={k === kind} className={k === kind ? 'active' : ''} onClick={() => { switchKind(k); }}>
                 {(own(DEFS, k) ?? DEFS.hosts).title}
               </button>
             ))}
@@ -109,7 +128,15 @@ export function DnsRecords() {
       </header>
       <ErrorBox error={error} />
       {matrix && <InstanceErrors errors={matrix.errors} />}
-      {results && <ResultsPanel title={results.title} results={results.results} onClose={() => { setResults(null); }} />}
+      {results && results.gen === view.gen && (
+        <ResultsPanel
+          title={results.title}
+          results={results.results}
+          onClose={() => {
+            setResults(null);
+          }}
+        />
+      )}
       <div className="toolbar">
         <input type="search" placeholder="Search" value={search} onChange={(e) => { setSearch(e.target.value); }} />
         <label>
@@ -165,7 +192,7 @@ export function DnsRecords() {
           </tbody>
         </table>
       </div>
-      {adding && <AddRecords kind={kind} onClose={() => { setAdding(false); }} onDone={async (r) => { setAdding(false); await after(kind, 'Add records', r); }} />}
+      {adding && <AddRecords kind={kind} onClose={() => { setAdding(false); }} onDone={async (r) => { setAdding(false); await after(view, 'Add records', r); }} />}
       {syncKeys && (
         <SyncRecords
           kind={kind}
@@ -173,7 +200,7 @@ export function DnsRecords() {
           onClose={() => { setSyncKeys(null); }}
           onDone={async (r) => {
             setSyncKeys(null);
-            await after(kind, 'Sync', r);
+            await after(view, 'Sync', r);
           }}
         />
       )}
