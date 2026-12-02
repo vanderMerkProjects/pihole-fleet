@@ -13,7 +13,11 @@ const RANGES = [
 
 export function Dashboard() {
   const [range, setRange] = useState<string>('24h');
-  const [stats, setStats] = useState<CombinedStats | null>(null);
+  // Statistics carry the range they were loaded for and only show under that
+  // range: a late or failed load can never put one range's numbers under
+  // another's name.
+  const [loaded, setLoaded] = useState<{ range: string; stats: CombinedStats } | null>(null);
+  const stats = loaded?.range === range ? loaded.stats : null;
   const [status, setStatus] = useState<InstanceStatus[] | null>(null);
   const [results, setResults] = useState<InstanceResult[] | null>(null);
   const [perInstance, setPerInstance] = useState(false);
@@ -29,7 +33,7 @@ export function Dashboard() {
       getJson<InstanceStatus[]>('/api/status'),
     ]);
     if (seq !== latest.current) return;
-    setStats(s);
+    setLoaded({ range, stats: s });
     setStatus(st);
   }, [range]);
 
@@ -60,12 +64,7 @@ export function Dashboard() {
       <header className="page-head">
         <h1>Dashboard</h1>
         <div className="row gap">
-          <select value={range} onChange={(e) => {
-            // The statistics shown belong to the old range: drop them, so a
-            // failed load for the new range never shows them under its name.
-            setStats(null);
-            setRange(e.target.value);
-          }} aria-label="Time range">
+          <select value={range} onChange={(e) => { setRange(e.target.value); }} aria-label="Time range">
             {RANGES.map(([v, l]) => (
               <option key={v} value={v}>
                 {l}
