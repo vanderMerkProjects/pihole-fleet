@@ -16,11 +16,16 @@ const CODE = 'ABCD-EFGH-JKMN';
 // A stand-in identity provider: openid-client itself is tested upstream (and
 // refuses plain-http issuers). The authorization code is the email that signs
 // in, so a test chooses who comes back from the provider.
+const idp = vi.hoisted(() => ({ secrets: [] as (string | undefined)[] }));
+
 vi.mock('openid-client', () => {
   let n = 0;
   const random = () => `r${String(++n)}`;
   return {
-    discovery: async (issuer: URL) => ({ issuer: issuer.href }),
+    discovery: async (issuer: URL, _clientId: string, secret?: string) => {
+      idp.secrets.push(secret);
+      return { issuer: issuer.href };
+    },
     randomPKCECodeVerifier: random,
     randomState: random,
     randomNonce: random,
@@ -334,8 +339,13 @@ describe('Sign-in and Instances pages', () => {
     expect(await ssoUser.me()).toMatchObject({ authenticated: true, method: 'oidc', user: 'me@example.com' });
 
     // A new SSO configuration signs out the SSO sessions of the old one.
-    expect((await c.req('/api/admin/auth/oidc', { method: 'PUT', json: { ...input, label: 'Changed', allowedEmails: ['me@example.com', 'you@example.com'] } })).status).toBe(200);
+    // Editing it again without a secret keeps the new (waiting) secret, not the active one.
+    const edited = { ...input, label: 'Changed', allowedEmails: ['me@example.com', 'you@example.com'] };
+    expect((await c.req('/api/admin/auth/oidc', { method: 'PUT', json: { ...edited, clientSecret: 'second-secret' } })).status).toBe(200);
+    expect((await c.req('/api/admin/auth/oidc', { method: 'PUT', json: edited })).status).toBe(200);
+    idp.secrets.length = 0;
     expect(await testAs('you@example.com')).toBe('/signin?oidc=ok');
+    expect(idp.secrets).toEqual(['second-secret', 'second-secret']);
     expect((await ssoUser.me()).authenticated).toBe(false);
   });
 
@@ -404,6 +414,17 @@ describe('Sign-in and Instances pages', () => {
     expect(list.map((i) => i.name)).toEqual(['envpi']);
     // Session survived the rebuild.
     expect((await c.me()).authenticated).toBe(true);
+  });
+
+  it('adds a name only once when two adds race, and the replaced fleet takes no queued work', async () => {
+    const oldFleet = app.runtime.app?.fleet;
+    const add = () => c.req('/api/admin/instances', { method: 'POST', json: { name: 'twin', url: fakeUrl, password: 'pi-pw', insecureTls: false } });
+    const statuses = (await Promise.all([add(), add()])).map((r) => r.status).sort();
+    expect(statuses).toEqual([200, 409]);
+    const list = (await (await c.req('/api/admin/instances')).json()) as InstanceView[];
+    expect(list.filter((i) => i.name === 'twin')).toHaveLength(1);
+    await expect(oldFleet?.exclusive(async () => 'ran')).rejects.toThrow(/instances were changed/);
+    expect((await c.req('/api/admin/instances/twin', { method: 'DELETE' })).status).toBe(200);
   });
 
   it('never returns or logs secrets', async () => {

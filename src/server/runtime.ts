@@ -191,9 +191,11 @@ export class Runtime implements AdminApi {
       } else {
         next.auth.noLogin = true;
       }
+      const merged = mergeSettings(this.envCfg, next);
+      invalid(merged);
       await this.file.write(next);
       this.stored = next;
-      this.merged = mergeSettings(this.envCfg, next);
+      this.merged = merged;
       this.build();
       this.audit.record(choice.mode === 'password' ? choice.username : 'anonymous', 'setup', choice.mode === 'password' ? 'local login' : 'no login', []);
       this.log(`setup complete: ${choice.mode === 'password' ? 'local login' : 'no login'}`);
@@ -232,6 +234,7 @@ export class Runtime implements AdminApi {
       if (!hasSignIn(merged.cfg)) {
         throw new AdminError(400, 'That would leave no way to sign in. Set up another sign-in method first.');
       }
+      invalid(merged);
       await file.write(next);
       this.stored = next;
       this.merged = merged;
@@ -302,7 +305,9 @@ export class Runtime implements AdminApi {
     if (input.allowedEmails.length === 0 && input.allowedGroups.length === 0 && !input.allowEveryone) {
       throw new AdminError(400, 'Add allowed emails or groups, or choose to allow everyone the provider signs in');
     }
-    const clientSecret = input.clientSecret ?? this.stored?.auth.oidc?.clientSecret ?? this.pendingOidc?.config.clientSecret;
+    // A secret left empty keeps the one of the settings being edited: the
+    // ones waiting for a test, otherwise the active ones.
+    const clientSecret = input.clientSecret ?? this.pendingOidc?.config.clientSecret ?? this.stored?.auth.oidc?.clientSecret;
     if (!clientSecret) throw new AdminError(400, 'Enter the client secret');
     const config: OidcConfig = {
       issuer: input.issuer.replace(/\/+$/, ''),
@@ -448,7 +453,16 @@ export class Runtime implements AdminApi {
     const cfg = this.instanceConfig(input);
     if (this.merged.sources.instances.has(cfg.name)) throw new AdminError(409, `There already is an instance named "${cfg.name}"`);
     await this.probe(cfg);
-    await this.changeInstances((list) => [...list, cfg], session.u, 'instances.add', cfg.name);
+    await this.changeInstances(
+      (list) => {
+        // Checked again here: another add may have finished while this one was testing.
+        if (this.merged.sources.instances.has(cfg.name)) throw new AdminError(409, `There already is an instance named "${cfg.name}"`);
+        return [...list, cfg];
+      },
+      session.u,
+      'instances.add',
+      cfg.name
+    );
   }
 
   async updateInstance(name: string, input: InstanceInput, session: Session): Promise<void> {
@@ -462,7 +476,15 @@ export class Runtime implements AdminApi {
     }
     const cfg = this.instanceConfig(input, existing);
     await this.probe(cfg);
-    await this.changeInstances((list) => list.map((i) => (i.name === name ? cfg : i)), session.u, 'instances.update', name);
+    await this.changeInstances(
+      (list) => {
+        if (!list.some((i) => i.name === name)) throw new AdminError(404, `Unknown instance "${name}"`);
+        return list.map((i) => (i.name === name ? cfg : i));
+      },
+      session.u,
+      'instances.update',
+      name
+    );
   }
 
   async removeInstance(name: string, session: Session): Promise<void> {
@@ -475,7 +497,9 @@ export class Runtime implements AdminApi {
 
   // Stores the new instance list and rebuilds fleet, sync and backups. Only
   // while nothing runs on the fleet: a sync or rolling change in progress
-  // would otherwise keep writing through the old fleet.
+  // would otherwise keep writing through the old fleet. The swap holds the
+  // old fleet's lock, so nothing starts on it meanwhile, and work still
+  // waiting for that lock is refused afterwards.
   private changeInstances(
     change: (list: InstanceConfig[]) => InstanceConfig[],
     user: string,
@@ -485,22 +509,36 @@ export class Runtime implements AdminApi {
     return this.queue(async () => {
       const file = this.requireFile();
       const old = this.built;
-      if (old && (old.fleet.busy || old.sync.busy || old.backups.busy)) {
-        throw new AdminError(409, 'A sync, backup or rolling change is running. Try again when it has finished.');
-      }
-      const next = structuredClone(this.stored ?? emptySettings());
-      next.instances = change(next.instances);
-      await file.write(next);
-      this.stored = next;
-      this.merged = mergeSettings(this.envCfg, next);
-      for (const w of this.merged.warnings) this.log(`settings: ${w}`);
-      if (old) {
-        old.sync.stop();
-        old.backups.stop();
-      }
-      this.build();
+      const running = () => Boolean(old && (old.sync.busy || old.backups.busy));
+      const refuse = () => new AdminError(409, 'A sync, backup or rolling change is running. Try again when it has finished.');
+      if (old && (old.fleet.busy || running())) throw refuse();
+      const swap = async () => {
+        if (running()) throw refuse();
+        const next = structuredClone(this.stored ?? emptySettings());
+        next.instances = change(next.instances);
+        const merged = mergeSettings(this.envCfg, next);
+        invalid(merged);
+        await file.write(next);
+        this.stored = next;
+        this.merged = merged;
+        for (const w of merged.warnings) this.log(`settings: ${w}`);
+        if (old) {
+          old.sync.stop();
+          old.backups.stop();
+          old.fleet.retire();
+        }
+        this.build();
+      };
+      if (old) await old.fleet.exclusive(swap);
+      else await swap();
       this.audit.record(user, action, detail, []);
       if (old) void old.fleet.logoutAll();
     });
   }
+}
+
+// Refuses settings the app could not start with (the same checks as at startup).
+function invalid(merged: Merged): void {
+  const problems = validateConfig(merged.cfg, { managed: true });
+  if (problems.length) throw new AdminError(400, problems.join(' '));
 }

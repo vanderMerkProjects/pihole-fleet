@@ -117,7 +117,9 @@ export function createApp(cfg: AppConfig, opts: AppOptions = {}): BuiltApp {
     backups,
     auth: () => current.auth,
     replaceAuth(next: AppConfig) {
-      current = { auth: new Auth(next, { ...authOpts, sessions: current.auth.sessions }) };
+      const old = current.auth;
+      current = { auth: new Auth(next, { ...authOpts, sessions: old.sessions }) };
+      old.retire();
     },
   };
 }

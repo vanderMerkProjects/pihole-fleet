@@ -50,6 +50,10 @@ export class Auth {
 
   private readonly oidcTest: OidcTestHooks | null;
   private readonly managed: boolean;
+  // Set once a newer sign-in configuration replaced this one: a sign-in that
+  // started here (a password check, an SSO round trip) then creates no
+  // session, since the change may have removed or changed that method.
+  private retired = false;
 
   constructor(
     private readonly cfg: AppConfig,
@@ -77,6 +81,10 @@ export class Auth {
   }
 
   // Resolves (and if needed creates) the session for this request.
+  retire(): void {
+    this.retired = true;
+  }
+
   async resolve(req: Request, res: Response): Promise<Session | null> {
     const existing = this.sessions.read(req);
     const cfToken = req.get(CF_HEADER);
@@ -96,9 +104,9 @@ export class Auth {
 
     if (this.cf && cfToken) {
       const user = await this.cf.verify(cfToken);
-      if (user) return this.sessions.create(res, user, 'cfaccess');
+      if (user && !this.retired) return this.sessions.create(res, user, 'cfaccess');
     }
-    if (this.cfg.auth.disabled) return this.sessions.create(res, 'anonymous', 'none');
+    if (this.cfg.auth.disabled && !this.retired) return this.sessions.create(res, 'anonymous', 'none');
     return null;
   }
 
@@ -178,6 +186,10 @@ export class Auth {
       }
       if (result !== 'ok') {
         res.status(401).json({ error: 'Invalid username or password' });
+        return;
+      }
+      if (this.retired) {
+        res.status(409).json({ error: 'The sign-in settings changed just now. Please sign in again.' });
         return;
       }
       const s = this.sessions.create(res, parsed.data.username, 'local');
@@ -274,6 +286,10 @@ export class Auth {
       try {
         const callbackUrl = new URL(req.originalUrl, this.cfg.baseUrl);
         const user = await this.oidc.finish(callbackUrl, pending);
+        if (this.retired) {
+          res.redirect('/login?error=expired');
+          return;
+        }
         this.sessions.create(res, user, 'oidc');
         audit(user, 'login', 'oidc');
         res.redirect('/');
@@ -296,8 +312,22 @@ export class Auth {
     res: Response,
     pending: { state: string; nonce: string; verifier: string; test: string }
   ): Promise<void> {
-    const back = (result: string) => {
-      res.redirect(`/signin?oidc=${result}`);
+    // Fixed addresses only: the result never comes from the request.
+    const back = (result: 'ok' | 'denied' | 'failed' | 'changed') => {
+      switch (result) {
+        case 'ok':
+          res.redirect('/signin?oidc=ok');
+          return;
+        case 'denied':
+          res.redirect('/signin?oidc=denied');
+          return;
+        case 'failed':
+          res.redirect('/signin?oidc=failed');
+          return;
+        case 'changed':
+          res.redirect('/signin?oidc=changed');
+          return;
+      }
     };
     const waiting = this.oidcTest?.pending();
     if (!waiting || waiting.hash !== pending.test) {
