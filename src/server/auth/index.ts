@@ -31,6 +31,13 @@ export interface OidcTestHooks {
   promote(hash: string, user: string, keep: Session | null): Promise<void>;
 }
 
+// The tested SSO configuration was replaced before it could be switched on.
+export class OidcTestStaleError extends Error {
+  constructor() {
+    super('The SSO settings changed during the test');
+  }
+}
+
 export interface AuthOptions {
   cfJwks?: JWTVerifyGetKey;
   // Keep the sessions of the Auth this one replaces (same session secret),
@@ -341,7 +348,7 @@ export class Auth {
       back('ok');
     } catch (err) {
       console.warn(`OIDC test sign-in failed: ${err instanceof Error ? err.message : String(err)}`);
-      back(err instanceof OidcDeniedError ? 'denied' : 'failed');
+      back(err instanceof OidcDeniedError ? 'denied' : err instanceof OidcTestStaleError ? 'changed' : 'failed');
     }
   }
 }

@@ -27,7 +27,7 @@ import { createSetupApp, newSetupCode, type SetupChoice } from './admin/setup.js
 import { type BuiltApp, createApp } from './app.js';
 import { AuditLog } from './audit.js';
 import { CfAccessVerifier } from './auth/cfaccess.js';
-import type { OidcTestHooks } from './auth/index.js';
+import { OidcTestStaleError, type OidcTestHooks } from './auth/index.js';
 import type { AuthMethod, Session } from './auth/session.js';
 import {
   allowlistValue,
@@ -334,9 +334,12 @@ export class Runtime implements AdminApi {
 
   private async promoteOidc(h: string, user: string, keep: Session | null): Promise<void> {
     const pending = this.pendingOidc;
-    if (!pending || pending.hash !== h) throw new Error('The SSO settings changed during the test');
+    if (!pending || pending.hash !== h) throw new OidcTestStaleError();
     await this.changeAuth(
       (auth) => {
+        // Checked again once it is this change's turn: settings saved while
+        // earlier changes were being written replace the tested ones.
+        if (this.pendingOidc?.hash !== h) throw new OidcTestStaleError();
         auth.oidc = pending.config;
         delete auth.noLogin;
       },

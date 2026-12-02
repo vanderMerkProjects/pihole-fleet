@@ -625,4 +625,43 @@ describe('SSO allowlist claim', () => {
     };
     expect(stored.auth.oidc).toMatchObject({ allowlistClaim: 'oid', allowedEmails: [oid] });
   });
+
+  it('does not switch on tested settings that were replaced while waiting to be written', async () => {
+    expect(await save('preferred_username', ['me@contoso.com'])).toBe(200);
+    const res = await c.req('/auth/oidc/test', { method: 'POST', json: {} });
+    const state = new URL(((await res.json()) as { url: string }).url).searchParams.get('state') ?? '';
+    // Hold the settings queue with another change, then let the test reach it.
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    const write = SettingsFile.prototype.write;
+    const writeSpy = vi.spyOn(SettingsFile.prototype, 'write').mockImplementationOnce(async function (this: SettingsFile, v) {
+      await gate;
+      return write.call(this, v);
+    });
+    const rt = app.runtime as unknown as { changeAuth: (...a: unknown[]) => Promise<void> };
+    let promoting!: () => void;
+    const promoteQueued = new Promise<void>((r) => { promoting = r; });
+    const changeAuth = rt.changeAuth.bind(rt);
+    const changeSpy = vi.spyOn(rt, 'changeAuth').mockImplementation((...args: unknown[]) => {
+      if (args[2] === 'signin.oidc') promoting();
+      return changeAuth(...args);
+    });
+    try {
+      const busy = c.req('/api/admin/auth/local', { method: 'PUT', json: { username: 'admin' } });
+      const callback = c.req(`/auth/oidc/callback?code=${encodeURIComponent('Me@Contoso.com')}&state=${state}`);
+      await promoteQueued;
+      expect(await save('upn', ['me@contoso.com'])).toBe(200);
+      release();
+      expect((await busy).status).toBe(200);
+      expect((await callback).headers.get('location')).toBe('/signin?oidc=changed');
+    } finally {
+      release();
+      writeSpy.mockRestore();
+      changeSpy.mockRestore();
+    }
+    // The tested settings were not switched on; the newer ones still wait for their test.
+    const after = (await view()).oidc;
+    expect(after.settings?.allowlistClaim).not.toBe('preferred_username');
+    expect(after.pending).toMatchObject({ allowlistClaim: 'upn' });
+  });
 });
