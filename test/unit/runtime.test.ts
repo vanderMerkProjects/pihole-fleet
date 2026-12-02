@@ -216,6 +216,9 @@ describe('stored settings', () => {
     const { allowlistClaim: _, ...old } = storedOidc;
     writeFileSync(join(dir, 'app-settings.json'), JSON.stringify({ version: 1, sessionSecret: 'x'.repeat(64), instances: [], auth: { oidc: old } }));
     expect((await new SettingsFile(dir).read())?.auth.oidc?.allowlistClaim).toBe('email');
+    // A hand-edited claim is trimmed like the environment variable.
+    writeFileSync(join(dir, 'app-settings.json'), JSON.stringify({ version: 1, sessionSecret: 'x'.repeat(64), instances: [], auth: { oidc: { ...old, allowlistClaim: ' oid ' } } }));
+    expect((await new SettingsFile(dir).read())?.auth.oidc?.allowlistClaim).toBe('oid');
   });
 
   it('refuses to start on an unreadable settings file instead of reopening setup', async () => {

@@ -24,8 +24,9 @@ const oidcSchema = z.object({
   allowedGroups: z.array(z.string()),
   groupsClaim: z.string().min(1),
   acceptStringEmailVerified: z.boolean(),
-  // Missing in settings saved before the claim could be chosen.
-  allowlistClaim: z.string().min(1).default(DEFAULT_ALLOWLIST_CLAIM),
+  // Missing in settings saved before the claim could be chosen. Trimmed, as
+  // in the environment, for a hand-edited file.
+  allowlistClaim: z.string().trim().min(1).default(DEFAULT_ALLOWLIST_CLAIM),
 });
 
 const instanceSchema = z.object({
