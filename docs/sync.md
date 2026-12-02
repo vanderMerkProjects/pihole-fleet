@@ -26,23 +26,31 @@ compares each instance with it:
   (the first instance in `preference`).
 - **Deleted on one instance, unchanged elsewhere** → deleted everywhere (unless `deletions: never`).
 - **Deleted on one instance, edited on another** → the edit wins and the entry comes back.
-- **First run, or an instance that wasn't part of the last run** (new, reinstalled, restored) → its
-  entries are added, but its missing entries are never treated as deletions.
+- **First run, or an instance that wasn't part of the last run** → its entries are added, but its
+  missing entries are never treated as deletions.
+- **An instance that kept only a small part of the last synced state** (reflashed, recreated container,
+  restored from an old backup) is treated as *reset* the same way: it gets everything back and deletes
+  nothing elsewhere. That's when it kept `resetBelow` (default 20%) or less of a resource that had at
+  least `resetMinEntries` (default 3) entries. The run says so in its message. To remove many entries at
+  once, delete them through Pi-hole Fleet (on all instances), not on one Pi-hole.
 
-The state is only saved after a run without errors, so a failed run is simply retried next time.
+The state is saved per kind of entry after its writes all succeeded, so a failed write is simply
+retried next time (a problem with settings or gravity doesn't hold the lists back).
 
 ## Safety
 
 - **Deletion limit**: a run that would delete more than `maxCount` entries, or more than
-  `maxFraction` of an instance's entries of one kind (once at least `fractionFloor` would go,
-  default 10), stops before writing anything. Default: `maxFraction: 0.5`.
+  `maxFraction` of an instance's entries of one kind, or *all* of them (unless `allowWipe`), stops
+  before writing anything. The fraction and "all" checks start at `fractionFloor` deletions (default 3),
+  so removing the last entry or two of a tiny list isn't blocked. Default: `maxFraction: 0.5`.
 - **Unreachable instances**: with `requireAllReachable: true` (default) the run is skipped when any
   instance can't be read; set it to `false` to sync the reachable ones.
 - **One thing at a time**: sync runs, settings changes and DNS restarts never overlap. DNS records and
   settings are written one instance at a time, waiting until each answers again.
-- **Secrets are never copied**: password hashes and other secret settings are skipped, as are settings
-  locked by `FTLCONF_*` environment variables and the instance-specific keys of the settings-diff ignore
-  list.
+- **Settings are opt-in per key**: settings sync copies only the settings matching its `include`
+  patterns (none if empty). Password hashes and other secrets, settings locked by `FTLCONF_*` environment
+  variables, the instance-specific keys of the settings-diff ignore list, and the local DNS / CNAME record
+  arrays (synced as their own resources) are never written by it.
 
 ## Options
 
@@ -59,8 +67,8 @@ The state is only saved after a run without errors, so a failed run is simply re
 | `deletions` | `propagate` | `never` only adds and updates. |
 | `conflict` | `newest` | Two-way: `newest` or `prefer`. |
 | `preference` | instance order | Two-way tie-breaker / preferred order. |
-| `deletionLimit` | `{maxFraction: 0.5}` | `maxCount`, `maxFraction` (0–1), `fractionFloor`. |
-| `settings` | off | `{enabled, source, include, exclude}` — always one-way from `source` (default: the job source). |
+| `deletionLimit` | `{maxFraction: 0.5}` | `maxCount`, `maxFraction` (0–1), `fractionFloor` (3), `allowWipe` (false); two-way reset detection `resetBelow` (0.2, 0 = off) and `resetMinEntries` (3). |
+| `settings` | off | `{enabled, source, include, exclude}` — always one-way from `source` (default: the job source); copies only settings matching `include`. |
 | `teleporter` | gravity tables only | `{config, dhcpLeases, gravity: {group, adlist, adlist_by_group, domainlist, domainlist_by_group, client, client_by_group}}`. |
 | `gravity` | `on-adlist-change` | Update gravity afterwards: `never`, `on-adlist-change`, `always`. |
 | `requireAllReachable` | `true` | Skip the run if any instance is unreachable. |

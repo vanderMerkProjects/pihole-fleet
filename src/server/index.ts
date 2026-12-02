@@ -34,6 +34,8 @@ async function shutdown(signal: string) {
   server.closeIdleConnections();
   await Promise.race([drained, new Promise((r) => setTimeout(r, 90_000))]);
   sync.stop();
+  // Let a running sync, settings change or rolling restart finish first.
+  await Promise.race([fleet.exclusive(async () => undefined), new Promise((r) => setTimeout(r, 120_000))]);
   await Promise.race([fleet.logoutAll(), new Promise((r) => setTimeout(r, 5000))]);
   process.exit(0);
 }

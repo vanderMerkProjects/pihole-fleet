@@ -110,15 +110,41 @@ describe('planTwoWay', () => {
     ]);
   });
 
-  it('a wiped participant is limited by the deletion cap', () => {
-    const views = [view('a', {}), view('b', { x: '1', y: '2', z: '3' })];
-    const p = planTwoWay(views, base(['a', 'b'], { x: '1', y: '2', z: '3' }), prefer('a', 'b'));
-    expect(p.deletions).toBe(3);
-    expect(exceedsDeletionLimit(p, views, { maxFraction: 0.5, fractionFloor: 1 })).toMatch(/would delete 3 of 3 entries on b/);
-    // Below the floor, the fraction doesn't apply.
-    expect(exceedsDeletionLimit(p, views, { maxFraction: 0.5 })).toBeNull();
-    expect(exceedsDeletionLimit(p, views, { maxCount: 2 })).toMatch(/would delete 3 entries/);
+  it('an instance that lost (almost) everything is treated as reset, not as deletions', () => {
+    // b was reflashed: only Pi-hole's default entry d survived of five.
+    const all = { d: '0', x: '1', y: '2', z: '3', w: '4' };
+    const views = [view('a', all), view('b', { d: '0' })];
+    const p = planTwoWay(views, base(['a', 'b'], all), prefer('a', 'b'));
+    expect(p.deletions).toBe(0);
+    expect(p.resets).toEqual(['b']);
+    expect(p.ops.filter((o) => o.instance === 'b')).toHaveLength(4);
+    // Reset detection can be turned off.
+    const off = planTwoWay(views, base(['a', 'b'], all), { ...prefer('a', 'b'), resetBelow: 0 });
+    expect(off.deletions).toBe(4);
+  });
+
+  it('deletion limits: count, fraction above the floor, and wiping an instance', () => {
+    // a deleted x and y since the baseline (keeps 3 of 5, so it isn't a reset).
+    const all = { k: '0', l: '1', m: '2', x: '3', y: '4' };
+    const views = [view('a', { k: '0', l: '1', m: '2' }), view('b', all)];
+    const p = planTwoWay(views, base(['a', 'b'], all), prefer('a', 'b'));
+    expect(p.deletions).toBe(2);
+    expect(exceedsDeletionLimit(p, views, { maxFraction: 0.3, fractionFloor: 1 })).toMatch(/would delete 2 of 5 entries on b/);
+    expect(exceedsDeletionLimit(p, views, { maxCount: 1 })).toMatch(/would delete 2 entries/);
+    // Below the floor (default 3), the fraction doesn't apply.
+    expect(exceedsDeletionLimit(p, views, { maxFraction: 0.3 })).toBeNull();
     expect(exceedsDeletionLimit(p, views, { maxCount: 5, maxFraction: 1 })).toBeNull();
+  });
+
+  it('refuses to empty an instance completely unless allowed', () => {
+    const src = view('a', {});
+    const t = view('b', { x: '1', y: '2', z: '3' });
+    const p = planOneWay(src, [t], 'propagate');
+    expect(exceedsDeletionLimit(p, [src, t], {})).toMatch(/would delete all 3 entries on b/);
+    expect(exceedsDeletionLimit(p, [src, t], { allowWipe: true })).toBeNull();
+    // Removing the last entry or two of a tiny list is allowed.
+    const small = planOneWay(src, [view('b', { x: '1' })], 'propagate');
+    expect(exceedsDeletionLimit(small, [src, view('b', { x: '1' })], {})).toBeNull();
   });
 
   it('identical additions on several instances are not a conflict', () => {

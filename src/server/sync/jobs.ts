@@ -65,6 +65,9 @@ export const jobInputSchema = z
         maxCount: z.number().int().min(0).optional(),
         maxFraction: z.number().min(0).max(1).optional(),
         fractionFloor: z.number().int().min(0).optional(),
+        allowWipe: z.boolean().optional(),
+        resetBelow: z.number().min(0).max(1).optional(),
+        resetMinEntries: z.number().int().min(1).optional(),
       })
       .default({ maxFraction: 0.5 }),
     settings: z

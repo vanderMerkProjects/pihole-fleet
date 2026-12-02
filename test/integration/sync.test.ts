@@ -43,6 +43,10 @@ const names = async (c: PiholeClient) => (await domainsOf(c)).map((d) => d.domai
 async function cleanup() {
   for (const c of [A, B] as PiholeClient[]) {
     await c.deleteDomains((await c.getDomains()).filter((d) => d.domain.includes(T)));
+    await c.deleteGroups((await c.getGroups()).filter((g) => g.name.startsWith(T)).map((g) => g.name));
+    const hosts = await c.getConfigElement<{ dns: { hosts: string[] } }>('dns.hosts');
+    const keep = hosts.config.dns.hosts.filter((h) => !h.includes(T));
+    if (keep.length !== hosts.config.dns.hosts.length) await c.patchConfig({ dns: { hosts: keep } });
   }
 }
 
@@ -177,6 +181,44 @@ describe('two-way sync', () => {
 
     // Nothing changed since: the next run is a no-op.
     expect((await runAndWait(job.id)).status).toBe('no-changes');
+    await api('POST', `/api/sync/jobs/${job.id}/delete`, {});
+  });
+});
+
+describe('two-way sync across kinds', () => {
+  it('syncs groups and local DNS records, and deletions settle despite a settings problem', async () => {
+    await cleanup();
+    await A.upsertGroup({ name: `${T}-grp`, comment: 'two-way', enabled: true });
+    await B.addConfigArrayItem('dns.hosts', `10.9.9.9 host.${T}.lan`);
+    await add(A, `keep.${T}.test`);
+    await add(A, `drop.${T}.test`);
+    const job = await api<SyncJobView>('POST', '/api/sync/jobs', {
+      name: 'mixed',
+      mode: 'two-way',
+      resources: {
+        domains: { include: [`deny/exact/*.${T}.test`] },
+        groups: { include: [`${T}-*`] },
+        dnsHosts: { include: [`*.${T}.lan`] },
+        lists: false,
+        clients: false,
+        dnsCnames: false,
+      },
+      // Settings on without any include patterns: reported as a problem,
+      // which must not stop the list state from being remembered.
+      settings: { enabled: true },
+      gravity: 'never',
+    });
+    const first = await runAndWait(job.id);
+    expect(first.errors.some((e) => e.resource === 'settings')).toBe(true);
+    expect((await B.getGroups()).some((g) => g.name === `${T}-grp`)).toBe(true);
+    const hostsA = await A.getConfigElement<{ dns: { hosts: string[] } }>('dns.hosts');
+    expect(hostsA.config.dns.hosts).toContain(`10.9.9.9 host.${T}.lan`);
+    expect(await names(B)).toEqual([`drop.${T}.test`, `keep.${T}.test`]);
+
+    // Delete on A only; the next run must pass it on to B.
+    await A.deleteDomains([{ domain: `drop.${T}.test`, type: 'deny', kind: 'exact' }]);
+    await runAndWait(job.id);
+    expect(await names(B)).toEqual([`keep.${T}.test`]);
     await api('POST', `/api/sync/jobs/${job.id}/delete`, {});
   });
 });

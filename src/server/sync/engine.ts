@@ -38,6 +38,10 @@ type BaselineDoc = Partial<Record<SyncResource, Baseline>>;
 
 const MAX_SAMPLES = 8;
 
+// Local DNS and CNAME records are resources of their own (with filters,
+// deletion handling and limits); settings sync never writes them wholesale.
+const NEVER_SYNCED_SETTINGS = new Set(['dns.hosts', 'dns.cnameRecords']);
+
 export interface EngineDeps {
   cfg: AppConfig;
   fleet: Fleet;
@@ -87,8 +91,9 @@ export class SyncEngine {
     return run;
   }
 
+  // Always a fresh array: callers may extend it without touching the job.
   private participants(job: SyncJob): string[] {
-    return job.instances.length ? job.instances : this.deps.fleet.names();
+    return job.instances.length ? [...job.instances] : this.deps.fleet.names();
   }
 
   // ── List resources, DNS records, settings ──────────────────────────────────
@@ -130,6 +135,7 @@ export class SyncEngine {
     // Plan per resource.
     const baselines: BaselineDoc = store && job.mode === 'two-way' ? await store.read<BaselineDoc>(stateName(job.id), {}) : {};
     const plans: ResourcePlan[] = [];
+    const notes: string[] = [];
     for (const resource of resources) {
       const reads = allReads.get(resource) ?? new Map<string, Map<string, SyncItem>>();
       const resFilter = field(job.resources, resource);
@@ -152,7 +158,12 @@ export class SyncEngine {
           deletions: job.deletions,
           conflict: job.conflict,
           preference: job.preference.length ? job.preference : active,
+          resetBelow: job.deletionLimit.resetBelow,
+          resetMinEntries: job.deletionLimit.resetMinEntries,
         });
+        if (plan.resets?.length) {
+          notes.push(`${plan.resets.join(', ')} looked reset for ${resource} (kept little of the last synced state); refilled instead of deleting elsewhere.`);
+        }
       }
       const tooMany = exceedsDeletionLimit(plan, views, job.deletionLimit);
       if (tooMany) {
@@ -164,6 +175,7 @@ export class SyncEngine {
       plans.push({ resource, reads, plan, participants: active });
     }
     run.resources = plans.map(summarize);
+    if (notes.length) run.message = [run.message, ...notes].filter(Boolean).join(' ');
 
     // Settings plan (always one-way from a settings source).
     const settingsWork = job.settings.enabled ? await this.planSettingsForJob(job, active, run) : null;
@@ -209,11 +221,18 @@ export class SyncEngine {
       }
     }
 
-    // Remember the synced state for two-way — only after a fully clean run.
-    if (job.mode === 'two-way' && store && run.errors.length === 0) {
+    // Remember the synced state for two-way, per resource, for every resource
+    // whose writes all succeeded (a settings or gravity problem must not keep
+    // the list state from being saved, or deletions would never settle).
+    if (job.mode === 'two-way' && store) {
       const next: BaselineDoc = { ...baselines };
-      for (const p of plans) setOwn(next, p.resource, { participants: p.participants, hashes: p.plan.result });
-      await store.write(stateName(job.id), next);
+      let changed = false;
+      for (const p of plans) {
+        if (run.errors.some((e) => e.resource === p.resource)) continue;
+        setOwn(next, p.resource, { participants: p.participants, hashes: p.plan.result });
+        changed = true;
+      }
+      if (changed) await store.write(stateName(job.id), next);
     }
 
     if (run.errors.length) run.status = changes > 0 && run.errors.length < changes ? 'partial' : 'failed';
@@ -263,12 +282,25 @@ export class SyncEngine {
       run.errors.push({ resource: 'settings', error: `Settings source ${source} is not reachable.` });
       return null;
     }
+    if (job.settings.include.length === 0) {
+      run.errors.push({
+        resource: 'settings',
+        error: 'Settings sync is on but no settings are selected: add include patterns such as dns.upstreams or dns.*.',
+      });
+      return null;
+    }
     const targets = active.filter((i) => i !== source);
     const { flat } = await readFlatConfig(this.deps.fleet, [source]);
     const items = new Map(Object.entries(flat)).get(source) ?? new Map();
     const filter = keyFilter(job.settings.include, job.settings.exclude);
     const changes: SettingChange[] = [...items.keys()]
-      .filter((path) => filter(path) && !isSecretPath(path) && !isIgnored(path, this.deps.cfg.settingsDiff.ignore))
+      .filter(
+        (path) =>
+          filter(path) &&
+          !isSecretPath(path) &&
+          !NEVER_SYNCED_SETTINGS.has(path) &&
+          !isIgnored(path, this.deps.cfg.settingsDiff.ignore)
+      )
       .map((path) => ({ path, fromInstance: source }));
     const plan = await planSettings(this.deps.fleet, changes, targets);
     // Settings that can't be written (env-locked, missing on a version) are

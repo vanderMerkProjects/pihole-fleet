@@ -643,7 +643,10 @@ function JobEditor({
                     />
                   </label>
                 </div>
-                <p className="muted small">Instance-specific settings from the settings-diff ignore list are always skipped.</p>
+                <p className="muted small">
+                  Only settings matching Include are copied. Instance-specific settings from the settings-diff ignore
+                  list and the local DNS / CNAME record lists are always skipped.
+                </p>
               </>
             )}
           </fieldset>
@@ -729,6 +732,32 @@ function JobEditor({
             />
             <span>% of an instance&apos;s entries</span>
           </div>
+          <label className="inline">
+            <input
+              type="checkbox"
+              checked={d.deletionLimit.allowWipe ?? false}
+              onChange={(e) => {
+                set({ deletionLimit: { ...d.deletionLimit, allowWipe: e.target.checked } });
+              }}
+            />{' '}
+            Allow a run to remove every entry of a kind from an instance (normally a sign of an empty source)
+          </label>
+          {d.mode === 'two-way' && (
+            <div className="row gap wrap">
+              <label htmlFor={`${uid}-reset`}>Treat an instance as reset when it kept</label>
+              <input
+                id={`${uid}-reset`}
+                type="number"
+                min={0}
+                max={100}
+                value={Math.round((d.deletionLimit.resetBelow ?? 0.2) * 100)}
+                onChange={(e) => {
+                  set({ deletionLimit: { ...d.deletionLimit, resetBelow: Number(e.target.value) / 100 } });
+                }}
+              />
+              <span className="small">% or less of the last synced entries (0 = off)</span>
+            </div>
+          )}
           <label>
             Update gravity afterwards
             <select

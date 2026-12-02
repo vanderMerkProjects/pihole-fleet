@@ -39,6 +39,8 @@ export interface Plan {
   deletions: number;
   // Desired fleet state after the plan: key → hash (for the next baseline).
   result: Record<string, string>;
+  // Two-way: instances treated as reset (see planTwoWay).
+  resets?: string[];
 }
 
 export interface TwoWayOptions {
@@ -46,6 +48,11 @@ export interface TwoWayOptions {
   conflict: 'newest' | 'prefer';
   // Preference order for 'prefer' and as the tie-breaker for 'newest'.
   preference: string[];
+  // Reset detection: an instance keeping this fraction (0–1) or less of the
+  // last synced entries is treated as reset (default 0.2; 0 disables)…
+  resetBelow?: number;
+  // …when the last sync had at least this many entries (default 3).
+  resetMinEntries?: number;
 }
 
 type Status = 'unchanged' | 'modified' | 'added' | 'deleted' | 'absent' | 'new-present' | 'new-absent';
@@ -79,10 +86,24 @@ function pickWinner(
 //  - Competing changes are resolved by `conflict` (newest / preferred).
 //  - A deletion propagates only if no other instance modified the entry; an
 //    instance that wasn't part of the baseline never implies a deletion.
+//  - An instance that kept only a small part of what it held at the last
+//    sync (reflashed Pi, recreated container, restored old backup) is treated
+//    as *reset*: like a new instance it gets everything back, and what it
+//    lost deletes nothing elsewhere. Tuned by resetBelow / resetMinEntries.
 //  - Without a baseline (first run) the result is the union.
 export function planTwoWay(views: InstanceView[], baseline: Baseline | null, opts: TwoWayOptions): Plan {
-  const participants = new Set(baseline?.participants ?? []);
   const baseHashes = new Map(Object.entries(baseline?.hashes ?? {}));
+  const resetBelow = opts.resetBelow ?? 0.2;
+  const resetMin = opts.resetMinEntries ?? 3;
+  const resets = new Set<string>();
+  if (baseHashes.size >= resetMin && resetBelow > 0) {
+    for (const v of views) {
+      if (!(baseline?.participants ?? []).includes(v.name)) continue;
+      const kept = [...baseHashes.keys()].filter((k) => v.entries.has(k)).length;
+      if (kept / baseHashes.size <= resetBelow) resets.add(v.name);
+    }
+  }
+  const participants = new Set((baseline?.participants ?? []).filter((p) => !resets.has(p)));
   const keys = new Set<string>(baseHashes.keys());
   for (const v of views) for (const k of v.entries.keys()) keys.add(k);
 
@@ -144,7 +165,7 @@ export function planTwoWay(views: InstanceView[], baseline: Baseline | null, opt
     if (desired) result.set(key, desired.hash);
   }
 
-  return { ops, conflicts, deletions, result: Object.fromEntries(result) };
+  return { ops, conflicts, deletions, result: Object.fromEntries(result), resets: [...resets] };
 }
 
 // One-way: targets mirror the source (deleting extras only when allowed).
@@ -179,19 +200,31 @@ export interface DeletionLimit {
   // …or more than this fraction (0–1) of the entries an instance holds…
   maxFraction?: number;
   // …counting the fraction only once at least this many entries would go
-  // (so tidying a three-entry list isn't blocked). Default 10.
+  // (so tidying a two-entry list isn't blocked). Default 3.
   fractionFloor?: number;
+  // Allow a run to remove *every* entry of a kind from an instance. Off by
+  // default: that is almost always an empty source, not an intention.
+  allowWipe?: boolean;
 }
 
 // Returns a reason when the plan exceeds the configured deletion limit.
 export function exceedsDeletionLimit(plan: Plan, views: InstanceView[], limit: DeletionLimit): string | null {
+  const floor = limit.fractionFloor ?? 3;
+  if (!limit.allowWipe) {
+    for (const v of views) {
+      const del = plan.ops.filter((o) => o.op === 'delete' && o.instance === v.name).length;
+      if (del >= floor && del === v.entries.size) {
+        return `would delete all ${del} entries on ${v.name} (the source may be empty; allow it with deletionLimit.allowWipe)`;
+      }
+    }
+  }
   if (limit.maxCount !== undefined && plan.deletions > limit.maxCount) {
     return `would delete ${plan.deletions} entries (limit ${limit.maxCount})`;
   }
   if (limit.maxFraction !== undefined) {
     for (const v of views) {
       const del = plan.ops.filter((o) => o.op === 'delete' && o.instance === v.name).length;
-      if (del >= (limit.fractionFloor ?? 10) && v.entries.size > 0 && del / v.entries.size > limit.maxFraction) {
+      if (del >= floor && v.entries.size > 0 && del / v.entries.size > limit.maxFraction) {
         return `would delete ${del} of ${v.entries.size} entries on ${v.name} (limit ${Math.round(limit.maxFraction * 100)}%)`;
       }
     }

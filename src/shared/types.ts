@@ -251,7 +251,14 @@ export interface SyncJob {
   deletions: 'propagate' | 'never';
   conflict: 'newest' | 'prefer';
   preference: string[];
-  deletionLimit: { maxCount?: number; maxFraction?: number; fractionFloor?: number };
+  deletionLimit: {
+    maxCount?: number;
+    maxFraction?: number;
+    fractionFloor?: number;
+    allowWipe?: boolean;
+    resetBelow?: number;
+    resetMinEntries?: number;
+  };
   settings: { enabled: boolean; source: string | null; include: string[]; exclude: string[] };
   teleporter: { config: boolean; dhcpLeases: boolean; gravity: Record<TeleporterGravityTable, boolean> };
   gravity: 'never' | 'on-adlist-change' | 'always';
