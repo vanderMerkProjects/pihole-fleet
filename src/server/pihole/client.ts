@@ -7,7 +7,7 @@
 // Pi-hole's small concurrent-session pool (webserver.api.max_sessions).
 // An empty password means the instance has no password set.
 
-import { Agent, type Dispatcher, fetch as undiciFetch } from 'undici';
+import { Agent, type Dispatcher, FormData, fetch as undiciFetch } from 'undici';
 import type { InstanceConfig } from '../config.js';
 import type {
   PiClient,
@@ -32,6 +32,8 @@ export class PiholeApiError extends Error {
 }
 
 interface RequestOptions {
+  // multipart body (sent instead of `body`)
+  form?: FormData;
   query?: Record<string, string | number | boolean | undefined>;
   body?: unknown;
   // Return the raw Response instead of parsing JSON (streams, binary).
@@ -76,9 +78,10 @@ export class PiholeClient {
   private readonly timeoutMs: number;
   private sid: string | null = null;
   private loginInFlight: Promise<string | null> | null = null;
-  private readonly limiter = new Semaphore(4);
+  private readonly limiter: Semaphore;
 
-  constructor(cfg: InstanceConfig, opts: { timeoutMs?: number } = {}) {
+  constructor(cfg: InstanceConfig, opts: { timeoutMs?: number; concurrency?: number } = {}) {
+    this.limiter = new Semaphore(opts.concurrency ?? 4);
     this.name = cfg.name;
     this.url = cfg.url;
     this.dnsAddress = cfg.dnsAddress;
@@ -96,7 +99,7 @@ export class PiholeClient {
   // (streamed) responses the timer keeps running and bounds the stream too.
   private async fetch(
     path: string,
-    init: { method: string; headers?: Record<string, string>; body?: string; timeoutMs?: number }
+    init: { method: string; headers?: Record<string, string>; body?: string | FormData; timeoutMs?: number }
   ): Promise<{ res: Response; done: () => void; signal: AbortSignal }> {
     const ctrl = new AbortController();
     const timer = setTimeout(() => { ctrl.abort(); }, init.timeoutMs ?? this.timeoutMs);
@@ -212,10 +215,10 @@ export class PiholeClient {
           method,
           timeoutMs: opts.timeoutMs,
           headers: {
-            ...(opts.body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+            ...(opts.body !== undefined && !opts.form ? { 'Content-Type': 'application/json' } : {}),
             ...(sid ? { 'X-FTL-SID': sid } : {}),
           },
-          body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
+          body: opts.form ?? (opts.body !== undefined ? JSON.stringify(opts.body) : undefined),
         });
 
       const sid = await this.session();
@@ -289,11 +292,18 @@ export class PiholeClient {
     return 'updated';
   }
 
+  // A list response without its array is an error, never "no entries": sync
+  // would otherwise read a broken response as "everything was deleted".
+  private listOf<T>(v: T[] | undefined, what: string): T[] {
+    if (!Array.isArray(v)) throw new PiholeApiError(`Unexpected response from ${this.name}: no ${what} list`, 502, 'bad_response');
+    return v;
+  }
+
   // ── Domains ───────────────────────────────────────────────────────────────
 
   async getDomains(): Promise<PiDomain[]> {
     const r = await this.get<{ domains?: PiDomain[] }>('/domains');
-    return r.domains ?? [];
+    return this.listOf(r.domains, 'domains');
   }
 
   upsertDomain(d: {
@@ -325,7 +335,7 @@ export class PiholeClient {
 
   async getLists(): Promise<PiList[]> {
     const r = await this.get<{ lists?: PiList[] }>('/lists');
-    return r.lists ?? [];
+    return this.listOf(r.lists, 'lists');
   }
 
   upsertList(l: { address: string; type: ListType; comment: string | null; groups: number[]; enabled: boolean }) {
@@ -351,7 +361,7 @@ export class PiholeClient {
 
   async getGroups(): Promise<PiGroup[]> {
     const r = await this.get<{ groups?: PiGroup[] }>('/groups');
-    return r.groups ?? [];
+    return this.listOf(r.groups, 'groups');
   }
 
   upsertGroup(g: { name: string; comment: string | null; enabled: boolean }) {
@@ -370,7 +380,7 @@ export class PiholeClient {
 
   async getClients(): Promise<PiClient[]> {
     const r = await this.get<{ clients?: PiClient[] }>('/clients');
-    return r.clients ?? [];
+    return this.listOf(r.clients, 'clients');
   }
 
   upsertClient(c: { client: string; comment: string | null; groups: number[] }) {
@@ -469,6 +479,23 @@ export class PiholeClient {
 
   restartDns() {
     return this.request('POST', '/action/restartdns');
+  }
+
+  async exportTeleporter(): Promise<ArrayBuffer> {
+    const res = await this.getTeleporter();
+    return res.arrayBuffer();
+  }
+
+  // Restores (parts of) a Teleporter archive. Options select what to import;
+  // omitted parts are skipped. Needs webserver.api.app_sudo for app passwords.
+  importTeleporter(
+    zip: ArrayBuffer,
+    options: { config: boolean; dhcp_leases: boolean; gravity: Record<string, boolean> }
+  ) {
+    const form = new FormData();
+    form.append('file', new Blob([zip], { type: 'application/zip' }), 'teleporter.zip');
+    form.append('import', JSON.stringify(options));
+    return this.request<{ files?: string[] }>('POST', '/teleporter', { form, timeoutMs: 300_000 });
   }
 
   getTeleporter(): Promise<Response> {

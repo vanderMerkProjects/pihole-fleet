@@ -52,6 +52,12 @@ settingsDiff:
     expect(validateConfig(cfg).join(' ')).toMatch(/No authentication configured/);
   });
 
+  it('refuses AUTH_DISABLED together with a sign-in method', () => {
+    const cfg = loadConfig({ PIHOLE_INSTANCES: 'a|http://a|', AUTH_DISABLED: 'true', CF_ACCESS_TEAM_DOMAIN: 'myteam', CF_ACCESS_AUD: 'aud' });
+    expect(validateConfig(cfg).join(' ')).toMatch(/AUTH_DISABLED=true is set together with a sign-in method/);
+    expect(validateConfig(loadConfig({ PIHOLE_INSTANCES: 'a|http://a|', AUTH_DISABLED: 'true' }))).toEqual([]);
+  });
+
   it('requires a long session secret for local login', () => {
     const cfg = loadConfig({ PIHOLE_INSTANCES: 'a|http://a|', ADMIN_PASSWORD_HASH: '$argon2id$x', SESSION_SECRET: 'short' });
     expect(validateConfig(cfg).join(' ')).toMatch(/SESSION_SECRET/);

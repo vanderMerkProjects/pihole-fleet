@@ -27,7 +27,7 @@ import { field } from '../../shared/safe.js';
 import type { PiholeClient } from '../pihole/client.js';
 import { checkInstances, type Ctx, instancesSchema, mapLimit, parseBody, userOf, wrap } from './context.js';
 
-interface Adapter<E extends object> {
+export interface Adapter<E extends object> {
   path: string;
   label: string;
   schema: z.ZodType<E>;
@@ -128,7 +128,7 @@ const clientAdapter: Adapter<ClientEntry> = {
 
 export const adapters = [domainAdapter, listAdapter, groupAdapter, clientAdapter] as Adapter<object>[];
 
-interface ApplyStats {
+export interface ApplyStats {
   created: number;
   updated: number;
   unchanged: number;
@@ -137,7 +137,7 @@ interface ApplyStats {
 }
 
 // Upserts `entries` on one instance, mapping group names to that instance's ids.
-async function applyOnInstance<E extends object>(
+export async function applyOnInstance<E extends object>(
   a: Adapter<E>,
   c: PiholeClient,
   entries: E[],

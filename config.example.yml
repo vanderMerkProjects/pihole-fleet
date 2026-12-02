@@ -17,3 +17,28 @@ settingsDiff:
   ignore:
     - dhcp.*
   # ignoreDefaults: false
+
+# Where sync jobs, two-way sync state and run history are stored.
+# dataDir: /data
+
+# Tunables (environment variables with the same meaning win).
+# limits:
+#   piholeConcurrency: 4
+#   statsTopDepth: 100
+#   healthTimeoutSeconds: 60
+#   healthProbeName: pi.hole
+#   loginMaxAttempts: 10
+#   loginWindowMinutes: 15
+#   loginChecksPerMinute: 30
+#   loginMaxConcurrent: 4
+#   auditLogSize: 200
+#   syncRunHistory: 100
+
+# Scheduled sync jobs (shown read-only in the UI). All options: docs/sync.md
+sync:
+  jobs:
+    - id: primary-to-replicas
+      name: Primary → replicas
+      mode: one-way
+      source: primary
+      schedule: { type: cron, expression: "*/15 * * * *" }

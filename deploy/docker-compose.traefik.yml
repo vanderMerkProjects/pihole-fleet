@@ -23,6 +23,9 @@ services:
     image: ${PF_IMAGE:-ghcr.io/vandermerkprojects/pihole-fleet:latest}
     pull_policy: ${PF_PULL_POLICY:-always}
     restart: unless-stopped
+    volumes:
+      # Sync jobs, two-way sync state and run history.
+      - data:/data
     # Give a running sync / rolling settings change time to finish on stop.
     stop_grace_period: 2m
     environment:
@@ -50,6 +53,38 @@ services:
       - OIDC_ACCEPT_STRING_EMAIL_VERIFIED=${OIDC_ACCEPT_STRING_EMAIL_VERIFIED:-false}
       - CF_ACCESS_TEAM_DOMAIN=${CF_ACCESS_TEAM_DOMAIN:-}
       - CF_ACCESS_AUD=${CF_ACCESS_AUD:-}
+      - DATA_DIR=${DATA_DIR:-/data}
+      - TZ=${TZ:-}
+      - PIHOLE_CONCURRENCY=${PIHOLE_CONCURRENCY:-}
+      - STATS_TOP_DEPTH=${STATS_TOP_DEPTH:-}
+      - HEALTH_TIMEOUT_SECONDS=${HEALTH_TIMEOUT_SECONDS:-}
+      - HEALTH_PROBE_NAME=${HEALTH_PROBE_NAME:-}
+      - LOGIN_MAX_ATTEMPTS=${LOGIN_MAX_ATTEMPTS:-}
+      - LOGIN_WINDOW_MINUTES=${LOGIN_WINDOW_MINUTES:-}
+      - LOGIN_CHECKS_PER_MINUTE=${LOGIN_CHECKS_PER_MINUTE:-}
+      - LOGIN_MAX_CONCURRENT=${LOGIN_MAX_CONCURRENT:-}
+      - AUDIT_LOG_SIZE=${AUDIT_LOG_SIZE:-}
+      - SYNC_RUN_HISTORY=${SYNC_RUN_HISTORY:-}
+      - BACKUP_DIR=${BACKUP_DIR:-}
+      - BACKUP_DEFAULT_LOCAL=${BACKUP_DEFAULT_LOCAL:-}
+      - BACKUP_S3_ENDPOINT=${BACKUP_S3_ENDPOINT:-}
+      - BACKUP_S3_REGION=${BACKUP_S3_REGION:-}
+      - BACKUP_S3_BUCKET=${BACKUP_S3_BUCKET:-}
+      - BACKUP_S3_PREFIX=${BACKUP_S3_PREFIX:-}
+      - BACKUP_S3_ACCESS_KEY_ID=${BACKUP_S3_ACCESS_KEY_ID:-}
+      - BACKUP_S3_SECRET_ACCESS_KEY=${BACKUP_S3_SECRET_ACCESS_KEY:-}
+      - BACKUP_S3_FORCE_PATH_STYLE=${BACKUP_S3_FORCE_PATH_STYLE:-}
+      - BACKUP_S3_INSECURE_TLS=${BACKUP_S3_INSECURE_TLS:-}
+      - BACKUP_WEBDAV_URL=${BACKUP_WEBDAV_URL:-}
+      - BACKUP_WEBDAV_USERNAME=${BACKUP_WEBDAV_USERNAME:-}
+      - BACKUP_WEBDAV_PASSWORD=${BACKUP_WEBDAV_PASSWORD:-}
+      - BACKUP_WEBDAV_INSECURE_TLS=${BACKUP_WEBDAV_INSECURE_TLS:-}
+      - BACKUP_SCHEDULE=${BACKUP_SCHEDULE:-}
+      - BACKUP_TIMEZONE=${BACKUP_TIMEZONE:-}
+      - BACKUP_KEEP_LAST=${BACKUP_KEEP_LAST:-}
+      - BACKUP_KEEP_DAYS=${BACKUP_KEEP_DAYS:-}
+      - BACKUP_KEEP_PRE_SYNC=${BACKUP_KEEP_PRE_SYNC:-}
+      - BACKUP_PASSPHRASE=${BACKUP_PASSPHRASE:-}
       - AUTH_DISABLED=${AUTH_DISABLED:-false}
     labels:
       - traefik.enable=true
@@ -69,3 +104,6 @@ networks:
   traefik:
     external: true
     name: ${TRAEFIK_NETWORK:-traefik}
+
+volumes:
+  data:

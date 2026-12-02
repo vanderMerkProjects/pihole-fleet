@@ -1,0 +1,544 @@
+// Owns what can change while the app runs: the stored settings (Sign-in and
+// Instances pages, first-run setup) and the app built from them.
+//
+//  - No sign-in method anywhere and no stored settings yet: setup mode (see
+//    admin/setup.ts) until someone with the setup code finishes it.
+//  - A sign-in change replaces only the Auth (sessions are kept).
+//  - An instance change rebuilds fleet, sync and backups, but only while
+//    nothing is running on the fleet.
+
+import { createHash } from 'node:crypto';
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import { hash, verify } from '@node-rs/argon2';
+import type { Express } from 'express';
+import type { JWTVerifyGetKey } from 'jose';
+import type {
+  AuthSettingsView,
+  CfAccessInput,
+  InstanceInput,
+  InstanceView,
+  LocalLoginInput,
+  OidcInput,
+  OidcSettingsView,
+} from '../shared/types.js';
+import { AdminError, type AdminApi } from './admin/api.js';
+import { emptySettings, hasSignIn, type Merged, mergeSettings, SettingsFile, type StoredSettings } from './admin/settings.js';
+import { createSetupApp, newSetupCode, type SetupChoice } from './admin/setup.js';
+import { type BuiltApp, createApp } from './app.js';
+import { AuditLog } from './audit.js';
+import { CfAccessVerifier } from './auth/cfaccess.js';
+import type { OidcTestHooks } from './auth/index.js';
+import type { AuthMethod, Session } from './auth/session.js';
+import {
+  type AppConfig,
+  type InstanceConfig,
+  normalizeTeamDomain,
+  normalizeUrl,
+  type OidcConfig,
+  validateConfig,
+} from './config.js';
+import { PiholeClient } from './pihole/client.js';
+import { Store } from './store.js';
+
+export interface RuntimeOptions {
+  // Fixed setup code (tests); normally a random one is printed in the log.
+  setupCode?: string;
+  cfJwks?: JWTVerifyGetKey;
+  log?: (line: string) => void;
+}
+
+// Refusal to start, with the reasons.
+export class StartupError extends Error {
+  constructor(readonly problems: string[]) {
+    super(problems.join('\n'));
+  }
+}
+
+function oidcView(c: OidcConfig): OidcSettingsView {
+  return {
+    issuer: c.issuer,
+    clientId: c.clientId,
+    clientSecretSet: Boolean(c.clientSecret),
+    scopes: c.scopes,
+    label: c.label,
+    allowedEmails: [...c.allowedEmails],
+    allowedGroups: [...c.allowedGroups],
+    groupsClaim: c.groupsClaim,
+    acceptStringEmailVerified: c.acceptStringEmailVerified,
+  };
+}
+
+export class Runtime implements AdminApi {
+  private handler: Express;
+  private built: BuiltApp | null = null;
+  private merged: Merged;
+  private pendingOidc: { config: OidcConfig; hash: string; by: string } | null = null;
+  // Settings changes run one at a time.
+  private serial: Promise<unknown> = Promise.resolve();
+  readonly audit: AuditLog;
+  readonly setupCode: string | null;
+
+  private constructor(
+    private readonly envCfg: AppConfig,
+    private readonly file: SettingsFile | null,
+    private stored: StoredSettings | null,
+    private readonly opts: RuntimeOptions
+  ) {
+    this.audit = new AuditLog(envCfg.limits.auditLogSize);
+    this.merged = mergeSettings(envCfg, stored);
+    for (const w of this.merged.warnings) this.log(`settings: ${w}`);
+    if (!hasSignIn(this.merged.cfg)) {
+      this.setupCode = opts.setupCode ?? newSetupCode();
+      this.handler = createSetupApp(this.merged.cfg, this.setupCode, (choice) => this.completeSetup(choice));
+    } else {
+      this.setupCode = null;
+      this.handler = this.build();
+    }
+  }
+
+  static async start(envCfg: AppConfig, opts: RuntimeOptions = {}): Promise<Runtime> {
+    const file = envCfg.dataDir ? new SettingsFile(envCfg.dataDir) : null;
+    let stored: StoredSettings | null = null;
+    if (file) {
+      try {
+        stored = await file.read();
+      } catch (err) {
+        throw new StartupError([
+          `${err instanceof Error ? err.message : String(err)}. Fix or remove it (removing it starts the first-run setup again).`,
+        ]);
+      }
+    }
+    const merged = mergeSettings(envCfg, stored);
+    const problems = validateConfig(merged.cfg, { managed: file !== null });
+    if (!hasSignIn(merged.cfg) && file) {
+      if (stored) {
+        problems.push(`${file.path} has no sign-in method. Set ADMIN_PASSWORD_HASH (or another method) to get back in.`);
+      } else {
+        // Setup stores its result here: check now that it can.
+        try {
+          await Store.open(envCfg.dataDir as string);
+        } catch (err) {
+          problems.push(`DATA_DIR ${envCfg.dataDir ?? ''} is not writable, so the first-run setup can't be saved: ${err instanceof Error ? err.message : String(err)}`);
+        }
+      }
+    }
+    if (problems.length) throw new StartupError(problems);
+    return new Runtime(envCfg, file, stored, opts);
+  }
+
+  private log(line: string): void {
+    (this.opts.log ?? console.log)(line);
+  }
+
+  get mode(): 'setup' | 'running' {
+    return this.built ? 'running' : 'setup';
+  }
+
+  get config(): AppConfig {
+    return this.merged.cfg;
+  }
+
+  get app(): BuiltApp | null {
+    return this.built;
+  }
+
+  readonly handle = (req: IncomingMessage, res: ServerResponse): void => {
+    this.handler(req, res);
+  };
+
+  // ── Building ──────────────────────────────────────────────────────────────
+
+  private readonly oidcHooks: OidcTestHooks = {
+    pending: () => (this.pendingOidc ? { config: this.pendingOidc.config, hash: this.pendingOidc.hash } : null),
+    promote: (h, user, keep) => this.promoteOidc(h, user, keep),
+  };
+
+  private build(): Express {
+    const previous = this.built;
+    this.built = createApp(this.merged.cfg, {
+      cfJwks: this.opts.cfJwks,
+      audit: this.audit,
+      sessions: previous?.auth().sessions,
+      admin: this.file ? this : undefined,
+      oidcTest: this.file ? this.oidcHooks : undefined,
+    });
+    this.handler = this.built.app;
+    return this.built.app;
+  }
+
+  async stop(): Promise<void> {
+    const b = this.built;
+    if (!b) return;
+    b.sync.stop();
+    b.backups.stop();
+    // Let a running sync, settings change or rolling restart finish first.
+    await Promise.race([b.fleet.exclusive(async () => undefined), new Promise((r) => setTimeout(r, 120_000))]);
+    await Promise.race([b.fleet.logoutAll(), new Promise((r) => setTimeout(r, 5000))]);
+  }
+
+  private queue<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.serial.then(fn);
+    this.serial = run.catch(() => undefined);
+    return run;
+  }
+
+  private async completeSetup(choice: SetupChoice): Promise<void> {
+    await this.queue(async () => {
+      if (this.built || !this.file) throw new Error('Setup is not available');
+      const next = emptySettings();
+      if (choice.mode === 'password') {
+        next.auth.local = { username: choice.username, passwordHash: await hash(choice.password) };
+      } else {
+        next.auth.noLogin = true;
+      }
+      const merged = mergeSettings(this.envCfg, next);
+      invalid(merged);
+      await this.file.write(next);
+      this.stored = next;
+      this.merged = merged;
+      this.build();
+      this.audit.record(choice.mode === 'password' ? choice.username : 'anonymous', 'setup', choice.mode === 'password' ? 'local login' : 'no login', []);
+      this.log(`setup complete: ${choice.mode === 'password' ? 'local login' : 'no login'}`);
+    });
+  }
+
+  // ── Sign-in ───────────────────────────────────────────────────────────────
+
+  private requireFile(): SettingsFile {
+    if (!this.file) throw new AdminError(404, 'Settings can only be changed in the app when DATA_DIR is set');
+    return this.file;
+  }
+
+  private fromEnv(source: 'env' | 'app' | null, label: string): void {
+    if (source === 'env') {
+      throw new AdminError(409, `${label} is set in the environment or config file; change it there`);
+    }
+  }
+
+  // Applies a change to the stored sign-in settings, refusing one that would
+  // leave no way to sign in. Only the Auth is replaced. Sessions of methods
+  // that are now off are dropped (so they can't come back if the method is
+  // added again), and so are those of `revoke`, except the session `keep`.
+  private changeAuth(
+    change: (auth: StoredSettings['auth']) => void,
+    user: string,
+    action: string,
+    detail: string,
+    signOut: { revoke: AuthMethod[]; keep?: Session | null } = { revoke: [] }
+  ): Promise<void> {
+    return this.queue(async () => {
+      const file = this.requireFile();
+      const next = structuredClone(this.stored ?? emptySettings());
+      change(next.auth);
+      const merged = mergeSettings(this.envCfg, next);
+      if (!hasSignIn(merged.cfg)) {
+        throw new AdminError(400, 'That would leave no way to sign in. Set up another sign-in method first.');
+      }
+      invalid(merged);
+      await file.write(next);
+      this.stored = next;
+      this.merged = merged;
+      this.built?.replaceAuth(merged.cfg);
+      const sessions = this.built?.auth().sessions;
+      if (sessions) {
+        const a = merged.cfg.auth;
+        if (!a.local) sessions.revokeMethod('local');
+        if (!a.oidc) sessions.revokeMethod('oidc');
+        if (!a.disabled) sessions.revokeMethod('none');
+        for (const m of signOut.revoke) sessions.revokeMethod(m, signOut.keep);
+      }
+      this.audit.record(user, action, detail, []);
+    });
+  }
+
+  async authView(cfToken: string | undefined): Promise<AuthSettingsView> {
+    const { cfg, sources } = this.merged;
+    const a = cfg.auth;
+    const cf = this.built?.auth().cf;
+    return {
+      redirectUri: `${cfg.baseUrl}/auth/oidc/callback`,
+      baseUrlIsDefault: this.envCfg.baseUrl === `http://localhost:${this.envCfg.port}`,
+      local: { source: sources.local, username: a.local?.username ?? null },
+      oidc: {
+        source: sources.oidc,
+        settings: a.oidc ? oidcView(a.oidc) : null,
+        pending: this.pendingOidc ? oidcView(this.pendingOidc.config) : null,
+      },
+      cfAccess: {
+        source: sources.cfAccess,
+        teamDomain: a.cfAccess?.teamDomain ?? null,
+        aud: a.cfAccess?.aud ?? null,
+        viaAccessNow: Boolean(cf && (await cf.verify(cfToken))),
+      },
+      noLogin: { source: sources.noLogin },
+    };
+  }
+
+  async saveLocal(input: LocalLoginInput, session: Session): Promise<void> {
+    this.fromEnv(this.merged.sources.local, 'Local login');
+    const existing = this.stored?.auth.local;
+    if (!existing && !input.password) throw new AdminError(400, 'Choose a password');
+    if (existing && input.password && session.m === 'local') {
+      const ok = input.currentPassword ? await verify(existing.passwordHash, input.currentPassword).catch(() => false) : false;
+      if (!ok) throw new AdminError(403, 'The current password is wrong');
+    }
+    const passwordHash = input.password ? await hash(input.password) : (existing?.passwordHash ?? '');
+    await this.changeAuth(
+      (auth) => {
+        auth.local = { username: input.username, passwordHash };
+        delete auth.noLogin;
+      },
+      session.u,
+      'signin.local',
+      input.password ? 'password set' : 'username changed',
+      { revoke: ['local'], keep: session }
+    );
+  }
+
+  async removeLocal(session: Session): Promise<void> {
+    this.fromEnv(this.merged.sources.local, 'Local login');
+    await this.changeAuth((auth) => { delete auth.local; }, session.u, 'signin.local.remove', 'local login removed');
+  }
+
+  async saveOidc(input: OidcInput, session: Session): Promise<void> {
+    this.fromEnv(this.merged.sources.oidc, 'Single sign-on');
+    if (input.allowedEmails.length === 0 && input.allowedGroups.length === 0 && !input.allowEveryone) {
+      throw new AdminError(400, 'Add allowed emails or groups, or choose to allow everyone the provider signs in');
+    }
+    // A secret left empty keeps the one of the settings being edited: the
+    // ones waiting for a test, otherwise the active ones.
+    const clientSecret = input.clientSecret ?? this.pendingOidc?.config.clientSecret ?? this.stored?.auth.oidc?.clientSecret;
+    if (!clientSecret) throw new AdminError(400, 'Enter the client secret');
+    const config: OidcConfig = {
+      issuer: input.issuer.replace(/\/+$/, ''),
+      clientId: input.clientId,
+      clientSecret,
+      scopes: input.scopes,
+      label: input.label,
+      allowedEmails: input.allowedEmails.map((e) => e.toLowerCase()),
+      allowedGroups: input.allowedGroups,
+      groupsClaim: input.groupsClaim,
+      acceptStringEmailVerified: input.acceptStringEmailVerified,
+    };
+    const h = createHash('sha256').update(JSON.stringify(config)).digest('hex');
+    this.pendingOidc = { config, hash: h, by: session.u };
+    this.audit.record(session.u, 'signin.oidc.pending', `waiting for a test sign-in (${config.issuer})`, []);
+  }
+
+  cancelOidc(): void {
+    this.pendingOidc = null;
+  }
+
+  private async promoteOidc(h: string, user: string, keep: Session | null): Promise<void> {
+    const pending = this.pendingOidc;
+    if (!pending || pending.hash !== h) throw new Error('The SSO settings changed during the test');
+    await this.changeAuth(
+      (auth) => {
+        auth.oidc = pending.config;
+        delete auth.noLogin;
+      },
+      pending.by,
+      'signin.oidc',
+      `switched on after a test sign-in as ${user}`,
+      // The allowlist may have changed: other SSO sessions sign in again.
+      { revoke: ['oidc'], keep }
+    );
+    if (this.pendingOidc?.hash === h) this.pendingOidc = null;
+  }
+
+  async removeOidc(session: Session): Promise<void> {
+    this.fromEnv(this.merged.sources.oidc, 'Single sign-on');
+    this.pendingOidc = null;
+    await this.changeAuth((auth) => { delete auth.oidc; }, session.u, 'signin.oidc.remove', 'single sign-on removed');
+  }
+
+  async saveCfAccess(input: CfAccessInput, cfToken: string | undefined, session: Session): Promise<void> {
+    this.fromEnv(this.merged.sources.cfAccess, 'Cloudflare Access');
+    const teamDomain = normalizeTeamDomain(input.teamDomain);
+    const user = await new CfAccessVerifier(teamDomain, input.aud, this.opts.cfJwks).verify(cfToken);
+    if (!user) {
+      throw new AdminError(
+        400,
+        "This request didn't come through Cloudflare Access with these settings. Open the app through its Access URL, check the team domain and AUD tag, and try again."
+      );
+    }
+    await this.changeAuth(
+      (auth) => {
+        auth.cfAccess = { teamDomain, aud: input.aud };
+        delete auth.noLogin;
+      },
+      session.u,
+      'signin.cfaccess',
+      `switched on (verified as ${user})`
+    );
+  }
+
+  async removeCfAccess(session: Session): Promise<void> {
+    this.fromEnv(this.merged.sources.cfAccess, 'Cloudflare Access');
+    await this.changeAuth((auth) => { delete auth.cfAccess; }, session.u, 'signin.cfaccess.remove', 'Cloudflare Access removed');
+  }
+
+  async setNoLogin(enabled: boolean, session: Session): Promise<void> {
+    this.fromEnv(this.merged.sources.noLogin, 'No login');
+    const s = this.merged.sources;
+    if (enabled && (s.local === 'env' || s.oidc === 'env' || s.cfAccess === 'env')) {
+      throw new AdminError(409, 'A sign-in method is set in the environment or config file, so sign-in cannot be switched off here');
+    }
+    // Switching sign-in off removes the stored methods in the same step:
+    // removing the last one on its own is refused.
+    await this.changeAuth(
+      (auth) => {
+        if (enabled) {
+          delete auth.local;
+          delete auth.oidc;
+          delete auth.cfAccess;
+          auth.noLogin = true;
+        } else {
+          delete auth.noLogin;
+        }
+      },
+      session.u,
+      'signin.nologin',
+      enabled ? 'no login switched on' : 'no login switched off'
+    );
+    if (enabled) this.pendingOidc = null;
+  }
+
+  // ── Instances ─────────────────────────────────────────────────────────────
+
+  instances(): InstanceView[] {
+    return this.merged.cfg.instances.map((i) => ({
+      name: i.name,
+      url: i.url,
+      insecureTls: i.insecureTls,
+      dnsAddress: i.dnsAddress ?? null,
+      source: this.merged.sources.instances.get(i.name) ?? 'env',
+      passwordSet: Boolean(i.password),
+    }));
+  }
+
+  private instanceConfig(input: InstanceInput, existing?: InstanceConfig): InstanceConfig {
+    const dns = input.dnsAddress?.trim();
+    return {
+      name: input.name.trim(),
+      url: normalizeUrl(input.url),
+      password: input.password ?? existing?.password ?? '',
+      insecureTls: input.insecureTls,
+      ...(dns ? { dnsAddress: dns } : {}),
+    };
+  }
+
+  // Signs in to the Pi-hole and reads its blocking state, then signs out
+  // again (Pi-hole allows only a few API sessions).
+  private async probe(cfg: InstanceConfig): Promise<void> {
+    const client = new PiholeClient(cfg, { timeoutMs: this.envCfg.requestTimeoutMs, concurrency: 1 });
+    try {
+      await client.getBlocking();
+    } catch (err) {
+      throw new AdminError(400, err instanceof Error ? err.message : String(err));
+    } finally {
+      await client.logout();
+    }
+  }
+
+  private storedInstance(name: string): InstanceConfig | undefined {
+    return this.stored?.instances.find((i) => i.name === name);
+  }
+
+  async testInstance(input: InstanceInput): Promise<void> {
+    await this.probe(this.instanceConfig(input, this.storedInstance(input.name)));
+  }
+
+  async addInstance(input: InstanceInput, session: Session): Promise<void> {
+    const cfg = this.instanceConfig(input);
+    if (this.merged.sources.instances.has(cfg.name)) throw new AdminError(409, `There already is an instance named "${cfg.name}"`);
+    await this.probe(cfg);
+    await this.changeInstances(
+      (list) => {
+        // Checked again here: another add may have finished while this one was testing.
+        if (this.merged.sources.instances.has(cfg.name)) throw new AdminError(409, `There already is an instance named "${cfg.name}"`);
+        return [...list, cfg];
+      },
+      session.u,
+      'instances.add',
+      cfg.name
+    );
+  }
+
+  async updateInstance(name: string, input: InstanceInput, session: Session): Promise<void> {
+    if (this.merged.sources.instances.get(name) === 'env') {
+      throw new AdminError(409, `"${name}" is set in the environment or config file; change it there`);
+    }
+    const existing = this.storedInstance(name);
+    if (!existing) throw new AdminError(404, `Unknown instance "${name}"`);
+    if (input.name.trim() !== name) {
+      throw new AdminError(400, 'An instance keeps its name (sync jobs and backups refer to it). Add a new one instead.');
+    }
+    const cfg = this.instanceConfig(input, existing);
+    await this.probe(cfg);
+    await this.changeInstances(
+      (list) => {
+        if (!list.some((i) => i.name === name)) throw new AdminError(404, `Unknown instance "${name}"`);
+        return list.map((i) => (i.name === name ? cfg : i));
+      },
+      session.u,
+      'instances.update',
+      name
+    );
+  }
+
+  async removeInstance(name: string, session: Session): Promise<void> {
+    if (this.merged.sources.instances.get(name) === 'env') {
+      throw new AdminError(409, `"${name}" is set in the environment or config file; remove it there`);
+    }
+    if (!this.storedInstance(name)) throw new AdminError(404, `Unknown instance "${name}"`);
+    await this.changeInstances((list) => list.filter((i) => i.name !== name), session.u, 'instances.remove', name);
+  }
+
+  // Stores the new instance list and rebuilds fleet, sync and backups. Only
+  // while nothing runs on the fleet: a sync or rolling change in progress
+  // would otherwise keep writing through the old fleet. The swap holds the
+  // old fleet's lock, so nothing starts on it meanwhile, and work still
+  // waiting for that lock is refused afterwards.
+  private changeInstances(
+    change: (list: InstanceConfig[]) => InstanceConfig[],
+    user: string,
+    action: string,
+    detail: string
+  ): Promise<void> {
+    return this.queue(async () => {
+      const file = this.requireFile();
+      const old = this.built;
+      const running = () => Boolean(old && (old.sync.busy || old.backups.busy));
+      const refuse = () => new AdminError(409, 'A sync, backup or rolling change is running. Try again when it has finished.');
+      if (old && (old.fleet.busy || running())) throw refuse();
+      const swap = async () => {
+        if (running()) throw refuse();
+        const next = structuredClone(this.stored ?? emptySettings());
+        next.instances = change(next.instances);
+        const merged = mergeSettings(this.envCfg, next);
+        invalid(merged);
+        await file.write(next);
+        this.stored = next;
+        this.merged = merged;
+        for (const w of merged.warnings) this.log(`settings: ${w}`);
+        if (old) {
+          old.sync.stop();
+          old.backups.stop();
+          old.fleet.retire();
+        }
+        this.build();
+      };
+      if (old) await old.fleet.exclusive(swap);
+      else await swap();
+      this.audit.record(user, action, detail, []);
+      if (old) void old.fleet.logoutAll();
+    });
+  }
+}
+
+// Refuses settings the app could not start with (the same checks as at startup).
+function invalid(merged: Merged): void {
+  const problems = validateConfig(merged.cfg, { managed: true });
+  if (problems.length) throw new AdminError(400, problems.join(' '));
+}

@@ -18,11 +18,25 @@ function appSudoHint(err: PiholeApiError): string | undefined {
   return undefined;
 }
 
+export interface HealthOptions {
+  timeoutMs: number;
+  probeName: string;
+  // Pause before the first probe, so a restarting FTL isn't mistaken for the
+  // old process still answering.
+  initialDelayMs: number;
+}
+
 export class Fleet {
   private readonly clients: Map<string, PiholeClient>;
+  readonly health: HealthOptions;
 
-  constructor(clients: PiholeClient[]) {
+  constructor(clients: PiholeClient[], health: Partial<HealthOptions> = {}) {
     this.clients = new Map(clients.map((c) => [c.name, c]));
+    this.health = {
+      timeoutMs: health.timeoutMs ?? 60_000,
+      probeName: health.probeName ?? 'pi.hole',
+      initialDelayMs: health.initialDelayMs ?? 1500,
+    };
   }
 
   names(): string[] {
@@ -70,14 +84,36 @@ export class Fleet {
   // whole fleet, so two concurrent requests can never restart different
   // resolvers at the same time.
   private rolling: Promise<unknown> = Promise.resolve();
+  private retired = false;
+
+  // Called when a new instance list replaced this fleet (from inside its own
+  // exclusive section): work still waiting for the lock is refused instead
+  // of running against the old list.
+  retire(): void {
+    this.retired = true;
+  }
 
   // Runs `fn` while holding the fleet-wide rolling lock. Use it when a
   // decision (e.g. checking an approved plan) must stay valid until the
   // writes it guards are done; call runSequentialLocked inside it.
   exclusive<T>(fn: () => Promise<T>): Promise<T> {
-    const run = this.rolling.then(fn);
+    this.held++;
+    const run = this.rolling
+      .then(() => {
+        if (this.retired) throw new Error('The Pi-hole instances were changed, so this was not run. Try again.');
+        return fn();
+      })
+      .finally(() => {
+      this.held--;
+    });
     this.rolling = run.catch(() => undefined);
     return run;
+  }
+
+  // Exclusive operations running or waiting (a sync, a rolling change).
+  private held = 0;
+  get busy(): boolean {
+    return this.held > 0;
   }
 
   runSequential<T>(
@@ -104,7 +140,9 @@ export class Fleet {
       }
       try {
         const data = await fn(c);
-        if (opts.healthCheck) await waitHealthy(c, opts.healthTimeoutMs ?? 60_000);
+        if (opts.healthCheck) {
+          await waitHealthy(c, opts.healthTimeoutMs ?? this.health.timeoutMs, this.health.initialDelayMs, this.health.probeName);
+        }
         results.push({ instance: c.name, ok: true, data });
       } catch (err) {
         failed = true;
@@ -121,7 +159,12 @@ export class Fleet {
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-export async function waitHealthy(c: PiholeClient, timeoutMs: number, initialDelayMs = 1500): Promise<void> {
+export async function waitHealthy(
+  c: PiholeClient,
+  timeoutMs: number,
+  initialDelayMs = 1500,
+  probeName = 'pi.hole'
+): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   // Give FTL a moment to begin restarting so we don't probe the old process.
   await sleep(initialDelayMs);
@@ -129,7 +172,7 @@ export async function waitHealthy(c: PiholeClient, timeoutMs: number, initialDel
   while (Date.now() < deadline) {
     try {
       await c.getBlocking();
-      if (c.dnsAddress) await dnsProbe(c.dnsAddress);
+      if (c.dnsAddress) await dnsProbe(c.dnsAddress, probeName);
       return;
     } catch (err) {
       lastErr = err;
@@ -142,10 +185,10 @@ export async function waitHealthy(c: PiholeClient, timeoutMs: number, initialDel
   );
 }
 
-async function dnsProbe(address: string): Promise<void> {
+async function dnsProbe(address: string, name: string): Promise<void> {
   const r = new Resolver({ timeout: 2000, tries: 1 });
   // Accepts "1.2.3.4", "1.2.3.4:5353", "fd00::2" or "[fd00::2]:5353".
   r.setServers([address]);
-  // pi.hole is answered locally by Pi-hole itself.
-  await r.resolve4('pi.hole');
+  // Default pi.hole is answered locally by Pi-hole itself.
+  await r.resolve4(name);
 }

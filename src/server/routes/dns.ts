@@ -50,19 +50,22 @@ const KINDS = {
     normalize: (raw: string) => raw.replace(/\s+/g, ''),
   },
 } as const;
-type Kind = keyof typeof KINDS;
+export type Kind = keyof typeof KINDS;
 
-function kindDef(kind: Kind) {
+export function kindDef(kind: Kind) {
   return kind === 'hosts' ? KINDS.hosts : KINDS.cname;
 }
 
-async function readRecords(c: PiholeClient, kind: Kind): Promise<DnsRecordEntry[]> {
+export async function readRecords(c: PiholeClient, kind: Kind): Promise<DnsRecordEntry[]> {
   const k = kindDef(kind);
   const r = await c.getConfigElement<Record<string, unknown>>(k.path);
   // GET /config/dns/hosts returns { config: { dns: { hosts: [...] } } }
   let node: unknown = r.config;
   for (const part of k.path.split('.')) node = own(node as Record<string, unknown> | undefined, part);
-  return (Array.isArray(node) ? node : []).map((s) => k.parse(String(s)));
+  // A missing or malformed array is an error, never "no records": treating it
+  // as empty would make sync delete every record elsewhere.
+  if (!Array.isArray(node)) throw new Error(`${c.name} returned no ${k.path} list`);
+  return node.map((s) => k.parse(String(s)));
 }
 
 // One matrix row per name: a dual-stack host has several lines (A and AAAA),
@@ -79,7 +82,7 @@ export function groupRecords(records: DnsRecordEntry[]): DnsRecordEntry[] {
 // Writes the instance's whole record list in one PATCH: a single resolver
 // restart per instance (CNAME changes restart FTL), and a replacement never
 // passes through a state with duplicate names, which Pi-hole rejects.
-async function writeRecords(c: PiholeClient, kind: Kind, next: string[], current: string[]): Promise<boolean> {
+export async function writeRecords(c: PiholeClient, kind: Kind, next: string[], current: string[]): Promise<boolean> {
   if (next.length === current.length && next.every((line, i) => line === current.at(i))) return false;
   await c.patchConfig(nestPath(kindDef(kind).path, next));
   return true;

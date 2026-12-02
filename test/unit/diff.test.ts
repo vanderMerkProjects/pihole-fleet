@@ -168,7 +168,7 @@ describe('dns record grouping', () => {
 
 describe('input helpers', () => {
   it('strips ANSI escapes and carriage returns from gravity output', async () => {
-    const { stripAnsi } = await import('../../src/server/routes/overview.js');
+    const { stripAnsi } = await import('../../src/server/pihole/gravity.js');
     const esc = String.fromCharCode(27);
     expect(stripAnsi(`${esc}[1;32m  [✓] Done${esc}[0m\r`)).toBe('  [✓] Done');
   });

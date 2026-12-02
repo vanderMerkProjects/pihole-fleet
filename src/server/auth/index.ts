@@ -5,7 +5,7 @@ import { randomBytes } from 'node:crypto';
 import type { JWTVerifyGetKey } from 'jose';
 import express, { type NextFunction, type Request, type Response, type Router } from 'express';
 import { z } from 'zod';
-import type { AppConfig } from '../config.js';
+import type { AppConfig, OidcConfig } from '../config.js';
 import type { MeResponse } from '../../shared/types.js';
 import { CfAccessVerifier } from './cfaccess.js';
 import { LocalAuth } from './local.js';
@@ -19,6 +19,27 @@ declare module 'express-serve-static-core' {
 }
 
 const CF_HEADER = 'cf-access-jwt-assertion';
+
+// Lets the Sign-in page try an SSO configuration before it is switched on:
+// the test sign-in runs through the normal callback, creates no session, and
+// only a successful one (allowlist included) promotes the configuration.
+export interface OidcTestHooks {
+  // The configuration waiting for its test, with a hash identifying it.
+  pending(): { config: OidcConfig; hash: string } | null;
+  // Switches the tested configuration on; `user` is the identity that passed,
+  // `keep` the tester's own session (other SSO sessions are signed out).
+  promote(hash: string, user: string, keep: Session | null): Promise<void>;
+}
+
+export interface AuthOptions {
+  cfJwks?: JWTVerifyGetKey;
+  // Keep the sessions of the Auth this one replaces (same session secret),
+  // so a sign-in change doesn't sign everybody out.
+  sessions?: SessionManager;
+  oidcTest?: OidcTestHooks;
+  // The Sign-in and Instances pages are available.
+  managed?: boolean;
+}
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 
 export class Auth {
@@ -27,21 +48,43 @@ export class Auth {
   readonly oidc: OidcAuth | null;
   readonly cf: CfAccessVerifier | null;
 
+  private readonly oidcTest: OidcTestHooks | null;
+  private readonly managed: boolean;
+  // Set once a newer sign-in configuration replaced this one: a sign-in that
+  // started here (a password check, an SSO round trip) then creates no
+  // session, since the change may have removed or changed that method.
+  private retired = false;
+
   constructor(
     private readonly cfg: AppConfig,
-    opts: { cfJwks?: JWTVerifyGetKey } = {}
+    opts: AuthOptions = {}
   ) {
     const a = cfg.auth;
     // With only CF Access (or auth disabled) no secret is required: sessions
     // then only carry the CSRF token and are re-issued after a restart.
     const secret = a.sessionSecret ?? randomBytes(32).toString('hex');
-    this.sessions = new SessionManager(secret, a.sessionTtlHours * 3600_000, cfg.cookieSecure);
-    this.local = a.local ? new LocalAuth(a.local.username, a.local.passwordHash) : null;
+    this.sessions = opts.sessions ?? new SessionManager(secret, a.sessionTtlHours * 3600_000, cfg.cookieSecure);
+    this.oidcTest = opts.oidcTest ?? null;
+    this.managed = opts.managed ?? false;
+    this.local = a.local
+      ? new LocalAuth(
+          a.local.username,
+          a.local.passwordHash,
+          cfg.limits.loginMaxAttempts,
+          cfg.limits.loginWindowMinutes * 60_000,
+          cfg.limits.loginChecksPerMinute,
+          cfg.limits.loginMaxConcurrent
+        )
+      : null;
     this.oidc = a.oidc ? new OidcAuth(a.oidc, `${cfg.baseUrl}/auth/oidc/callback`) : null;
     this.cf = a.cfAccess ? new CfAccessVerifier(a.cfAccess.teamDomain, a.cfAccess.aud, opts.cfJwks) : null;
   }
 
   // Resolves (and if needed creates) the session for this request.
+  retire(): void {
+    this.retired = true;
+  }
+
   async resolve(req: Request, res: Response): Promise<Session | null> {
     const existing = this.sessions.read(req);
     const cfToken = req.get(CF_HEADER);
@@ -61,9 +104,9 @@ export class Auth {
 
     if (this.cf && cfToken) {
       const user = await this.cf.verify(cfToken);
-      if (user) return this.sessions.create(res, user, 'cfaccess');
+      if (user && !this.retired) return this.sessions.create(res, user, 'cfaccess');
     }
-    if (this.cfg.auth.disabled) return this.sessions.create(res, 'anonymous', 'none');
+    if (this.cfg.auth.disabled && !this.retired) return this.sessions.create(res, 'anonymous', 'none');
     return null;
   }
 
@@ -78,6 +121,7 @@ export class Auth {
         oidc: this.oidc ? { label: this.oidc.label } : null,
         cfAccess: Boolean(this.cf),
       },
+      managed: this.managed,
     };
   }
 
@@ -144,6 +188,10 @@ export class Auth {
         res.status(401).json({ error: 'Invalid username or password' });
         return;
       }
+      if (this.retired) {
+        res.status(409).json({ error: 'The sign-in settings changed just now. Please sign in again.' });
+        return;
+      }
       const s = this.sessions.create(res, parsed.data.username, 'local');
       audit(s.u, 'login', 'local');
       res.json(this.me(s));
@@ -182,15 +230,54 @@ export class Auth {
       }
     });
 
+    // Starts a test sign-in with the SSO configuration waiting on the
+    // Sign-in page. Signed-in users only (with the CSRF token); returns the
+    // identity provider URL for the browser to open.
+    r.post('/oidc/test', async (req, res) => {
+      try {
+        const session = await this.resolve(req, res);
+        if (!session || !safeEqual(req.get('x-csrf-token') ?? '', session.csrf)) {
+          res.status(403).json({ error: 'Sign in first' });
+          return;
+        }
+        const pending = this.oidcTest?.pending();
+        if (!pending) {
+          res.status(404).json({ error: 'There is no SSO configuration waiting for a test' });
+          return;
+        }
+        const tester = new OidcAuth(pending.config, `${this.cfg.baseUrl}/auth/oidc/callback`);
+        const start = await tester.start();
+        // The URL comes from the issuer's discovery document: the browser is
+        // only sent to a web address.
+        const protocol = new URL(start.url).protocol;
+        if (protocol !== 'https:' && protocol !== 'http:') throw new Error(`authorization endpoint uses ${protocol}`);
+        this.sessions.setTransient(
+          res,
+          OIDC_COOKIE,
+          { state: start.state, nonce: start.nonce, verifier: start.verifier, test: pending.hash },
+          10 * 60_000
+        );
+        res.json({ url: start.url });
+      } catch (err) {
+        console.warn(`OIDC test sign-in could not start: ${err instanceof Error ? err.message : String(err)}`);
+        res.status(502).json({ error: 'Could not reach the identity provider with these settings (check the issuer URL)' });
+      }
+    });
+
     r.get('/oidc/callback', async (req, res) => {
+      const pending = this.sessions.readTransient<{ state: string; nonce: string; verifier: string; exp: number; test?: string }>(
+        req,
+        OIDC_COOKIE
+      );
+      if (pending?.test !== undefined) {
+        res.clearCookie(OIDC_COOKIE, { path: '/' });
+        await this.finishTest(req, res, pending as typeof pending & { test: string });
+        return;
+      }
       if (!this.oidc) {
         res.status(404).send('SSO is not enabled');
         return;
       }
-      const pending = this.sessions.readTransient<{ state: string; nonce: string; verifier: string; exp: number }>(
-        req,
-        OIDC_COOKIE
-      );
       res.clearCookie(OIDC_COOKIE, { path: '/' });
       if (!pending) {
         res.redirect('/login?error=expired');
@@ -199,6 +286,10 @@ export class Auth {
       try {
         const callbackUrl = new URL(req.originalUrl, this.cfg.baseUrl);
         const user = await this.oidc.finish(callbackUrl, pending);
+        if (this.retired) {
+          res.redirect('/login?error=expired');
+          return;
+        }
         this.sessions.create(res, user, 'oidc');
         audit(user, 'login', 'oidc');
         res.redirect('/');
@@ -212,6 +303,46 @@ export class Auth {
     });
 
     return r;
+  }
+
+  // Completes a test sign-in: no session is created; on success the tested
+  // configuration is switched on. The result is shown on the Sign-in page.
+  private async finishTest(
+    req: Request,
+    res: Response,
+    pending: { state: string; nonce: string; verifier: string; test: string }
+  ): Promise<void> {
+    // Fixed addresses only: the result never comes from the request.
+    const back = (result: 'ok' | 'denied' | 'failed' | 'changed') => {
+      switch (result) {
+        case 'ok':
+          res.redirect('/signin?oidc=ok');
+          return;
+        case 'denied':
+          res.redirect('/signin?oidc=denied');
+          return;
+        case 'failed':
+          res.redirect('/signin?oidc=failed');
+          return;
+        case 'changed':
+          res.redirect('/signin?oidc=changed');
+          return;
+      }
+    };
+    const waiting = this.oidcTest?.pending();
+    if (!waiting || waiting.hash !== pending.test) {
+      back('changed');
+      return;
+    }
+    try {
+      const tester = new OidcAuth(waiting.config, `${this.cfg.baseUrl}/auth/oidc/callback`);
+      const user = await tester.finish(new URL(req.originalUrl, this.cfg.baseUrl), pending);
+      await this.oidcTest?.promote(pending.test, user, this.sessions.read(req));
+      back('ok');
+    } catch (err) {
+      console.warn(`OIDC test sign-in failed: ${err instanceof Error ? err.message : String(err)}`);
+      back(err instanceof OidcDeniedError ? 'denied' : 'failed');
+    }
   }
 }
 

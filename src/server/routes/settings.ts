@@ -3,9 +3,9 @@
 
 import express, { type Router } from 'express';
 import { z } from 'zod';
-import type { InstanceResult, SettingsDiff } from '../../shared/types.js';
-import { buildSettingsRows, flattenDetailedConfig, type FlatConfigItem, isSecretPath, mergeDeep, nestPath } from '../fleet/diff.js';
-import { own } from '../../shared/safe.js';
+import type { SettingsDiff } from '../../shared/types.js';
+import { buildSettingsRows } from '../fleet/diff.js';
+import { applySettingsPlanLocked, planSettings, readFlatConfig } from '../fleet/settings.js';
 import { checkInstances, type Ctx, instancesSchema, parseBody, userOf, wrap } from './context.js';
 
 // Never let a request-supplied path walk into object internals.
@@ -50,35 +50,11 @@ function planKey(perInstance: Record<string, { path: string; from: unknown; to: 
   return JSON.stringify(norm);
 }
 
-interface PlannedChange {
-  path: string;
-  from: unknown;
-  to: unknown;
-  restartsDns: boolean;
-}
-
-interface Plan {
-  // instance → changes that actually change something
-  perInstance: Record<string, PlannedChange[]>;
-  errors: Record<string, string>;
-  problems: string[];
-}
-
 export function settingsRouter(ctx: Ctx): Router {
   const r = express.Router();
 
-  const readFlat = async (names?: string[]) => {
-    const flat: Record<string, Map<string, FlatConfigItem>> = {};
-    const errors: Record<string, string> = {};
-    for (const res of await ctx.fleet.runAll(async (c) => (await c.getConfigDetailed()).config, names)) {
-      if (res.ok) flat[res.instance] = flattenDetailedConfig(res.data);
-      else errors[res.instance] = res.error;
-    }
-    return { flat, errors };
-  };
-
   r.get('/settings', wrap(async (_req, res) => {
-    const { flat, errors } = await readFlat();
+    const { flat, errors } = await readFlatConfig(ctx.fleet);
     const body: SettingsDiff = {
       instances: ctx.fleet.names(),
       errors,
@@ -87,57 +63,13 @@ export function settingsRouter(ctx: Ctx): Router {
     res.json(body);
   }));
 
-  const plan = async (changes: z.infer<typeof changeSchema>[], targets: string[]): Promise<Plan> => {
-    const sources = changes.map((c) => c.fromInstance).filter((s): s is string => Boolean(s));
-    const { flat, errors } = await readFlat([...new Set([...targets, ...sources])]);
-    const problems: string[] = [];
-    const flatOf = new Map(Object.entries(flat));
-    const errorOf = new Map(Object.entries(errors));
-    const planned = new Map<string, PlannedChange[]>(targets.map((t) => [t, []]));
-
-    for (const ch of changes) {
-      if (isSecretPath(ch.path)) {
-        problems.push(`${ch.path} holds a secret and can't be copied or set from here.`);
-        continue;
-      }
-      let value = ch.value;
-      if (ch.fromInstance) {
-        const src = flatOf.get(ch.fromInstance)?.get(ch.path);
-        if (!src) {
-          const why = errorOf.get(ch.fromInstance);
-          problems.push(`${ch.path} not found on ${ch.fromInstance}${why ? ` (${why})` : ''}.`);
-          continue;
-        }
-        value = src.value;
-      }
-      for (const t of targets) {
-        if (t === ch.fromInstance) continue;
-        const items = flatOf.get(t);
-        if (!items) continue; // unreadable — reported in errors
-        const cur = items.get(ch.path);
-        if (!cur) {
-          problems.push(`${ch.path} does not exist on ${t} (different Pi-hole version?).`);
-          continue;
-        }
-        // Already the requested value: nothing to do, even if env-locked.
-        if (JSON.stringify(cur.value) === JSON.stringify(value)) continue;
-        if (cur.envLocked) {
-          problems.push(`${ch.path} on ${t} is set by an environment variable (FTLCONF_…) and can't be changed via the API.`);
-          continue;
-        }
-        planned.get(t)?.push({ path: ch.path, from: cur.value, to: value, restartsDns: cur.restartsDns });
-      }
-    }
-    return { perInstance: Object.fromEntries(planned), errors, problems };
-  };
-
   r.post('/settings/preview', wrap(async (req, res) => {
     const body = parseBody(previewSchema, req, res);
     if (!body) return;
     const sources = body.changes.map((c) => c.fromInstance).filter((s): s is string => Boolean(s));
     if (!checkInstances(ctx, [...(body.instances ?? []), ...sources], res)) return;
     const targets = body.instances ?? ctx.fleet.names();
-    res.json(await plan(body.changes, targets));
+    res.json(await planSettings(ctx.fleet, body.changes, targets));
   }));
 
   r.post('/settings/apply', wrap(async (req, res) => {
@@ -149,30 +81,14 @@ export function settingsRouter(ctx: Ctx): Router {
     // Plan, check against the approved preview and write while holding the
     // rolling lock, so a concurrent apply can't change the values in between.
     const outcome = await ctx.fleet.exclusive(async () => {
-      const p = await plan(body.changes, targets);
+      const p = await planSettings(ctx.fleet, body.changes, targets);
       if (p.problems.length) {
         return { status: 409, body: { error: 'Some changes cannot be applied', problems: p.problems } };
       }
       if (planKey(body.expected) !== planKey(p.perInstance)) {
         return { status: 409, body: { error: 'The settings changed since the preview. Review the changes again.' } };
       }
-      const plannedFor = (name: string) => own(p.perInstance, name) ?? [];
-      const toChange = targets.filter((t) => plannedFor(t).length > 0);
-      const results: InstanceResult[] = await ctx.fleet.runSequentialLocked(
-        async (c) => {
-          const changes = plannedFor(c.name);
-          const patch = changes.reduce<Record<string, unknown>>((acc, ch) => mergeDeep(acc, nestPath(ch.path, ch.to)), {});
-          await c.patchConfig(patch);
-          return { changed: changes.map((ch) => ch.path) };
-        },
-        toChange,
-        { healthCheck: true }
-      );
-      for (const t of targets) {
-        const readError = own(p.errors, t);
-        if (readError) results.push({ instance: t, ok: false, error: readError });
-        else if (!toChange.includes(t)) results.push({ instance: t, ok: true, data: { changed: [] } });
-      }
+      const results = await applySettingsPlanLocked(ctx.fleet, p, targets);
       ctx.audit.record(userOf(req), 'settings.apply', body.changes.map((c) => c.path).slice(0, 5).join(', '), results);
       return { status: 200, body: { results } };
     });

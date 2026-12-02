@@ -29,6 +29,7 @@ export interface PiList {
   invalid_domains?: number;
   status?: number;
   date_updated?: number;
+  date_modified?: number;
 }
 
 export interface PiGroup {
@@ -36,6 +37,7 @@ export interface PiGroup {
   name: string;
   comment: string | null;
   enabled: boolean;
+  date_modified?: number;
 }
 
 export interface PiClient {
@@ -44,6 +46,7 @@ export interface PiClient {
   name?: string | null;
   comment: string | null;
   groups: number[];
+  date_modified?: number;
 }
 
 // Normalised entries: group ids replaced by sorted group names, so they can be
@@ -55,6 +58,7 @@ export interface DomainEntry {
   comment: string | null;
   groups: string[];
   enabled: boolean;
+  modified?: number; // Pi-hole date_modified, used by sync
 }
 
 export interface ListEntry {
@@ -65,18 +69,21 @@ export interface ListEntry {
   enabled: boolean;
   number?: number;
   status?: number;
+  modified?: number;
 }
 
 export interface GroupEntry {
   name: string;
   comment: string | null;
   enabled: boolean;
+  modified?: number;
 }
 
 export interface ClientEntry {
   client: string;
   comment: string | null;
   groups: string[];
+  modified?: number;
 }
 
 // Local DNS record (dns.hosts "IP host [host…]" or dns.cnameRecords "cname,target[,ttl]").
@@ -198,4 +205,246 @@ export interface MeResponse {
   method?: 'local' | 'oidc' | 'cfaccess' | 'none';
   csrfToken?: string;
   methods: { local: boolean; oidc: { label: string } | null; cfAccess: boolean };
+  // First-run setup is waiting (nothing can be used until it is done).
+  setupRequired?: boolean;
+  // The Sign-in and Instances pages are available (settings can be stored).
+  managed?: boolean;
+}
+
+// ── Settings managed in the app (Sign-in and Instances pages) ─────────────
+// Views never contain secrets, only whether one is set.
+
+// Where a setting comes from: environment/config file (read-only here) or
+// the app's own stored settings. null = not configured.
+export type SettingSource = 'env' | 'app' | null;
+
+export interface OidcSettingsView {
+  issuer: string;
+  clientId: string;
+  clientSecretSet: boolean;
+  scopes: string;
+  label: string;
+  allowedEmails: string[];
+  allowedGroups: string[];
+  groupsClaim: string;
+  acceptStringEmailVerified: boolean;
+}
+
+export interface AuthSettingsView {
+  // Register this as the redirect URI at the identity provider.
+  redirectUri: string;
+  // BASE_URL isn't set, so the redirect URI points at localhost.
+  baseUrlIsDefault: boolean;
+  local: { source: SettingSource; username: string | null };
+  oidc: { source: SettingSource; settings: OidcSettingsView | null; pending: OidcSettingsView | null };
+  cfAccess: { source: SettingSource; teamDomain: string | null; aud: string | null; viaAccessNow: boolean };
+  noLogin: { source: SettingSource };
+}
+
+export interface LocalLoginInput {
+  username: string;
+  // Required when local login is first set up; omit to keep the password.
+  password?: string;
+  // Required to change the password while signed in with it.
+  currentPassword?: string;
+}
+
+export interface OidcInput {
+  issuer: string;
+  clientId: string;
+  // Omit to keep the stored secret.
+  clientSecret?: string;
+  scopes: string;
+  label: string;
+  allowedEmails: string[];
+  allowedGroups: string[];
+  groupsClaim: string;
+  acceptStringEmailVerified: boolean;
+  // Both allowlists empty means anyone the issuer authenticates may sign in:
+  // that has to be chosen explicitly.
+  allowEveryone: boolean;
+}
+
+export interface CfAccessInput {
+  teamDomain: string;
+  aud: string;
+}
+
+export interface InstanceView {
+  name: string;
+  url: string;
+  insecureTls: boolean;
+  dnsAddress: string | null;
+  source: 'env' | 'app';
+  passwordSet: boolean;
+}
+
+export interface InstanceInput {
+  name: string;
+  url: string;
+  // Omit to keep the stored password (updates only).
+  password?: string;
+  insecureTls: boolean;
+  dnsAddress?: string;
+}
+
+export interface SetupInput {
+  code: string;
+  mode: 'password' | 'none';
+  username?: string;
+  password?: string;
+}
+
+// ── Scheduled sync ────────────────────────────────────────────────────────
+
+export const SYNC_RESOURCES = ['groups', 'domains', 'lists', 'clients', 'dnsHosts', 'dnsCnames'] as const;
+export type SyncResource = (typeof SYNC_RESOURCES)[number];
+
+export const TELEPORTER_GRAVITY_TABLES = [
+  'group',
+  'adlist',
+  'adlist_by_group',
+  'domainlist',
+  'domainlist_by_group',
+  'client',
+  'client_by_group',
+] as const;
+export type TeleporterGravityTable = (typeof TELEPORTER_GRAVITY_TABLES)[number];
+
+export interface ResourceFilter {
+  enabled: boolean;
+  // Glob patterns (* and ?) matched against the entry key, e.g.
+  // "deny/exact/*.example.com", "block/https://*", "kids", "nas.lan".
+  include: string[];
+  exclude: string[];
+}
+
+export type SyncSchedule =
+  | { type: 'manual' }
+  | { type: 'interval'; minutes: number }
+  | { type: 'cron'; expression: string; timezone?: string };
+
+export interface SyncJob {
+  id: string;
+  name: string;
+  enabled: boolean;
+  // one-way: source → targets; two-way: all participants converge;
+  // teleporter: full archive copy from source to targets.
+  mode: 'one-way' | 'two-way' | 'teleporter';
+  source: string | null;
+  // Participants (two-way) or targets (one-way, teleporter); empty = all.
+  instances: string[];
+  schedule: SyncSchedule;
+  resources: Record<SyncResource, ResourceFilter>;
+  deletions: 'propagate' | 'never';
+  conflict: 'newest' | 'prefer';
+  preference: string[];
+  deletionLimit: {
+    maxCount?: number;
+    maxFraction?: number;
+    fractionFloor?: number;
+    allowWipe?: boolean;
+    resetBelow?: number;
+    resetMinEntries?: number;
+  };
+  settings: { enabled: boolean; source: string | null; include: string[]; exclude: string[] };
+  teleporter: { config: boolean; dhcpLeases: boolean; gravity: Record<TeleporterGravityTable, boolean> };
+  gravity: 'never' | 'on-adlist-change' | 'always';
+  requireAllReachable: boolean;
+  // Teleporter backups of the instances a run will change, taken before it
+  // writes. auto: when destinations exist; skipped with a note where the
+  // instance doesn't allow exports. always: the run stops unless every
+  // changed instance reached at least one destination.
+  backup: { beforeRun: 'auto' | 'always' | 'never'; destinations: string[] };
+}
+
+export interface SyncResourceSummary {
+  resource: SyncResource | 'settings';
+  upserts: number;
+  deletes: number;
+  conflicts: number;
+  perInstance: Record<string, { upserts: number; deletes: number }>;
+  // A few example changes, e.g. "add deny/exact/ads.com on b".
+  samples: string[];
+}
+
+export interface SyncRun {
+  id: string;
+  jobId: string;
+  jobName: string;
+  trigger: 'schedule' | 'manual';
+  dryRun: boolean;
+  startedAt: string;
+  finishedAt: string;
+  status: 'ok' | 'no-changes' | 'partial' | 'failed' | 'skipped' | 'aborted';
+  message?: string;
+  resources: SyncResourceSummary[];
+  gravity: string[]; // instances where gravity ran
+  errors: { instance?: string; resource?: string; error: string }[];
+  // Pre-run backups (absent when none were taken).
+  backups?: BackupResult[];
+}
+
+export interface SyncJobView extends SyncJob {
+  managedBy: 'ui' | 'config';
+  running: boolean;
+  // Why the job can't run (it isn't scheduled until fixed); empty when fine.
+  problems: string[];
+  nextRun: string | null;
+  lastRun: SyncRun | null;
+}
+
+export interface SyncOverview {
+  persistence: boolean; // false when DATA_DIR isn't configured/writable
+  persistenceError?: string;
+  configErrors: string[];
+  jobs: SyncJobView[];
+}
+
+// ── Backups ───────────────────────────────────────────────────────────────
+
+export interface BackupDestinationView {
+  id: string;
+  type: 'local' | 's3' | 'webdav';
+  target: string; // without credentials
+}
+
+export interface BackupItem {
+  destination: string;
+  name: string; // canonical object name
+  instance: string | null; // configured instance this belongs to (null if unknown)
+  instanceSlug: string;
+  time: string;
+  reason: string; // manual | scheduled | pre-sync-<job>
+  encrypted: boolean;
+  size: number;
+}
+
+export interface BackupResult {
+  instance: string;
+  destination?: string;
+  ok: boolean;
+  name?: string;
+  error?: string;
+  // The instance doesn't allow exporting (app password without app_sudo).
+  notPermitted?: boolean;
+}
+
+export interface BackupRun {
+  startedAt: string;
+  finishedAt: string;
+  reason: string;
+  results: BackupResult[];
+}
+
+export interface BackupsOverview {
+  destinations: BackupDestinationView[];
+  backups: BackupItem[];
+  listErrors: Record<string, string>;
+  schedule: SyncSchedule;
+  nextRun: string | null;
+  retention: { keepLast: number; keepDays?: number; keepPreSync: number };
+  encryption: boolean;
+  configErrors: string[];
+  lastRun: BackupRun | null;
 }
