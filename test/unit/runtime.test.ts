@@ -852,6 +852,10 @@ describe('Backup settings page', () => {
     const input = { id: 'cloud', type: 'webdav', url: `${dav.url}/pihole`, username: 'me', insecureTls: false };
     const withUserinfo = await add({ ...input, url: dav.url.replace('http://', 'http://me:dav-secret@') });
     expect(withUserinfo.status).toBe(400);
+    // A password is only sent with a username.
+    const noUser = await add({ ...input, username: '', password: 'dav-secret' });
+    expect(noUser.status).toBe(400);
+    expect(await error(noUser)).toMatch(/username/);
     const wrong = await add({ ...input, password: 'not-it' });
     expect(wrong.status).toBe(400);
     const wrongError = await error(wrong);

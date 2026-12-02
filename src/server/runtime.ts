@@ -593,6 +593,8 @@ export class Runtime implements AdminApi {
     }
     const prev = existing?.type === 'webdav' && sameOrigin(existing.url, input.url) ? existing : undefined;
     const username = input.username?.trim() || undefined;
+    // Without a username no credentials are sent, so a password would be stored for nothing.
+    if (username === undefined && input.password !== undefined) throw new AdminError(400, 'Enter the username that goes with the password');
     const password = input.password ?? (username !== undefined && prev?.username === username ? prev.password : undefined);
     return {
       id,
