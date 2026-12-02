@@ -43,4 +43,8 @@ export class SyncModule {
   stop(): void {
     this.service?.stop();
   }
+
+  get busy(): boolean {
+    return this.service?.busy ?? false;
+  }
 }

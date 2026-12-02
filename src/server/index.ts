@@ -1,22 +1,42 @@
-import { createApp } from './app.js';
-import { loadConfig, validateConfig } from './config.js';
+import { createServer } from 'node:http';
+import { loadConfig } from './config.js';
+import { Runtime, StartupError } from './runtime.js';
 
-const cfg = loadConfig();
-const problems = validateConfig(cfg);
-if (problems.length) {
+let runtime: Runtime;
+try {
+  runtime = await Runtime.start(loadConfig());
+} catch (err) {
+  const problems = err instanceof StartupError ? err.problems : [err instanceof Error ? err.message : String(err)];
   for (const p of problems) console.error(`config: ${p}`);
   process.exit(1);
 }
 
-const { app, fleet, sync, backups } = createApp(cfg);
-const methods = [
-  cfg.auth.local && 'local login',
-  cfg.auth.oidc && 'OIDC',
-  cfg.auth.cfAccess && 'Cloudflare Access',
-  cfg.auth.disabled && 'NO AUTH (AUTH_DISABLED=true)',
-].filter(Boolean);
-
-const server = app.listen(cfg.port, () => {
+const cfg = runtime.config;
+const server = createServer(runtime.handle);
+server.listen(cfg.port, () => {
+  if (runtime.setupCode) {
+    console.log(
+      [
+        '',
+        '  ┌──────────────────────────────────────────────────────────┐',
+        '  │  pihole-fleet first-run setup                            │',
+        `  │  Open ${`${cfg.baseUrl}/setup`.padEnd(51)}│`,
+        `  │  Setup code: ${runtime.setupCode.padEnd(44)}│`,
+        '  │  (a new code is printed on every start until setup is    │',
+        '  │  done)                                                   │',
+        '  └──────────────────────────────────────────────────────────┘',
+        '',
+      ].join('\n')
+    );
+    return;
+  }
+  const a = cfg.auth;
+  const methods = [
+    a.local && 'local login',
+    a.oidc && 'OIDC',
+    a.cfAccess && 'Cloudflare Access',
+    a.disabled && 'NO LOGIN',
+  ].filter(Boolean);
   console.log(
     `pihole-fleet listening on :${cfg.port} — ${cfg.instances.length} instance(s): ` +
       `${cfg.instances.map((i) => i.name).join(', ')}; auth: ${methods.join(', ')}`
@@ -33,11 +53,7 @@ async function shutdown(signal: string) {
   const drained = new Promise<void>((resolve) => server.close(() => { resolve(); }));
   server.closeIdleConnections();
   await Promise.race([drained, new Promise((r) => setTimeout(r, 90_000))]);
-  sync.stop();
-  backups.stop();
-  // Let a running sync, settings change or rolling restart finish first.
-  await Promise.race([fleet.exclusive(async () => undefined), new Promise((r) => setTimeout(r, 120_000))]);
-  await Promise.race([fleet.logoutAll(), new Promise((r) => setTimeout(r, 5000))]);
+  await runtime.stop();
   process.exit(0);
 }
 process.on('SIGTERM', () => void shutdown('SIGTERM'));

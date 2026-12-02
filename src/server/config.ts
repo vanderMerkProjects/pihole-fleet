@@ -195,7 +195,7 @@ export function parsePiholeInstances(raw: string): InstanceConfig[] {
   return out;
 }
 
-function normalizeUrl(url: string): string {
+export function normalizeUrl(url: string): string {
   return url.trim().replace(/\/+$/, '').replace(/\/api$/, '');
 }
 
@@ -296,7 +296,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   };
 }
 
-function normalizeTeamDomain(v: string): string {
+export function normalizeTeamDomain(v: string): string {
   const host = v.replace(/^https?:\/\//, '').replace(/\/+$/, '');
   return host.includes('.') ? host : `${host}.cloudflareaccess.com`;
 }
@@ -313,9 +313,12 @@ function parseTrustProxy(v: string | undefined): string | boolean | number {
 }
 
 // Validates the combination; returns human-readable problems (empty = OK).
-export function validateConfig(cfg: AppConfig): string[] {
+// `managed`: settings can also come from the app (DATA_DIR is set), so no
+// instances yet and no sign-in method yet are not errors: the first-run setup
+// and the Instances page take care of them.
+export function validateConfig(cfg: AppConfig, opts: { managed?: boolean } = {}): string[] {
   const problems: string[] = [];
-  if (cfg.instances.length === 0) {
+  if (cfg.instances.length === 0 && !opts.managed) {
     problems.push('No Pi-hole instances configured (PIHOLE_INSTANCES or CONFIG_FILE).');
   }
   const names = new Set<string>();
@@ -326,7 +329,7 @@ export function validateConfig(cfg: AppConfig): string[] {
   problems.push(...cfg.backups.errors);
   const a = cfg.auth;
   const anyMethod = Boolean(a.local || a.oidc || a.cfAccess);
-  if (!anyMethod && !a.disabled) {
+  if (!anyMethod && !a.disabled && !opts.managed) {
     problems.push(
       'No authentication configured. Set ADMIN_PASSWORD_HASH, OIDC_* or CF_ACCESS_*, ' +
         'or set AUTH_DISABLED=true to run without login (only behind another auth layer).'
