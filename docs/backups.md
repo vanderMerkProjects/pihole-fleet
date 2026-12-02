@@ -7,8 +7,9 @@ Pi-hole Fleet keeps **Teleporter backups** of your Pi-holes in one or more desti
 - **before a sync job changes anything** (per job, *Back up the instances a run changes*).
 
 Each backup is a Teleporter archive, the same file Pi-hole's own *Settings → Teleporter* produces: settings
-(`pihole.toml`), gravity database (domains, adlists, groups, clients), local DNS records, DHCP leases and the
-query log. **It contains the Pi-hole password hash**, so keep backups private and consider encryption.
+(`pihole.toml`), the list tables of the gravity database (domains, adlists, groups, clients — not the
+downloaded blocklist contents), local DNS records, DHCP leases and the network device list. Archives are small.
+**It contains the Pi-hole password hash**, so keep backups private and consider encryption.
 
 ## Destinations
 
@@ -32,7 +33,7 @@ With **nothing configured** and `DATA_DIR` set, backups go to `DATA_DIR/backups`
 | `BACKUP_WEBDAV_URL`, `BACKUP_WEBDAV_USERNAME`, `BACKUP_WEBDAV_PASSWORD` (or `…_FILE`), `BACKUP_WEBDAV_INSECURE_TLS` | WebDAV folder URL and login. |
 | `BACKUP_SCHEDULE`, `BACKUP_TIMEZONE` | Cron schedule for automatic backups, e.g. `0 3 * * *`. |
 | `BACKUP_KEEP_LAST`, `BACKUP_KEEP_DAYS`, `BACKUP_KEEP_PRE_SYNC` | Retention (defaults 30, unlimited, 10). |
-| `BACKUP_PASSPHRASE` (or `…_FILE`) | Encrypt new backups (AES-256-GCM, key from the passphrase with scrypt). |
+| `BACKUP_PASSPHRASE` (or `…_FILE`) | Encrypt new backups (AES-256-GCM, key from the passphrase with scrypt). Keep the passphrase safe: encrypted backups can't be read without it, and changing it leaves older backups readable only with the old one. |
 
 ### YAML
 
@@ -60,6 +61,9 @@ backups:
 ```
 
 Credentials never reach the browser; the Backups page shows destination ids and targets only.
+
+Use a dedicated bucket prefix or folder for backups; retention and the backup list only look at their own
+`<instance>/` folders, but a dedicated place keeps listings fast.
 
 **SMB / NFS**: mount the share on the Docker host (or as a Docker volume with the `cifs`/`nfs` driver) and point a
 `local` destination at it — more reliable than an SMB client inside the app.

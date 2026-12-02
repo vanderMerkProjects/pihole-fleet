@@ -101,12 +101,16 @@ export type JobInput = z.input<typeof jobInputSchema>;
 const configJobSchema = z.intersection(z.object({ id: z.string().regex(JOB_ID, 'id: lowercase letters, digits and dashes') }), jobInputSchema);
 
 // Checks instance references against the configured fleet.
-export function referenceProblems(job: SyncJob, instances: string[]): string[] {
+export function referenceProblems(job: SyncJob, instances: string[], backupDestinations: string[] = []): string[] {
   const known = new Set(instances);
   const refs = [job.source, job.settings.source, ...job.instances, ...job.preference].filter(
     (n): n is string => typeof n === 'string'
   );
-  return [...new Set(refs.filter((n) => !known.has(n)))].map((n) => `unknown instance "${n}"`);
+  const problems = [...new Set(refs.filter((n) => !known.has(n)))].map((n) => `unknown instance "${n}"`);
+  for (const d of job.backup.destinations) {
+    if (!backupDestinations.includes(d)) problems.push(`unknown backup destination "${d}"`);
+  }
+  return problems;
 }
 
 export class JobRepository {
@@ -117,7 +121,8 @@ export class JobRepository {
   constructor(
     rawConfigJobs: unknown[],
     private readonly instances: string[],
-    private readonly store: Store | null
+    private readonly store: Store | null,
+    private readonly backupDestinations: string[] = []
   ) {
     const seen = new Set<string>();
     rawConfigJobs.forEach((raw, idx) => {
@@ -127,7 +132,7 @@ export class JobRepository {
         return;
       }
       const job = r.data as SyncJob;
-      const problems = referenceProblems(job, instances);
+      const problems = referenceProblems(job, instances, backupDestinations);
       if (seen.has(job.id)) problems.push(`duplicate id "${job.id}"`);
       if (problems.length) {
         this.configErrors.push(`sync.jobs[${idx}] (${job.id}): ${problems.join('; ')}`);
@@ -168,7 +173,7 @@ export class JobRepository {
     if (!this.store) throw new Error('Saving jobs needs persistence: set DATA_DIR to a writable directory');
     const parsed = jobInputSchema.parse(input);
     const job = { id: `job-${randomBytes(5).toString('hex')}`, ...parsed } as SyncJob;
-    const problems = referenceProblems(job, this.instances);
+    const problems = referenceProblems(job, this.instances, this.backupDestinations);
     if (problems.length) throw new Error(problems.join('; '));
     this.uiJobs.push(job);
     await this.save();
@@ -180,7 +185,7 @@ export class JobRepository {
     if (!existing) throw new Error('Unknown job');
     if (existing.managedBy === 'config') throw new Error('This job is defined in the config file; change it there');
     const job = { id, ...jobInputSchema.parse(input) } as SyncJob;
-    const problems = referenceProblems(job, this.instances);
+    const problems = referenceProblems(job, this.instances, this.backupDestinations);
     if (problems.length) throw new Error(problems.join('; '));
     this.uiJobs = this.uiJobs.map((j) => (j.id === id ? job : j));
     await this.save();

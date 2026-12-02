@@ -159,7 +159,7 @@ export class BackupService {
   // class, and drops those older than keepDays. Skipped if the listing is
   // incomplete, so a partial view never causes deletions.
   private async prune(d: Destination, slug: string, cls: 'pre-sync' | 'regular'): Promise<void> {
-    const listing = await d.list();
+    const listing = await d.list(slug);
     if (!listing.complete) return;
     const keep = cls === 'pre-sync' ? this.cfg.retention.keepPreSync : this.cfg.retention.keepLast;
     const cutoff = this.cfg.retention.keepDays ? Date.now() - this.cfg.retention.keepDays * 86_400_000 : null;

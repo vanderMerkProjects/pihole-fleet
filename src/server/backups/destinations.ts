@@ -31,7 +31,8 @@ export interface Destination {
   describe(): string;
   put(name: string, data: Buffer): Promise<void>;
   get(name: string): Promise<Buffer>;
-  list(): Promise<Listing>;
+  // All backups, or only those of one instance folder.
+  list(instanceSlug?: string): Promise<Listing>;
   remove(name: string): Promise<void>;
 }
 
@@ -104,12 +105,12 @@ export class LocalDestination implements Destination {
     return readFile(this.path(name));
   }
 
-  async list(): Promise<Listing> {
+  async list(instanceSlug?: string): Promise<Listing> {
     const items: StoredBackup[] = [];
     let folders: string[];
     try {
       // eslint-disable-next-line security/detect-non-literal-fs-filename -- configured backup dir
-      folders = await readdir(this.dir);
+      folders = instanceSlug ? [instanceSlug] : await readdir(this.dir);
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code === 'ENOENT') return { items, complete: true };
       throw err;
@@ -208,11 +209,12 @@ export class S3Destination implements Destination {
     return Buffer.from(await res.arrayBuffer());
   }
 
-  async list(): Promise<Listing> {
+  async list(instanceSlug?: string): Promise<Listing> {
     const items: StoredBackup[] = [];
     let token: string | undefined;
+    const prefix = instanceSlug ? `${this.prefix}${instanceSlug}/` : this.prefix;
     for (let page = 0; page < 1000; page++) {
-      const params = new URLSearchParams({ 'list-type': '2', prefix: this.prefix });
+      const params = new URLSearchParams({ 'list-type': '2', prefix });
       if (token) params.set('continuation-token', token);
       const res = await this.request('GET', `${this.base}?${params.toString()}`);
       await failIfNotOk(res, `Listing ${this.id}`);
@@ -320,13 +322,20 @@ export class WebDavDestination implements Destination {
     });
   }
 
-  async list(): Promise<Listing> {
+  async list(instanceSlug?: string): Promise<Listing> {
     const items: StoredBackup[] = [];
-    const top = await this.propfind(this.base);
-    if (!top) return { items, complete: true };
+    let rels: string[];
+    if (instanceSlug) {
+      rels = [instanceSlug];
+    } else {
+      const top = await this.propfind(this.base);
+      if (!top) return { items, complete: true };
+      rels = top
+        .filter((e) => e.collection && e.href !== this.basePath)
+        .map((e) => e.href.slice(this.basePath.length).replace(/\/+$/, ''));
+    }
     let complete = true;
-    for (const folder of top.filter((e) => e.collection && e.href !== this.basePath)) {
-      const rel = folder.href.slice(this.basePath.length).replace(/\/+$/, '');
+    for (const rel of rels) {
       try {
         for (const f of (await this.propfind(this.url(`${rel}/`))) ?? []) {
           const name = f.href.slice(this.basePath.length);

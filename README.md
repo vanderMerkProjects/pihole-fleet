@@ -87,10 +87,10 @@ as stack environment variables.
 ### Pi-hole side
 
 - **Create an app password on each Pi-hole** and use it in `PIHOLE_INSTANCES`: Settings → Web interface / API → *Configure app password*. The main admin password works too.
-- **Enable `webserver.api.app_sudo` if you want to change settings.** Pi-hole lets
-  app passwords change lists without it, but not settings: Settings → All settings →
-  Webserver and API. Without it, the settings page still shows the diff, and applying
-  a change explains what's missing.
+- **Enable `webserver.api.app_sudo` for settings and backups.** With an app password, Pi-hole allows
+  list changes without it, but not settings changes or Teleporter exports (backups, the Tools download,
+  Teleporter sync): Settings → All settings → Webserver and API. Without it, the settings page still shows
+  the diff, and backups skip that instance with a note.
 - **Use an `http://` LAN URL or a valid certificate.** For a self-signed HTTPS
   certificate, set `insecureTls: true` for that instance in the YAML config.
 

@@ -92,8 +92,7 @@ export function Backups() {
         </div>
       )}
       <div className="note small">
-        Backups are Pi-hole Teleporter archives. They contain the Pi-hole password hash and the query log, so keep them
-        somewhere private.{' '}
+        Backups are Pi-hole Teleporter archives. They contain the Pi-hole password hash, so keep them somewhere private.{' '}
         {overview?.encryption
           ? 'New backups are encrypted with your backup passphrase.'
           : 'Set BACKUP_PASSPHRASE to encrypt new backups.'}

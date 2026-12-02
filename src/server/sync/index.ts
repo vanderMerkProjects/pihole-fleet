@@ -31,7 +31,7 @@ export class SyncModule {
     } else {
       persistenceError = 'DATA_DIR is not set, so jobs can only come from the config file and two-way sync is unavailable.';
     }
-    const repo = new JobRepository(cfg.syncJobs, fleet.names(), store);
+    const repo = new JobRepository(cfg.syncJobs, fleet.names(), store, backups?.destinations.map((d) => d.id) ?? []);
     for (const e of repo.configErrors) console.error(`sync: ${e}`);
     const engine = new SyncEngine({ cfg, fleet, store, audit, backups });
     const service = new SyncService(repo, engine, store, cfg.limits.syncRunHistory, persistenceError);

@@ -43,6 +43,22 @@ describe('sync job schema', () => {
   });
 });
 
+describe('backup destinations in jobs', () => {
+  it('rejects unknown backup destination ids', () => {
+    const repo = new JobRepository(
+      [
+        { id: 'ok', name: 'ok', mode: 'two-way', backup: { destinations: ['nas'] } },
+        { id: 'typo', name: 'x', mode: 'two-way', backup: { destinations: ['nsa'] } },
+      ],
+      ['a', 'b'],
+      null,
+      ['nas', 's3']
+    );
+    expect(repo.configJobs.map((j) => j.id)).toEqual(['ok']);
+    expect(repo.configErrors.join(' ')).toMatch(/unknown backup destination "nsa"/);
+  });
+});
+
 describe('documented examples', () => {
   it('config.example.yml sync jobs are valid', () => {
     const cfg = parse(readFileSync('config.example.yml', 'utf8')) as { sync: { jobs: unknown[] } };
