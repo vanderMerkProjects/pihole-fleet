@@ -1,0 +1,102 @@
+import { useCallback, useEffect, useState } from 'react';
+import { NavLink, Navigate, Route, Routes, useNavigate } from 'react-router-dom';
+import type { MeResponse } from '../shared/types.js';
+import { fetchMe, getJson, postJson } from './api';
+import { type Instance, InstancesContext } from './instances';
+import { Activity } from './pages/Activity';
+import { Dashboard } from './pages/Dashboard';
+import { DnsRecords } from './pages/DnsRecords';
+import { EntriesPage } from './pages/Entries';
+import { Login } from './pages/Login';
+import { Settings } from './pages/Settings';
+import { Tools } from './pages/Tools';
+
+const NO_METHODS: MeResponse = { authenticated: false, methods: { local: false, oidc: null, cfAccess: false } };
+
+export function App() {
+  const [me, setMe] = useState<MeResponse | null>(null);
+  const [instances, setInstances] = useState<Instance[]>([]);
+  const navigate = useNavigate();
+
+  const refresh = useCallback(async () => {
+    const m = await fetchMe();
+    setMe(m);
+    if (m.authenticated) setInstances(await getJson<Instance[]>('/api/instances'));
+  }, []);
+
+  useEffect(() => {
+    refresh().catch(() => setMe(NO_METHODS));
+    const onUnauthorized = () => {
+      void refresh();
+    };
+    window.addEventListener('pf:unauthorized', onUnauthorized);
+    return () => window.removeEventListener('pf:unauthorized', onUnauthorized);
+  }, [refresh]);
+
+  if (!me) return <div className="splash">Loading…</div>;
+
+  if (!me.authenticated) {
+    return (
+      <Routes>
+        <Route path="/login" element={<Login me={me} onLoggedIn={() => void refresh().then(() => navigate('/'))} />} />
+        <Route path="*" element={<Navigate to="/login" replace />} />
+      </Routes>
+    );
+  }
+
+  const logout = async () => {
+    await postJson('/auth/logout', {});
+    await refresh();
+    navigate('/login');
+  };
+
+  return (
+    <InstancesContext.Provider value={instances}>
+      <div className="shell">
+        <aside className="sidebar">
+          <div className="brand">
+            <img src="/favicon.svg" alt="" width={26} height={26} />
+            <span>Pi-hole Fleet</span>
+          </div>
+          <nav>
+            <NavLink to="/" end>
+              Dashboard
+            </NavLink>
+            <div className="nav-section">Lists</div>
+            <NavLink to="/domains">Allow / deny</NavLink>
+            <NavLink to="/lists">Adlists</NavLink>
+            <NavLink to="/groups">Groups</NavLink>
+            <NavLink to="/clients">Clients</NavLink>
+            <NavLink to="/dns">Local DNS</NavLink>
+            <div className="nav-section">System</div>
+            <NavLink to="/settings">Settings diff</NavLink>
+            <NavLink to="/tools">Tools &amp; backups</NavLink>
+            <NavLink to="/activity">Activity</NavLink>
+          </nav>
+          <div className="who">
+            <span title={`Signed in via ${me.method ?? ''}`}>{me.user}</span>
+            {me.method !== 'cfaccess' && me.method !== 'none' && (
+              <button className="link" onClick={() => void logout()}>
+                Sign out
+              </button>
+            )}
+          </div>
+        </aside>
+        <main className="content">
+          <Routes>
+            <Route path="/" element={<Dashboard />} />
+            <Route path="/domains" element={<EntriesPage kind="domains" />} />
+            <Route path="/lists" element={<EntriesPage kind="lists" />} />
+            <Route path="/groups" element={<EntriesPage kind="groups" />} />
+            <Route path="/clients" element={<EntriesPage kind="clients" />} />
+            <Route path="/dns" element={<DnsRecords />} />
+            <Route path="/settings" element={<Settings />} />
+            <Route path="/tools" element={<Tools />} />
+            <Route path="/activity" element={<Activity />} />
+            <Route path="*" element={<Navigate to="/" replace />} />
+          </Routes>
+        </main>
+      </div>
+    </InstancesContext.Provider>
+  );
+}

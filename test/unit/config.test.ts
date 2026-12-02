@@ -1,0 +1,63 @@
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { loadConfig, parsePiholeInstances, validateConfig } from '../../src/server/config.js';
+
+describe('config', () => {
+  it('parses PIHOLE_INSTANCES like the mcp server', () => {
+    expect(parsePiholeInstances('a|http://10.0.0.2/|pw|with|pipes, b|http://10.0.0.3/api|')).toEqual([
+      { name: 'a', url: 'http://10.0.0.2', password: 'pw|with|pipes', insecureTls: false },
+      { name: 'b', url: 'http://10.0.0.3', password: '', insecureTls: false },
+    ]);
+  });
+
+  it('merges YAML instances with env (env wins, keeps YAML-only options)', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'pf-'));
+    const pwFile = join(dir, 'pw');
+    writeFileSync(pwFile, 'from-file\n');
+    const file = join(dir, 'config.yml');
+    writeFileSync(
+      file,
+      `instances:
+  - name: a
+    url: https://a.lan
+    passwordFile: ${JSON.stringify(pwFile)}
+    insecureTls: true
+  - name: b
+    url: http://b.lan
+    password: yaml-pw
+settingsDiff:
+  ignore: [dhcp.*]
+`
+    );
+    const cfg = loadConfig({ CONFIG_FILE: file, PIHOLE_INSTANCES: 'b|http://b2.lan|env-pw', AUTH_DISABLED: 'true' });
+    expect(cfg.instances).toEqual([
+      { name: 'a', url: 'https://a.lan', password: 'from-file', insecureTls: true, dnsAddress: undefined },
+      { name: 'b', url: 'http://b2.lan', password: 'env-pw', insecureTls: false, dnsAddress: undefined },
+    ]);
+    expect(cfg.settingsDiff.ignore).toContain('dhcp.*');
+    expect(cfg.settingsDiff.ignore).toContain('dns.interface');
+  });
+
+  it('fails closed when no auth method is configured', () => {
+    const cfg = loadConfig({ PIHOLE_INSTANCES: 'a|http://a|' });
+    expect(validateConfig(cfg).join(' ')).toMatch(/No authentication configured/);
+  });
+
+  it('requires a long session secret for local login', () => {
+    const cfg = loadConfig({ PIHOLE_INSTANCES: 'a|http://a|', ADMIN_PASSWORD_HASH: '$argon2id$x', SESSION_SECRET: 'short' });
+    expect(validateConfig(cfg).join(' ')).toMatch(/SESSION_SECRET/);
+  });
+
+  it('accepts CF Access alone and expands a bare team name', () => {
+    const cfg = loadConfig({ PIHOLE_INSTANCES: 'a|http://a|', CF_ACCESS_TEAM_DOMAIN: 'myteam', CF_ACCESS_AUD: 'aud' });
+    expect(validateConfig(cfg)).toEqual([]);
+    expect(cfg.auth.cfAccess?.teamDomain).toBe('myteam.cloudflareaccess.com');
+  });
+
+  it('uses secure cookies for https base URLs', () => {
+    expect(loadConfig({ BASE_URL: 'https://x.example' }).cookieSecure).toBe(true);
+    expect(loadConfig({ BASE_URL: 'http://localhost:8080' }).cookieSecure).toBe(false);
+  });
+});

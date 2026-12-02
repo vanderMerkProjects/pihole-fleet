@@ -1,0 +1,116 @@
+# Pi-hole Fleet
+
+One web UI for several **Pi-hole v6** instances. Add an allow/deny entry, adlist,
+group, client or local DNS record once and it lands on every Pi-hole. See where
+your instances have drifted apart and fix it from a preview. Compare all settings
+side by side, and get combined statistics.
+
+It runs as a single container and talks to each Pi-hole over its REST API. Nothing
+needs to be installed on the Pi-holes.
+
+## Features
+
+- **Allow / deny domains, adlists, groups and clients.** Each page is a matrix with
+  one column per instance. A row shows whether that instance has the entry (✓),
+  lacks it (✗), or has it with a different comment, group or enabled state (≠).
+  - Add one or many entries to all instances or a chosen subset.
+  - Edit, enable/disable or delete entries across instances.
+  - **Sync** selected rows from a source instance, with a preview of what each target
+    gains, changes and loses.
+  - Groups are matched by **name**, since group ids differ per instance. Missing
+    groups can be created on the fly.
+- **Local DNS.** `dns.hosts` and CNAME records get the same matrix, add, sync and
+  delete actions.
+- **Settings diff.** Every Pi-hole setting is compared across instances.
+  - Use one instance's value for the others, or set a value on all.
+  - Changes are previewed first.
+  - Changes that restart the resolver run one instance at a time, waiting until each
+    answers again.
+  - Instance-specific keys (interface, ports, paths, TLS) are hidden by default.
+    Password hashes and other secrets are redacted and never copied.
+  - Settings locked by `FTLCONF_*` environment variables are flagged.
+- **Dashboard.** Combined statistics, with ranges of 24 h (live) or 7, 30 or 90 days
+  (long-term database):
+  - queries, blocked and percentage;
+  - top domains, top blocked domains, top clients and upstreams;
+  - a history chart, combined or split per instance.
+
+  Each instance also gets a status card (blocking, version, gravity age, diagnosis
+  messages), and blocking can be toggled on all instances.
+- **Tools.**
+  - Teleporter backup download per instance.
+  - Gravity update on all instances, with streamed output.
+  - Rolling DNS restart.
+- **Activity log** of every change, kept in the UI and written to stdout as JSON.
+- **Login.** Any combination of a local admin account, **OpenID Connect SSO**
+  (Authentik, Authelia, Keycloak, Google, …) and **Cloudflare Access**.
+
+## Quick start
+
+```bash
+# 1. Hash an admin password
+docker run --rm -it ghcr.io/vandermerkprojects/pihole-fleet node dist/server/hash-password.js
+
+# 2. Run it
+docker run -d --name pihole-fleet -p 8080:8080 \
+  -e PIHOLE_INSTANCES='primary|http://192.168.1.2|app-pw-1,secondary|http://192.168.1.3|app-pw-2' \
+  -e ADMIN_PASSWORD_HASH='$argon2id$…' \
+  -e SESSION_SECRET="$(openssl rand -hex 32)" \
+  ghcr.io/vandermerkprojects/pihole-fleet:latest
+```
+
+Open http://localhost:8080. For Compose, see [`docker-compose.yml`](docker-compose.yml)
+and [`.env.example`](.env.example).
+
+### Pi-hole side
+
+- **Create an app password on each Pi-hole** and use it in `PIHOLE_INSTANCES`: Settings → Web interface / API → *Configure app password*. The main admin password works too.
+- **Enable `webserver.api.app_sudo` if you want to change settings.** Pi-hole lets
+  app passwords change lists without it, but not settings: Settings → All settings →
+  Webserver and API. Without it, the settings page still shows the diff, and applying
+  a change explains what's missing.
+- **Use an `http://` LAN URL or a valid certificate.** For a self-signed HTTPS
+  certificate, set `insecureTls: true` for that instance in the YAML config.
+
+## Configuration
+
+Everything is configured through environment variables, optionally combined with a
+YAML file (`CONFIG_FILE`, see [`config.example.yml`](config.example.yml)). Secrets
+also accept a `_FILE` variant, for example `SESSION_SECRET_FILE` or
+`ADMIN_PASSWORD_HASH_FILE`.
+
+| Variable | Purpose |
+| --- | --- |
+| `PIHOLE_INSTANCES` | `name\|url\|password,…` (the same format as other homelab tools). Passwords containing a comma go in the YAML file instead. |
+| `CONFIG_FILE` | Optional YAML file with `instances` and `settingsDiff.ignore`. |
+| `BASE_URL` | The public URL. Used for the OIDC redirect; an `https://` URL also turns on `Secure` cookies. |
+| `PORT` | The listen port (default `8080`). |
+| `SESSION_SECRET` | Required for local and OIDC login; at least 32 characters. |
+| `ADMIN_USERNAME`, `ADMIN_PASSWORD_HASH` | Local login. `ADMIN_PASSWORD_HASH` is an argon2id hash from `hash-password.js`. |
+| `OIDC_ISSUER`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET` | OIDC SSO. Register the redirect URI `<BASE_URL>/auth/oidc/callback`. |
+| `OIDC_ALLOWED_EMAILS`, `OIDC_ALLOWED_GROUPS`, `OIDC_GROUPS_CLAIM` | Restrict SSO logins. |
+| `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD` | Cloudflare Access JWT verification. |
+| `AUTH_DISABLED=true` | No login, for use only behind another auth layer. Writes still need the CSRF token. |
+| `SETTINGS_DIFF_IGNORE` | Extra glob patterns to hide from the settings diff (e.g. `dhcp.*`). |
+| `TRUST_PROXY` | Express `trust proxy` (default: private networks). |
+| `PIHOLE_TIMEOUT_MS` | Per-request timeout to the Pi-holes (default 15000). |
+
+If no auth method is configured, the app refuses to start.
+
+## Development
+
+```bash
+npm install
+npm run dev:piholes   # two throwaway Pi-holes on :8091/:8092 (Docker)
+cp .env.example .env  # or export variables; see below
+PIHOLE_INSTANCES='dev1|http://localhost:8091|fleet-dev-password,dev2|http://localhost:8092|fleet-dev-password' \
+  AUTH_DISABLED=true npm run dev   # API on :8080, UI with hot reload on :5173
+
+npm run lint && npm run typecheck && npm test
+npm run test:integration          # against the dev Pi-holes; never against real ones
+```
+
+## License
+
+MIT. Pi-hole® is a registered trademark of Pi-hole LLC. This project is not
+affiliated with or endorsed by Pi-hole LLC.

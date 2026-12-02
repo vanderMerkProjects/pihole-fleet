@@ -1,0 +1,196 @@
+import type { AddressInfo } from 'node:net';
+import type { Server } from 'node:http';
+import { hash } from '@node-rs/argon2';
+import express from 'express';
+import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT } from 'jose';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { createApp } from '../../src/server/app.js';
+import { loadConfig } from '../../src/server/config.js';
+
+// Minimal fake Pi-hole: auth + blocking endpoints.
+let fake: Server;
+let fakeUrl = '';
+const blockingCalls: unknown[] = [];
+
+function listen(app: express.Express): Promise<{ server: Server; url: string }> {
+  return new Promise((resolve) => {
+    const server = app.listen(0, '127.0.0.1', () => {
+      const { port } = server.address() as AddressInfo;
+      resolve({ server, url: `http://127.0.0.1:${port}` });
+    });
+  });
+}
+
+beforeAll(async () => {
+  const app = express();
+  app.use(express.json());
+  app.post('/api/auth', (req, res) => {
+    if (req.body.password === 'pi-pw') res.json({ session: { valid: true, sid: 'sid-1', validity: 300 } });
+    else res.status(401).json({ session: { valid: false, sid: null, message: 'password incorrect' } });
+  });
+  app.delete('/api/auth', (_req, res) => {
+    res.status(204).end();
+  });
+  app.get('/api/dns/blocking', (req, res) => {
+    if (req.get('x-ftl-sid') !== 'sid-1') {
+      res.status(401).json({ error: { key: 'unauthorized', message: 'Unauthorized' } });
+      return;
+    }
+    res.json({ blocking: 'enabled', timer: null });
+  });
+  app.post('/api/dns/blocking', (req, res) => {
+    blockingCalls.push(req.body);
+    res.json({ blocking: req.body.blocking ? 'enabled' : 'disabled', timer: req.body.timer });
+  });
+  ({ server: fake, url: fakeUrl } = await listen(app));
+});
+
+afterAll(() => {
+  fake?.close();
+});
+
+class Client {
+  cookies = new Map<string, string>();
+  constructor(readonly base: string) {}
+  async req(path: string, init: RequestInit = {}) {
+    const headers = new Headers(init.headers);
+    if (this.cookies.size) headers.set('cookie', [...this.cookies].map(([k, v]) => `${k}=${v}`).join('; '));
+    const res = await fetch(this.base + path, { ...init, headers, redirect: 'manual' });
+    for (const c of res.headers.getSetCookie()) {
+      const [pair] = c.split(';');
+      const [k, ...v] = (pair ?? '').split('=');
+      if (k) this.cookies.set(k, v.join('='));
+    }
+    return res;
+  }
+  post(path: string, body: unknown, headers: Record<string, string> = {}) {
+    return this.req(path, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) });
+  }
+}
+
+async function startApp(env: Record<string, string>, opts = {}) {
+  const cfg = loadConfig({ PIHOLE_INSTANCES: `one|${fakeUrl}|pi-pw`, ...env });
+  const { app } = createApp(cfg, opts);
+  return listen(app);
+}
+
+describe('local login', () => {
+  let server: Server;
+  let url = '';
+  beforeAll(async () => {
+    ({ server, url } = await startApp({
+      ADMIN_PASSWORD_HASH: await hash('correct horse'),
+      SESSION_SECRET: 'x'.repeat(40),
+    }));
+  });
+  afterAll(() => {
+    server?.close();
+  });
+
+  it('rejects API calls without a session', async () => {
+    const res = await fetch(`${url}/api/instances`);
+    expect(res.status).toBe(401);
+  });
+
+  it('rejects a wrong password', async () => {
+    const c = new Client(url);
+    const res = await c.post('/auth/login', { username: 'admin', password: 'nope' });
+    expect(res.status).toBe(401);
+  });
+
+  it('logs in, reads, and requires the CSRF token for writes', async () => {
+    const c = new Client(url);
+    const login = await c.post('/auth/login', { username: 'admin', password: 'correct horse' });
+    expect(login.status).toBe(200);
+    const me = (await login.json()) as { csrfToken: string; user: string };
+    expect(me.user).toBe('admin');
+
+    const list = await c.req('/api/instances');
+    expect(await list.json()).toEqual([{ name: 'one', url: fakeUrl }]);
+
+    const noCsrf = await c.post('/api/blocking', { blocking: false, timer: 60 });
+    expect(noCsrf.status).toBe(403);
+
+    const ok = await c.post('/api/blocking', { blocking: false, timer: 60 }, { 'x-csrf-token': me.csrfToken });
+    expect(ok.status).toBe(200);
+    const body = (await ok.json()) as { results: { ok: boolean }[] };
+    expect(body.results[0]?.ok).toBe(true);
+    expect(blockingCalls.at(-1)).toEqual({ blocking: false, timer: 60 });
+  });
+
+  it('never exposes instance passwords', async () => {
+    const c = new Client(url);
+    const login = await c.post('/auth/login', { username: 'admin', password: 'correct horse' });
+    expect(login.status).toBe(200);
+    const text = await (await c.req('/api/instances')).text();
+    expect(text).not.toContain('pi-pw');
+  });
+
+  it('rejects a tampered session cookie', async () => {
+    const c = new Client(url);
+    await c.post('/auth/login', { username: 'admin', password: 'correct horse' });
+    const v = c.cookies.get('pf_session') ?? '';
+    c.cookies.set('pf_session', v.slice(0, -2) + (v.endsWith('A') ? 'BB' : 'AA'));
+    expect((await c.req('/api/instances')).status).toBe(401);
+  });
+});
+
+describe('Cloudflare Access', () => {
+  let server: Server;
+  let url = '';
+  let sign: (claims: Record<string, unknown>, aud?: string) => Promise<string>;
+
+  beforeAll(async () => {
+    const { publicKey, privateKey } = await generateKeyPair('RS256');
+    const jwk = { ...(await exportJWK(publicKey)), kid: 'k1', alg: 'RS256' };
+    const jwks = createLocalJWKSet({ keys: [jwk] });
+    sign = (claims, aud = 'the-aud') =>
+      new SignJWT(claims)
+        .setProtectedHeader({ alg: 'RS256', kid: 'k1' })
+        .setIssuer('https://team.cloudflareaccess.com')
+        .setAudience(aud)
+        .setIssuedAt()
+        .setExpirationTime('5m')
+        .sign(privateKey);
+    ({ server, url } = await startApp({ CF_ACCESS_TEAM_DOMAIN: 'team', CF_ACCESS_AUD: 'the-aud' }, { cfJwks: jwks }));
+  });
+  afterAll(() => {
+    server?.close();
+  });
+
+  it('accepts a valid Access JWT', async () => {
+    const c = new Client(url);
+    const token = await sign({ email: 'me@example.com' });
+    const res = await c.req('/auth/me', { headers: { 'cf-access-jwt-assertion': token } });
+    const me = (await res.json()) as { authenticated: boolean; user: string; method: string };
+    expect(me).toMatchObject({ authenticated: true, user: 'me@example.com', method: 'cfaccess' });
+  });
+
+  it('rejects a JWT for another audience', async () => {
+    const c = new Client(url);
+    const token = await sign({ email: 'me@example.com' }, 'other-aud');
+    expect((await c.req('/api/instances', { headers: { 'cf-access-jwt-assertion': token } })).status).toBe(401);
+  });
+
+  it('does not keep a CF session alive once the Access header is gone', async () => {
+    const c = new Client(url);
+    const token = await sign({ email: 'me@example.com' });
+    expect((await c.req('/api/instances', { headers: { 'cf-access-jwt-assertion': token } })).status).toBe(200);
+    expect((await c.req('/api/instances')).status).toBe(401);
+  });
+});
+
+describe('auth disabled', () => {
+  it('serves the API but still demands the CSRF token on writes', async () => {
+    const { server, url } = await startApp({ AUTH_DISABLED: 'true' });
+    try {
+      const c = new Client(url);
+      const me = (await (await c.req('/auth/me')).json()) as { csrfToken: string; authenticated: boolean };
+      expect(me.authenticated).toBe(true);
+      expect((await c.post('/api/blocking', { blocking: true })).status).toBe(403);
+      expect((await c.post('/api/blocking', { blocking: true }, { 'x-csrf-token': me.csrfToken })).status).toBe(200);
+    } finally {
+      server.close();
+    }
+  });
+});

@@ -1,0 +1,143 @@
+// Settings diff across instances, plus preview/apply of setting changes.
+// Changes are applied one instance at a time with a health check in between.
+
+import express, { type Router } from 'express';
+import { z } from 'zod';
+import type { InstanceResult, SettingsDiff } from '../../shared/types.js';
+import { buildSettingsRows, flattenDetailedConfig, type FlatConfigItem, isSecretPath, mergeDeep, nestPath } from '../fleet/diff.js';
+import { checkInstances, type Ctx, instancesSchema, parseBody, userOf, wrap } from './context.js';
+
+const changeSchema = z
+  .object({
+    path: z.string().regex(/^[A-Za-z0-9_]+(\.[A-Za-z0-9_]+)+$/, 'Invalid setting path'),
+    // Either an explicit value, or copy the value from another instance.
+    value: z.unknown().optional(),
+    fromInstance: z.string().optional(),
+  })
+  .refine((c) => (c.value !== undefined) !== (c.fromInstance !== undefined), {
+    message: 'Give either value or fromInstance',
+  });
+
+const bodySchema = z.object({
+  changes: z.array(changeSchema).min(1).max(200),
+  instances: instancesSchema,
+});
+
+interface PlannedChange {
+  path: string;
+  from: unknown;
+  to: unknown;
+  restartsDns: boolean;
+}
+
+interface Plan {
+  // instance → changes that actually change something
+  perInstance: Record<string, PlannedChange[]>;
+  errors: Record<string, string>;
+  problems: string[];
+}
+
+export function settingsRouter(ctx: Ctx): Router {
+  const r = express.Router();
+
+  const readFlat = async (names?: string[]) => {
+    const flat: Record<string, Map<string, FlatConfigItem>> = {};
+    const errors: Record<string, string> = {};
+    for (const res of await ctx.fleet.runAll(async (c) => (await c.getConfigDetailed()).config, names)) {
+      if (res.ok) flat[res.instance] = flattenDetailedConfig(res.data);
+      else errors[res.instance] = res.error;
+    }
+    return { flat, errors };
+  };
+
+  r.get('/settings', wrap(async (_req, res) => {
+    const { flat, errors } = await readFlat();
+    const body: SettingsDiff = {
+      instances: ctx.fleet.names(),
+      errors,
+      rows: buildSettingsRows(ctx.fleet.names(), flat, ctx.cfg.settingsDiff.ignore),
+    };
+    res.json(body);
+  }));
+
+  const plan = async (changes: z.infer<typeof changeSchema>[], targets: string[]): Promise<Plan> => {
+    const sources = changes.map((c) => c.fromInstance).filter((s): s is string => Boolean(s));
+    const { flat, errors } = await readFlat([...new Set([...targets, ...sources])]);
+    const problems: string[] = [];
+    const perInstance: Record<string, PlannedChange[]> = {};
+
+    for (const t of targets) perInstance[t] = [];
+    for (const ch of changes) {
+      if (isSecretPath(ch.path)) {
+        problems.push(`${ch.path} holds a secret and can't be copied or set from here.`);
+        continue;
+      }
+      let value = ch.value;
+      if (ch.fromInstance) {
+        const src = flat[ch.fromInstance]?.get(ch.path);
+        if (!src) {
+          problems.push(`${ch.path} not found on ${ch.fromInstance}${errors[ch.fromInstance] ? ` (${errors[ch.fromInstance]})` : ''}.`);
+          continue;
+        }
+        value = src.value;
+      }
+      for (const t of targets) {
+        if (t === ch.fromInstance) continue;
+        const cur = flat[t]?.get(ch.path);
+        if (!flat[t]) continue; // unreadable — reported in errors
+        if (!cur) {
+          problems.push(`${ch.path} does not exist on ${t} (different Pi-hole version?).`);
+          continue;
+        }
+        if (cur.envLocked) {
+          problems.push(`${ch.path} on ${t} is set by an environment variable (FTLCONF_…) and can't be changed via the API.`);
+          continue;
+        }
+        if (JSON.stringify(cur.value) === JSON.stringify(value)) continue;
+        perInstance[t]?.push({ path: ch.path, from: cur.value, to: value, restartsDns: cur.restartsDns });
+      }
+    }
+    return { perInstance, errors, problems };
+  };
+
+  r.post('/settings/preview', wrap(async (req, res) => {
+    const body = parseBody(bodySchema, req, res);
+    if (!body) return;
+    const sources = body.changes.map((c) => c.fromInstance).filter((s): s is string => Boolean(s));
+    if (!checkInstances(ctx, [...(body.instances ?? []), ...sources], res)) return;
+    const targets = body.instances?.length ? body.instances : ctx.fleet.names();
+    res.json(await plan(body.changes, targets));
+  }));
+
+  r.post('/settings/apply', wrap(async (req, res) => {
+    const body = parseBody(bodySchema, req, res);
+    if (!body) return;
+    const sources = body.changes.map((c) => c.fromInstance).filter((s): s is string => Boolean(s));
+    if (!checkInstances(ctx, [...(body.instances ?? []), ...sources], res)) return;
+    const targets = body.instances?.length ? body.instances : ctx.fleet.names();
+    const p = await plan(body.changes, targets);
+    if (p.problems.length) {
+      res.status(409).json({ error: 'Some changes cannot be applied', problems: p.problems });
+      return;
+    }
+    const toChange = targets.filter((t) => (p.perInstance[t]?.length ?? 0) > 0);
+    const results: InstanceResult[] = await ctx.fleet.runSequential(
+      async (c) => {
+        const changes = p.perInstance[c.name] ?? [];
+        const patch = changes.reduce<Record<string, unknown>>((acc, ch) => mergeDeep(acc, nestPath(ch.path, ch.to)), {});
+        await c.patchConfig(patch);
+        return { changed: changes.map((ch) => ch.path) };
+      },
+      toChange,
+      { healthCheck: true }
+    );
+    for (const t of targets) {
+      if (!toChange.includes(t) && !p.errors[t]) results.push({ instance: t, ok: true, data: { changed: [] } });
+      if (p.errors[t]) results.push({ instance: t, ok: false, error: p.errors[t] ?? 'unreadable' });
+    }
+    ctx.audit.record(userOf(req), 'settings.apply', body.changes.map((c) => c.path).slice(0, 5).join(', '), results);
+    res.json({ results });
+  }));
+
+  return r;
+}

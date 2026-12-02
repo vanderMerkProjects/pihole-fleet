@@ -1,0 +1,172 @@
+import { useState, type ReactNode } from 'react';
+import type { InstanceResult } from '../shared/types.js';
+import { ApiError } from './api';
+import { useInstances } from './instances';
+
+export function ResultsPanel({
+  title,
+  results,
+  onRetryFailed,
+  onClose,
+}: {
+  title: string;
+  results: InstanceResult[];
+  onRetryFailed?: (instances: string[]) => void;
+  onClose: () => void;
+}) {
+  const failed = results.filter((r) => !r.ok && !r.skipped).map((r) => r.instance);
+  const skipped = results.filter((r) => !r.ok && r.skipped).map((r) => r.instance);
+  const allOk = results.every((r) => r.ok);
+  return (
+    <div className={`results ${allOk ? 'ok' : 'bad'}`} role="status">
+      <div className="results-head">
+        <strong>{title}</strong>
+        <button className="link" onClick={onClose} aria-label="Dismiss">
+          ✕
+        </button>
+      </div>
+      <ul>
+        {results.map((r) => (
+          <li key={r.instance}>
+            <span className={`dot ${r.ok ? 'ok' : r.skipped ? 'warn' : 'bad'}`} />
+            <b>{r.instance}</b> {r.ok ? <span className="muted">{describe(r.data)}</span> : <span>{r.error}</span>}
+            {!r.ok && r.hint && <div className="hint">{r.hint}</div>}
+          </li>
+        ))}
+      </ul>
+      {(failed.length > 0 || skipped.length > 0) && onRetryFailed && (
+        <button onClick={() => onRetryFailed([...failed, ...skipped])}>
+          Retry on {[...failed, ...skipped].join(', ')}
+        </button>
+      )}
+    </div>
+  );
+}
+
+function describe(data: unknown): string {
+  if (!data || typeof data !== 'object') return 'done';
+  const parts = Object.entries(data as Record<string, unknown>)
+    .filter(([, v]) => (typeof v === 'number' && v > 0) || (Array.isArray(v) && v.length > 0))
+    .map(([k, v]) => (Array.isArray(v) ? `${k}: ${v.join(', ')}` : `${String(v)} ${k}`));
+  return parts.length ? parts.join(' · ') : 'no changes needed';
+}
+
+export function ErrorBox({ error }: { error: unknown }) {
+  if (!error) return null;
+  const msg = error instanceof Error ? error.message : String(error);
+  const details = error instanceof ApiError ? error.details : undefined;
+  return (
+    <div className="error-box">
+      {msg}
+      {details && (
+        <ul>
+          {details.map((d) => (
+            <li key={d}>{d}</li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+export function InstanceErrors({ errors }: { errors: Record<string, string> }) {
+  const entries = Object.entries(errors);
+  if (!entries.length) return null;
+  return (
+    <div className="error-box">
+      {entries.map(([i, e]) => (
+        <div key={i}>
+          <b>{i}</b> could not be read: {e}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+// Empty value = all instances.
+export function InstancePicker({
+  value,
+  onChange,
+  label = 'Apply to',
+  exclude,
+}: {
+  value: string[];
+  onChange: (v: string[]) => void;
+  label?: string;
+  exclude?: string;
+}) {
+  const instances = useInstances().filter((i) => i.name !== exclude);
+  const all = value.length === 0;
+  const toggle = (name: string) => {
+    const current = all ? instances.map((i) => i.name) : value;
+    const next = current.includes(name) ? current.filter((n) => n !== name) : [...current, name];
+    onChange(next.length === instances.length ? [] : next);
+  };
+  return (
+    <fieldset className="picker">
+      <legend>{label}</legend>
+      {instances.map((i) => (
+        <label key={i.name}>
+          <input type="checkbox" checked={all || value.includes(i.name)} onChange={() => toggle(i.name)} />
+          {i.name}
+        </label>
+      ))}
+    </fieldset>
+  );
+}
+
+export function Modal({ title, children, onClose }: { title: string; children: ReactNode; onClose: () => void }) {
+  return (
+    <div className="modal-backdrop" onMouseDown={onClose}>
+      <div
+        className="modal"
+        role="dialog"
+        aria-modal="true"
+        aria-label={title}
+        onMouseDown={(e) => e.stopPropagation()}
+      >
+        <div className="modal-head">
+          <h2>{title}</h2>
+          <button className="link" onClick={onClose} aria-label="Close">
+            ✕
+          </button>
+        </div>
+        {children}
+      </div>
+    </div>
+  );
+}
+
+export function useBusy() {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<unknown>(null);
+  const run = async <T,>(fn: () => Promise<T>): Promise<T | undefined> => {
+    setBusy(true);
+    setError(null);
+    try {
+      return await fn();
+    } catch (e) {
+      setError(e);
+      return undefined;
+    } finally {
+      setBusy(false);
+    }
+  };
+  return { busy, error, setError, run };
+}
+
+export const fmt = new Intl.NumberFormat();
+
+export function timeAgo(epochSeconds: number | null | undefined): string {
+  if (!epochSeconds) return '—';
+  const s = Math.max(0, Date.now() / 1000 - epochSeconds);
+  if (s < 90) return 'just now';
+  if (s < 5400) return `${Math.round(s / 60)} min ago`;
+  if (s < 129600) return `${Math.round(s / 3600)} h ago`;
+  return `${Math.round(s / 86400)} days ago`;
+}
+
+export function StatusBadge({ status }: { status: 'same' | 'missing' | 'differs' }) {
+  const label = status === 'same' ? 'in sync' : status === 'missing' ? 'missing' : 'differs';
+  return <span className={`badge ${status}`}>{label}</span>;
+}

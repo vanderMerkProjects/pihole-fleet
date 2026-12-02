@@ -1,0 +1,29 @@
+# Example deployment. Copy .env.example to .env and fill it in, or set the
+# same variables in your orchestrator (Portainer stack env, etc.).
+services:
+  pihole-fleet:
+    image: ghcr.io/vandermerkprojects/pihole-fleet:latest
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    environment:
+      # Public URL of this app (used for SSO redirects and secure cookies).
+      - BASE_URL=${BASE_URL:-http://localhost:8080}
+      # name|url|password, comma-separated. Use Pi-hole app passwords.
+      - PIHOLE_INSTANCES=${PIHOLE_INSTANCES:-}
+      # Optional YAML config (instances, settings-diff ignore list).
+      - CONFIG_FILE=${CONFIG_FILE:-}
+      # ── Authentication (configure at least one) ──
+      - SESSION_SECRET=${SESSION_SECRET:-}
+      - ADMIN_USERNAME=${ADMIN_USERNAME:-admin}
+      - ADMIN_PASSWORD_HASH=${ADMIN_PASSWORD_HASH:-}
+      - OIDC_ISSUER=${OIDC_ISSUER:-}
+      - OIDC_CLIENT_ID=${OIDC_CLIENT_ID:-}
+      - OIDC_CLIENT_SECRET=${OIDC_CLIENT_SECRET:-}
+      - OIDC_LABEL=${OIDC_LABEL:-}
+      - OIDC_ALLOWED_EMAILS=${OIDC_ALLOWED_EMAILS:-}
+      - OIDC_ALLOWED_GROUPS=${OIDC_ALLOWED_GROUPS:-}
+      - CF_ACCESS_TEAM_DOMAIN=${CF_ACCESS_TEAM_DOMAIN:-}
+      - CF_ACCESS_AUD=${CF_ACCESS_AUD:-}
+    # volumes:
+    #   - ./config.yml:/config/config.yml:ro   # then CONFIG_FILE=/config/config.yml

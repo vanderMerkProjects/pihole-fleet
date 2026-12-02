@@ -1,0 +1,217 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import type { DnsRecordEntry, InstanceResult, Matrix } from '../../shared/types.js';
+import { getJson, postJson, type Results } from '../api';
+import { ErrorBox, InstanceErrors, InstancePicker, Modal, ResultsPanel, StatusBadge, useBusy } from '../components';
+import { useInstances } from '../instances';
+
+type Kind = 'hosts' | 'cname';
+
+const DEFS: Record<Kind, { title: string; keyLabel: string; valueLabel: string; placeholder: string; help: string }> = {
+  hosts: {
+    title: 'DNS records',
+    keyLabel: 'Hostname(s)',
+    valueLabel: 'IP',
+    placeholder: '192.168.1.10 nas.lan\n192.168.1.11 printer.lan printer',
+    help: 'One record per line: IP address, then one or more hostnames.',
+  },
+  cname: {
+    title: 'CNAME records',
+    keyLabel: 'Alias',
+    valueLabel: 'Target',
+    placeholder: 'files.lan,nas.lan\nmedia.lan,nas.lan,300',
+    help: 'One record per line: alias,target[,ttl]. The target must be known to Pi-hole (local record or cache).',
+  },
+};
+
+export function DnsRecords() {
+  const [kind, setKind] = useState<Kind>('hosts');
+  const def = DEFS[kind];
+  const instances = useInstances();
+  const [matrix, setMatrix] = useState<Matrix<DnsRecordEntry> | null>(null);
+  const [onlyDiff, setOnlyDiff] = useState(false);
+  const [search, setSearch] = useState('');
+  const [adding, setAdding] = useState(false);
+  const [syncKeys, setSyncKeys] = useState<string[] | null>(null);
+  const [results, setResults] = useState<{ title: string; results: InstanceResult[] } | null>(null);
+  const { busy, error, run } = useBusy();
+
+  const load = useCallback(async () => {
+    setMatrix(await getJson<Matrix<DnsRecordEntry>>(`/api/dns/${kind}`));
+  }, [kind]);
+
+  useEffect(() => {
+    setResults(null);
+    void run(load);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [load]);
+
+  const rows = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return (matrix?.rows ?? []).filter(
+      (r) =>
+        (!onlyDiff || r.status !== 'same') &&
+        (!q || r.key.includes(q) || Object.values(r.entries).some((e) => e?.value.toLowerCase().includes(q)))
+    );
+  }, [matrix, onlyDiff, search]);
+
+  const after = async (title: string, r: Results | undefined) => {
+    if (!r) return;
+    setResults({ title, results: r.results });
+    await load();
+  };
+
+  const remove = async (key: string) => {
+    if (!window.confirm(`Delete ${key} from all instances?`)) return;
+    await after('Delete', await run(() => postJson<Results>(`/api/dns/${kind}/delete`, { keys: [key] })));
+  };
+
+  return (
+    <>
+      <header className="page-head">
+        <h1>Local DNS</h1>
+        <div className="row gap">
+          <div className="tabs" role="tablist">
+            {(Object.keys(DEFS) as Kind[]).map((k) => (
+              <button key={k} role="tab" aria-selected={k === kind} className={k === kind ? 'active' : ''} onClick={() => setKind(k)}>
+                {DEFS[k].title}
+              </button>
+            ))}
+          </div>
+          <button className="primary" onClick={() => setAdding(true)}>
+            Add records
+          </button>
+        </div>
+      </header>
+      <ErrorBox error={error} />
+      {matrix && <InstanceErrors errors={matrix.errors} />}
+      {results && <ResultsPanel title={results.title} results={results.results} onClose={() => setResults(null)} />}
+      <div className="toolbar">
+        <input type="search" placeholder="Search" value={search} onChange={(e) => setSearch(e.target.value)} />
+        <label>
+          <input type="checkbox" checked={onlyDiff} onChange={(e) => setOnlyDiff(e.target.checked)} /> Only differences
+        </label>
+      </div>
+      <div className="table-wrap">
+        <table className="matrix">
+          <thead>
+            <tr>
+              <th>{def.keyLabel}</th>
+              {instances.map((i) => (
+                <th key={i.name}>{i.name}</th>
+              ))}
+              <th>status</th>
+              <th />
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((r) => (
+              <tr key={r.key} className={r.status}>
+                <td className="mono">{r.key}</td>
+                {instances.map((i) => {
+                  const e = r.entries[i.name];
+                  return (
+                    <td key={i.name} className="mono">
+                      {e ? e.value : <span className="cell missing">✗</span>}
+                    </td>
+                  );
+                })}
+                <td>
+                  <StatusBadge status={r.status} />
+                </td>
+                <td className="actions">
+                  {r.status !== 'same' && (
+                    <button className="small" onClick={() => setSyncKeys([r.key])}>
+                      Sync
+                    </button>
+                  )}
+                  <button className="small danger" onClick={() => void remove(r.key)} disabled={busy}>
+                    Delete
+                  </button>
+                </td>
+              </tr>
+            ))}
+            {matrix && rows.length === 0 && (
+              <tr>
+                <td colSpan={3 + instances.length} className="muted center">
+                  No records.
+                </td>
+              </tr>
+            )}
+          </tbody>
+        </table>
+      </div>
+      {adding && <AddRecords kind={kind} onClose={() => setAdding(false)} onDone={async (r) => { setAdding(false); await after('Add records', r); }} />}
+      {syncKeys && (
+        <SyncRecords
+          kind={kind}
+          keys={syncKeys}
+          onClose={() => setSyncKeys(null)}
+          onDone={async (r) => {
+            setSyncKeys(null);
+            await after('Sync', r);
+          }}
+        />
+      )}
+    </>
+  );
+}
+
+function AddRecords({ kind, onClose, onDone }: { kind: Kind; onClose: () => void; onDone: (r: Results | undefined) => Promise<void> }) {
+  const def = DEFS[kind];
+  const [text, setText] = useState('');
+  const [targets, setTargets] = useState<string[]>([]);
+  const { busy, error, run } = useBusy();
+  const records = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  return (
+    <Modal title={`Add ${def.title}`} onClose={onClose}>
+      <div className="form">
+        <p className="muted small">{def.help} A record with the same name but a different value is replaced.</p>
+        <textarea rows={6} className="mono" value={text} onChange={(e) => setText(e.target.value)} placeholder={def.placeholder} />
+        <InstancePicker value={targets} onChange={setTargets} />
+        <ErrorBox error={error} />
+        <div className="row gap end">
+          <button onClick={onClose}>Cancel</button>
+          <button
+            className="primary"
+            disabled={busy || records.length === 0}
+            onClick={() => void run(() => postJson<Results>(`/api/dns/${kind}/apply`, { records, instances: targets })).then((r) => r && onDone(r))}
+          >
+            {busy ? 'Applying…' : `Apply ${records.length || ''}`}
+          </button>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
+function SyncRecords({ kind, keys, onClose, onDone }: { kind: Kind; keys: string[]; onClose: () => void; onDone: (r: Results | undefined) => Promise<void> }) {
+  const instances = useInstances();
+  const [source, setSource] = useState(instances[0]?.name ?? '');
+  const { busy, error, run } = useBusy();
+  return (
+    <Modal title={`Sync ${keys.join(', ')}`} onClose={onClose}>
+      <div className="form">
+        <p className="muted small">The other instances will get the source's value; if the source has no such record, it's deleted from them.</p>
+        <label>
+          Source instance
+          <select value={source} onChange={(e) => setSource(e.target.value)}>
+            {instances.map((i) => (
+              <option key={i.name}>{i.name}</option>
+            ))}
+          </select>
+        </label>
+        <ErrorBox error={error} />
+        <div className="row gap end">
+          <button onClick={onClose}>Cancel</button>
+          <button
+            className="primary"
+            disabled={busy}
+            onClick={() => void run(() => postJson<Results>(`/api/dns/${kind}/sync`, { keys, source })).then((r) => r && onDone(r))}
+          >
+            Sync now
+          </button>
+        </div>
+      </div>
+    </Modal>
+  );
+}

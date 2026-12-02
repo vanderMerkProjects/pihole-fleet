@@ -1,0 +1,19 @@
+# Optional config file: set CONFIG_FILE=/path/to/config.yml.
+# Entries in PIHOLE_INSTANCES override instances with the same name here.
+instances:
+  - name: primary
+    url: http://192.168.1.2
+    passwordFile: /run/secrets/pihole_primary   # or: password: "…"
+    dnsAddress: 192.168.1.2                      # optional: DNS health check after restarts
+  - name: secondary
+    url: https://pihole2.example.lan
+    password: "app-password-2"
+    insecureTls: true                            # accept a self-signed certificate
+
+settingsDiff:
+  # Settings that are expected to differ per instance are hidden from the diff.
+  # These are added to the built-in defaults (interface, host replies, webserver
+  # port/domain/TLS/paths, file paths). Set ignoreDefaults: false to drop those.
+  ignore:
+    - dhcp.*
+  # ignoreDefaults: false

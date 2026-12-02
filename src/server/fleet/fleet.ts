@@ -1,0 +1,127 @@
+// Runs an operation on several instances and reports the outcome per instance.
+
+import { Resolver } from 'node:dns/promises';
+import type { InstanceResult } from '../../shared/types.js';
+import { PiholeApiError, PiholeClient } from '../pihole/client.js';
+
+export function errorResult(instance: string, err: unknown): InstanceResult<never> {
+  if (err instanceof PiholeApiError) {
+    return { instance, ok: false, error: err.message, hint: err.hint ?? appSudoHint(err) };
+  }
+  return { instance, ok: false, error: err instanceof Error ? err.message : String(err) };
+}
+
+function appSudoHint(err: PiholeApiError): string | undefined {
+  if (err.status === 403 && /sudo|app/i.test(err.message)) {
+    return 'This app password may not change settings. Enable webserver.api.app_sudo on this Pi-hole (Settings → All settings → Webserver and API).';
+  }
+  return undefined;
+}
+
+export class Fleet {
+  private readonly clients: Map<string, PiholeClient>;
+
+  constructor(clients: PiholeClient[]) {
+    this.clients = new Map(clients.map((c) => [c.name, c]));
+  }
+
+  names(): string[] {
+    return [...this.clients.keys()];
+  }
+
+  list(): { name: string; url: string }[] {
+    return [...this.clients.values()].map((c) => ({ name: c.name, url: c.url }));
+  }
+
+  get(name: string): PiholeClient {
+    const c = this.clients.get(name);
+    if (!c) throw new Error(`Unknown instance "${name}"`);
+    return c;
+  }
+
+  // Resolves the requested target list; undefined/empty means all instances.
+  targets(names?: string[]): PiholeClient[] {
+    if (!names || names.length === 0) return [...this.clients.values()];
+    return names.map((n) => this.get(n));
+  }
+
+  async runAll<T>(
+    fn: (c: PiholeClient) => Promise<T>,
+    names?: string[]
+  ): Promise<InstanceResult<T>[]> {
+    const targets = this.targets(names);
+    return Promise.all(
+      targets.map(async (c): Promise<InstanceResult<T>> => {
+        try {
+          return { instance: c.name, ok: true, data: await fn(c) };
+        } catch (err) {
+          return errorResult(c.name, err);
+        }
+      })
+    );
+  }
+
+  // One instance at a time; after each successful step wait until the instance
+  // answers again (API, and DNS if dnsAddress is configured) before touching
+  // the next one, so the fleet never has every resolver restarting at once.
+  // Stops at the first failure — remaining instances are reported as skipped.
+  async runSequential<T>(
+    fn: (c: PiholeClient) => Promise<T>,
+    names?: string[],
+    opts: { healthCheck?: boolean; healthTimeoutMs?: number } = {}
+  ): Promise<InstanceResult<T>[]> {
+    const targets = this.targets(names);
+    const results: InstanceResult<T>[] = [];
+    let failed = false;
+    for (const c of targets) {
+      if (failed) {
+        results.push({ instance: c.name, ok: false, error: 'Skipped after an earlier failure', skipped: true });
+        continue;
+      }
+      try {
+        const data = await fn(c);
+        if (opts.healthCheck) await waitHealthy(c, opts.healthTimeoutMs ?? 60_000);
+        results.push({ instance: c.name, ok: true, data });
+      } catch (err) {
+        failed = true;
+        results.push(errorResult(c.name, err));
+      }
+    }
+    return results;
+  }
+
+  async logoutAll(): Promise<void> {
+    await Promise.all([...this.clients.values()].map((c) => c.logout()));
+  }
+}
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+export async function waitHealthy(c: PiholeClient, timeoutMs: number, initialDelayMs = 1500): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  // Give FTL a moment to begin restarting so we don't probe the old process.
+  await sleep(initialDelayMs);
+  let lastErr: unknown;
+  while (Date.now() < deadline) {
+    try {
+      await c.getBlocking();
+      if (c.dnsAddress) await dnsProbe(c.dnsAddress);
+      return;
+    } catch (err) {
+      lastErr = err;
+      await sleep(1000);
+    }
+  }
+  throw new Error(
+    `${c.name} did not become healthy within ${Math.round(timeoutMs / 1000)}s` +
+      (lastErr instanceof Error ? `: ${lastErr.message}` : '')
+  );
+}
+
+async function dnsProbe(address: string): Promise<void> {
+  const r = new Resolver({ timeout: 2000, tries: 1 });
+  // Accepts "1.2.3.4", "1.2.3.4:5353", "fd00::2" or "[fd00::2]:5353".
+  r.setServers([address]);
+  // pi.hole is answered locally by Pi-hole itself.
+  await r.resolve4('pi.hole');
+}

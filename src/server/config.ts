@@ -1,0 +1,247 @@
+// Configuration: environment variables, optionally combined with a YAML file
+// (CONFIG_FILE). Environment wins where both set the same thing.
+//
+// Instances:
+//   PIHOLE_INSTANCES="name|url|password,name2|url2|password2"
+//   (name and url must not contain `|`; the password must not contain `,` —
+//   use the YAML file or *_FILE secrets for passwords with commas)
+// or in YAML:
+//   instances:
+//     - name: primary
+//       url: http://192.168.1.2
+//       password: app-password        # or passwordFile: /run/secrets/pihole1
+//       insecureTls: false            # accept a self-signed HTTPS certificate
+//       dnsAddress: 192.168.1.2       # optional: also check DNS answers after a restart
+
+import { readFileSync } from 'node:fs';
+import { parse as parseYaml } from 'yaml';
+import { z } from 'zod';
+
+export interface InstanceConfig {
+  name: string;
+  url: string;
+  password: string;
+  insecureTls: boolean;
+  dnsAddress?: string;
+}
+
+export interface OidcConfig {
+  issuer: string;
+  clientId: string;
+  clientSecret: string;
+  scopes: string;
+  label: string;
+  allowedEmails: string[];
+  allowedGroups: string[];
+  groupsClaim: string;
+}
+
+export interface AuthConfig {
+  disabled: boolean;
+  sessionSecret: string | null;
+  sessionTtlHours: number;
+  local: { username: string; passwordHash: string } | null;
+  oidc: OidcConfig | null;
+  cfAccess: { teamDomain: string; aud: string } | null;
+}
+
+export interface AppConfig {
+  port: number;
+  baseUrl: string;
+  cookieSecure: boolean;
+  trustProxy: string | boolean | number;
+  instances: InstanceConfig[];
+  settingsDiff: { ignore: string[] };
+  requestTimeoutMs: number;
+  auth: AuthConfig;
+}
+
+// Keys that are expected to differ between instances (network identity, paths,
+// TLS material) — hidden from the settings diff by default.
+export const DEFAULT_DIFF_IGNORE = [
+  'dns.interface',
+  'dns.reply.host.*',
+  'dns.reply.blocking.*',
+  'webserver.domain',
+  'webserver.port',
+  'webserver.tls.*',
+  'webserver.paths.*',
+  'files.*',
+];
+
+const yamlSchema = z
+  .object({
+    instances: z
+      .array(
+        z.object({
+          name: z.string().min(1),
+          url: z.string().url(),
+          password: z.string().optional(),
+          passwordFile: z.string().optional(),
+          insecureTls: z.boolean().optional(),
+          dnsAddress: z.string().optional(),
+        })
+      )
+      .optional(),
+    settingsDiff: z
+      .object({
+        ignore: z.array(z.string()).optional(),
+        ignoreDefaults: z.boolean().optional(),
+      })
+      .optional(),
+  })
+  .passthrough();
+
+export function parsePiholeInstances(raw: string): InstanceConfig[] {
+  const out: InstanceConfig[] = [];
+  for (const part of raw.split(',')) {
+    const trimmed = part.trim();
+    if (!trimmed) continue;
+    const [name, url, ...rest] = trimmed.split('|');
+    if (!name?.trim() || !url?.trim()) continue;
+    out.push({
+      name: name.trim(),
+      url: normalizeUrl(url),
+      password: rest.join('|').trim(),
+      insecureTls: false,
+    });
+  }
+  return out;
+}
+
+function normalizeUrl(url: string): string {
+  return url.trim().replace(/\/+$/, '').replace(/\/api$/, '');
+}
+
+function list(v: string | undefined): string[] {
+  return (v ?? '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+// Reads VAR, or the contents of the file named by VAR_FILE (Docker secrets).
+function secretEnv(env: NodeJS.ProcessEnv, name: string): string | undefined {
+  const direct = env[name];
+  if (direct) return direct;
+  const file = env[`${name}_FILE`];
+  if (file) return readFileSync(file, 'utf8').trim();
+  return undefined;
+}
+
+export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
+  let fileCfg: z.infer<typeof yamlSchema> = {};
+  if (env.CONFIG_FILE) {
+    const raw = readFileSync(env.CONFIG_FILE, 'utf8');
+    fileCfg = yamlSchema.parse(parseYaml(raw) ?? {});
+  }
+
+  // Instances: YAML first, then env entries override/add by name.
+  const byName = new Map<string, InstanceConfig>();
+  for (const i of fileCfg.instances ?? []) {
+    const password = i.passwordFile
+      ? readFileSync(i.passwordFile, 'utf8').trim()
+      : (i.password ?? '');
+    byName.set(i.name, {
+      name: i.name,
+      url: normalizeUrl(i.url),
+      password,
+      insecureTls: i.insecureTls ?? false,
+      dnsAddress: i.dnsAddress,
+    });
+  }
+  for (const i of parsePiholeInstances(env.PIHOLE_INSTANCES ?? '')) {
+    const prev = byName.get(i.name);
+    byName.set(i.name, { ...prev, ...i, insecureTls: prev?.insecureTls ?? false });
+  }
+
+  const port = Number(env.PORT ?? 8080);
+  const baseUrl = (env.BASE_URL ?? `http://localhost:${port}`).replace(/\/+$/, '');
+
+  const ignore = [
+    ...(fileCfg.settingsDiff?.ignoreDefaults === false ? [] : DEFAULT_DIFF_IGNORE),
+    ...(fileCfg.settingsDiff?.ignore ?? []),
+    ...list(env.SETTINGS_DIFF_IGNORE),
+  ];
+
+  const passwordHash = secretEnv(env, 'ADMIN_PASSWORD_HASH');
+  const oidcIssuer = env.OIDC_ISSUER;
+  const oidcClientId = env.OIDC_CLIENT_ID;
+  const cfTeam = env.CF_ACCESS_TEAM_DOMAIN;
+  const cfAud = env.CF_ACCESS_AUD;
+
+  const auth: AuthConfig = {
+    disabled: env.AUTH_DISABLED === 'true',
+    sessionSecret: secretEnv(env, 'SESSION_SECRET') ?? null,
+    sessionTtlHours: Number(env.SESSION_TTL_HOURS ?? 12),
+    local: passwordHash
+      ? { username: env.ADMIN_USERNAME ?? 'admin', passwordHash }
+      : null,
+    oidc:
+      oidcIssuer && oidcClientId
+        ? {
+            issuer: oidcIssuer,
+            clientId: oidcClientId,
+            clientSecret: secretEnv(env, 'OIDC_CLIENT_SECRET') ?? '',
+            scopes: env.OIDC_SCOPES ?? 'openid profile email',
+            label: env.OIDC_LABEL ?? 'Single sign-on',
+            allowedEmails: list(env.OIDC_ALLOWED_EMAILS).map((e) => e.toLowerCase()),
+            allowedGroups: list(env.OIDC_ALLOWED_GROUPS),
+            groupsClaim: env.OIDC_GROUPS_CLAIM ?? 'groups',
+          }
+        : null,
+    cfAccess: cfTeam && cfAud ? { teamDomain: normalizeTeamDomain(cfTeam), aud: cfAud } : null,
+  };
+
+  return {
+    port,
+    baseUrl,
+    cookieSecure: env.COOKIE_SECURE ? env.COOKIE_SECURE === 'true' : baseUrl.startsWith('https://'),
+    trustProxy: parseTrustProxy(env.TRUST_PROXY),
+    instances: [...byName.values()],
+    settingsDiff: { ignore },
+    requestTimeoutMs: Number(env.PIHOLE_TIMEOUT_MS ?? 15000),
+    auth,
+  };
+}
+
+function normalizeTeamDomain(v: string): string {
+  const host = v.replace(/^https?:\/\//, '').replace(/\/+$/, '');
+  return host.includes('.') ? host : `${host}.cloudflareaccess.com`;
+}
+
+function parseTrustProxy(v: string | undefined): string | boolean | number {
+  if (v === undefined || v === '') return 'loopback, linklocal, uniquelocal';
+  if (v === 'true') return true;
+  if (v === 'false') return false;
+  if (/^\d+$/.test(v)) return Number(v);
+  return v;
+}
+
+// Validates the combination; returns human-readable problems (empty = OK).
+export function validateConfig(cfg: AppConfig): string[] {
+  const problems: string[] = [];
+  if (cfg.instances.length === 0) {
+    problems.push('No Pi-hole instances configured (PIHOLE_INSTANCES or CONFIG_FILE).');
+  }
+  const names = new Set<string>();
+  for (const i of cfg.instances) {
+    if (names.has(i.name)) problems.push(`Duplicate instance name "${i.name}".`);
+    names.add(i.name);
+  }
+  const a = cfg.auth;
+  const anyMethod = Boolean(a.local || a.oidc || a.cfAccess);
+  if (!anyMethod && !a.disabled) {
+    problems.push(
+      'No authentication configured. Set ADMIN_PASSWORD_HASH, OIDC_* or CF_ACCESS_*, ' +
+        'or set AUTH_DISABLED=true to run without login (only behind another auth layer).'
+    );
+  }
+  if ((a.local || a.oidc) && (!a.sessionSecret || a.sessionSecret.length < 32)) {
+    problems.push('SESSION_SECRET must be set to at least 32 characters for local or OIDC login.');
+  }
+  if (a.oidc && !a.oidc.clientSecret) {
+    problems.push('OIDC_CLIENT_SECRET is required when OIDC is enabled.');
+  }
+  return problems;
+}
