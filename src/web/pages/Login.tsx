@@ -33,12 +33,6 @@ export function Login({ me, onLoggedIn }: { me: MeResponse; onLoggedIn: () => vo
           <span>Pi-hole Fleet</span>
         </div>
         {ssoError && <div className="error-box">{ssoError}</div>}
-        {me.methods.oidc && (
-          <a className="button primary block" href="/auth/oidc/login">
-            {me.methods.oidc.label}
-          </a>
-        )}
-        {me.methods.oidc && me.methods.local && <div className="or">or</div>}
         {me.methods.local && (
           <form onSubmit={(e) => void submit(e)}>
             <label>
@@ -60,6 +54,13 @@ export function Login({ me, onLoggedIn }: { me: MeResponse; onLoggedIn: () => vo
               {busy ? 'Signing in…' : 'Sign in'}
             </button>
           </form>
+        )}
+        {me.methods.oidc && me.methods.local && <div className="or">or</div>}
+        {me.methods.oidc && (
+          // Below the password form, so it is the secondary choice there.
+          <a className={me.methods.local ? 'button block' : 'button primary block'} href="/auth/oidc/login">
+            {me.methods.oidc.label}
+          </a>
         )}
         {nothing && me.methods.cfAccess && (
           <p className="muted">This app is protected by Cloudflare Access. Open it through your Access-protected hostname.</p>
