@@ -54,7 +54,7 @@ backups:
       url: https://cloud.example.com/remote.php/dav/files/me/pihole
       username: me
       passwordFile: /run/secrets/nextcloud-app-password
-  schedule: { type: cron, expression: "0 3 * * *", timezone: Europe/Amsterdam }
+  schedule: { type: cron, expression: "0 3 * * *", timezone: Europe/Amsterdam }   # or { type: interval, minutes: 1440 } (max 35791)
   instances: []            # default: all
   retention: { keepLast: 30, keepDays: 90, keepPreSync: 10 }
   encryption: { passphraseFile: /run/secrets/backup-passphrase }
@@ -63,7 +63,9 @@ backups:
 Credentials never reach the browser; the Backups page shows destination ids and targets only.
 
 Use a dedicated bucket prefix or folder for backups; retention and the backup list only look at their own
-`<instance>/` folders, but a dedicated place keeps listings fast.
+`<instance>/` folders, but a dedicated place keeps listings fast. An instance name that is already a
+lowercase folder-safe name (`pihole1`) is used as is; any other name gets a short hash appended
+(`Pi Hole` → `pi-hole-1a2b3c`), so two instances never share a folder.
 
 **SMB / NFS**: mount the share on the Docker host (or as a Docker volume with the `cifs`/`nfs` driver) and point a
 `local` destination at it — more reliable than an SMB client inside the app.

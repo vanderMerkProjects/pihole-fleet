@@ -11,7 +11,14 @@ import type { AuditLog } from '../audit.js';
 import type { AppConfig } from '../config.js';
 import { isIgnored, isSecretPath } from '../fleet/diff.js';
 import { errorResult, type Fleet } from '../fleet/fleet.js';
-import { applySettingsPlanLocked, planSettings, readFlatConfig, type SettingChange } from '../fleet/settings.js';
+import {
+  applySettingsPlanLocked,
+  type FlatConfigRead,
+  planSettings,
+  readFlatConfig,
+  type SettingChange,
+  type SettingsPlan,
+} from '../fleet/settings.js';
 import type { Store } from '../store.js';
 import type { BackupService } from '../backups/service.js';
 import {
@@ -22,7 +29,15 @@ import {
   type SyncResourceSummary,
   type SyncRun,
 } from '../../shared/types.js';
-import { type Baseline, exceedsDeletionLimit, type InstanceView, type Plan, planOneWay, planTwoWay } from './planner.js';
+import {
+  type Baseline,
+  exceedsDeletionLimit,
+  type InstanceView,
+  type Plan,
+  planOneWay,
+  planTwoWay,
+  snapshotOf,
+} from './planner.js';
 import { handlerFor, keyFilter, type SyncItem } from './resources.js';
 import { field, own, setOwn } from '../../shared/safe.js';
 
@@ -35,7 +50,26 @@ interface ResourcePlan {
   participants: string[];
 }
 
-type BaselineDoc = Partial<Record<SyncResource, Baseline>>;
+// Per job: two-way baselines per resource, and instances whose gravity update
+// is still due (an adlist change whose gravity run failed or didn't happen).
+type StateDoc = Partial<Record<SyncResource, Baseline>> & { pendingGravity?: string[] };
+
+interface SettingsWork {
+  plan: SettingsPlan;
+  targets: string[];
+  count: number;
+}
+
+// What went wrong during the writes of one run. Work that was held back
+// (skipped) counts as failed, so baselines never advance past it.
+interface WriteState {
+  failedResources: Set<SyncResource | 'settings'>;
+  failedInstances: Set<string>;
+  // Set once a rolling (restart-capable) write failed: later rolling writes
+  // in the same run are skipped, so a second resolver is never restarted
+  // while one may still be down.
+  halted: string | null;
+}
 
 const MAX_SAMPLES = 8;
 
@@ -52,6 +86,9 @@ export interface EngineDeps {
 }
 
 export class SyncEngine {
+  // Without DATA_DIR, pending gravity updates are remembered in memory.
+  private readonly pendingGravity = new Map<string, string[]>();
+
   constructor(private readonly deps: EngineDeps) {}
 
   run(job: SyncJob, opts: { dryRun: boolean; trigger: 'schedule' | 'manual'; user: string }): Promise<SyncRun> {
@@ -93,9 +130,24 @@ export class SyncEngine {
     return run;
   }
 
-  // Always a fresh array: callers may extend it without touching the job.
+  // The instances the job writes to (all when none are listed). Always a
+  // fresh array: callers may extend it without touching the job.
   private participants(job: SyncJob): string[] {
     return job.instances.length ? [...job.instances] : this.deps.fleet.names();
+  }
+
+  private async readState(job: SyncJob): Promise<StateDoc> {
+    const { store } = this.deps;
+    if (store) return store.read<StateDoc>(stateName(job.id), {});
+    const pending = this.pendingGravity.get(job.id);
+    return pending ? { pendingGravity: pending } : {};
+  }
+
+  private async writeState(job: SyncJob, state: StateDoc): Promise<void> {
+    const { store } = this.deps;
+    if (store) await store.write(stateName(job.id), state);
+    else if (state.pendingGravity?.length) this.pendingGravity.set(job.id, state.pendingGravity);
+    else this.pendingGravity.delete(job.id);
   }
 
   // ── List resources, DNS records, settings ──────────────────────────────────
@@ -105,16 +157,20 @@ export class SyncEngine {
     if (job.mode === 'two-way' && !store) {
       throw new Error('Two-way sync remembers the last synced state and needs DATA_DIR to be set to a writable directory.');
     }
-    const participants = this.participants(job);
-    if (job.mode === 'one-way' && job.source && !participants.includes(job.source)) participants.push(job.source);
+    const targets = this.participants(job);
+    // One-way reads its source even when it isn't one of the targets.
+    const readers = [...targets];
+    if (job.mode === 'one-way' && job.source && !readers.includes(job.source)) readers.push(job.source);
     const resources = SYNC_RESOURCES.filter((r) => field(job.resources, r).enabled);
+    const settingsSource = job.settings.enabled ? (job.settings.source ?? job.source) : null;
 
-    // Read everything first.
+    // Read everything first — lists, records and settings — and decide about
+    // unreachable instances before anything is written.
     const allReads = new Map<SyncResource, Reads>();
     const unreachable = new Set<string>();
     for (const resource of resources) {
       const reads: Reads = new Map();
-      for (const res of await fleet.runAll((c) => handlerFor(resource).read(c), participants)) {
+      for (const res of await fleet.runAll((c) => handlerFor(resource).read(c), readers)) {
         if (res.ok) reads.set(res.instance, res.data);
         else {
           unreachable.add(res.instance);
@@ -123,19 +179,26 @@ export class SyncEngine {
       }
       allReads.set(resource, reads);
     }
-    if (unreachable.size && (job.requireAllReachable || (job.source && unreachable.has(job.source)))) {
+    let settingsRead: FlatConfigRead | null = null;
+    if (settingsSource) {
+      settingsRead = await readFlatConfig(fleet, [...new Set([settingsSource, ...targets])]);
+      for (const [instance, error] of Object.entries(settingsRead.errors)) {
+        unreachable.add(instance);
+        run.errors.push({ instance, resource: 'settings', error });
+      }
+    }
+    const sourceDown = job.mode === 'one-way' && job.source !== null && unreachable.has(job.source);
+    if (unreachable.size && (job.requireAllReachable || sourceDown)) {
       run.status = 'skipped';
-      run.message = `Not run: ${[...unreachable].join(', ')} could not be read${
-        job.source && unreachable.has(job.source) ? ' (including the source)' : ''
-      }.`;
+      run.message = `Not run: ${[...unreachable].join(', ')} could not be read${sourceDown ? ' (including the source)' : ''}.`;
       return;
     }
-    const active = participants.filter((p) => !unreachable.has(p));
+    const active = readers.filter((p) => !unreachable.has(p));
     run.errors = []; // unreachable instances are reported via the message below
     if (unreachable.size) run.message = `${[...unreachable].join(', ')} skipped (unreachable).`;
 
     // Plan per resource.
-    const baselines: BaselineDoc = store && job.mode === 'two-way' ? await store.read<BaselineDoc>(stateName(job.id), {}) : {};
+    const state = await this.readState(job);
     const plans: ResourcePlan[] = [];
     const notes: string[] = [];
     for (const resource of resources) {
@@ -156,7 +219,7 @@ export class SyncEngine {
         if (!source) throw new Error(`Source ${job.source ?? ''} is not part of this run`);
         plan = planOneWay(source, views.filter((v) => v.name !== job.source), job.deletions);
       } else {
-        plan = planTwoWay(views, field(baselines, resource) ?? null, {
+        plan = planTwoWay(views, field(state, resource) ?? null, {
           deletions: job.deletions,
           conflict: job.conflict,
           preference: job.preference.length ? job.preference : active,
@@ -167,7 +230,9 @@ export class SyncEngine {
           notes.push(`${plan.resets.join(', ')} looked reset for ${resource} (kept little of the last synced state); refilled instead of deleting elsewhere.`);
         }
       }
-      const tooMany = exceedsDeletionLimit(plan, views, job.deletionLimit);
+      // The count limit applies to the whole run (below); the per-instance
+      // limits apply per resource.
+      const tooMany = exceedsDeletionLimit(plan, views, { ...job.deletionLimit, maxCount: undefined });
       if (tooMany) {
         run.status = 'aborted';
         run.message = `Stopped before writing anything: ${resource} ${tooMany}. Raise the job's deletion limit if this is intended.`;
@@ -177,15 +242,36 @@ export class SyncEngine {
       plans.push({ resource, reads, plan, participants: active });
     }
     run.resources = plans.map(summarize);
+    const totalDeletions = plans.reduce((n, p) => n + p.plan.deletions, 0);
+    const maxCount = job.deletionLimit.maxCount;
+    if (maxCount !== undefined && totalDeletions > maxCount) {
+      run.status = 'aborted';
+      run.message = `Stopped before writing anything: the run would delete ${totalDeletions} entries in total (limit ${maxCount}). Raise the job's deletion limit if this is intended.`;
+      return;
+    }
     if (notes.length) run.message = [run.message, ...notes].filter(Boolean).join(' ');
 
-    // Settings plan (always one-way from a settings source).
-    const settingsWork = job.settings.enabled ? await this.planSettingsForJob(job, active, run) : null;
+    // Settings plan (always one-way from a settings source) to the job's own
+    // targets — never to a list source that was only read.
+    if (job.settings.enabled && !settingsSource) {
+      run.errors.push({ resource: 'settings', error: 'Settings sync needs a settings source instance.' });
+    }
+    const work = settingsRead ? await this.planSettingsForJob(job, settingsSource, targets, active, settingsRead, run) : null;
 
-    const changes = plans.reduce((n, p) => n + p.plan.ops.length, 0) + (settingsWork?.count ?? 0);
+    // Gravity still due from earlier runs (only for on-adlist-change).
+    const pending =
+      job.gravity === 'on-adlist-change' ? (state.pendingGravity ?? []).filter((n) => targets.includes(n)) : [];
+    const listOps = new Set((plans.find((p) => p.resource === 'lists')?.plan.ops ?? []).map((o) => o.instance));
+    const dueOnly = pending.filter((n) => active.includes(n) && !listOps.has(n));
+
+    const changes = plans.reduce((n, p) => n + p.plan.ops.length, 0) + (work?.count ?? 0) + dueOnly.length;
     if (dryRun) {
-      run.status = changes === 0 ? 'no-changes' : 'ok';
-      run.message = [run.message, changes === 0 ? 'Dry run: nothing to change.' : `Dry run: ${changes} change(s) would be made.`]
+      run.status = finalStatus(changes, run.errors.length);
+      run.message = [
+        run.message,
+        changes === 0 ? 'Dry run: nothing to change.' : `Dry run: ${changes} change(s) would be made.`,
+        dueOnly.length ? `Gravity is still due on ${dueOnly.join(', ')}.` : '',
+      ]
         .filter(Boolean)
         .join(' ');
       return;
@@ -194,11 +280,19 @@ export class SyncEngine {
     // Back up what this run will change, before changing anything.
     const changing = new Set<string>();
     for (const p of plans) for (const o of p.plan.ops) changing.add(o.instance);
-    for (const [inst, list] of Object.entries(settingsWork?.plan.perInstance ?? {})) if (list.length) changing.add(inst);
+    for (const [inst, list] of Object.entries(work?.plan.perInstance ?? {})) if (list.length) changing.add(inst);
     if (!(await this.preRunBackup(job, [...changing], run))) return;
 
+    // Gravity is due wherever adlists change; remember that before writing,
+    // so a crash or a failed gravity run is retried by the next run.
+    const nextPending = new Set(job.gravity === 'on-adlist-change' ? [...pending, ...listOps] : []);
+    const trackPending = nextPending.size > 0 || Boolean(state.pendingGravity?.length);
+    if (trackPending) {
+      await this.writeState(job, { ...state, pendingGravity: [...nextPending] });
+    }
+
     // Write: group additions first (entries reference groups), group removals last.
-    const listsChanged = new Set<string>();
+    const ws: WriteState = { failedResources: new Set(), failedInstances: new Set(), halted: null };
     const order: { resource: SyncResource; phase: 'upserts' | 'deletes' | 'all' }[] = [
       { resource: 'groups', phase: 'upserts' },
       ...(['domains', 'lists', 'clients', 'dnsHosts', 'dnsCnames'] as const).map((resource) => ({ resource, phase: 'all' as const })),
@@ -206,23 +300,19 @@ export class SyncEngine {
     ];
     for (const step of order) {
       const rp = plans.find((p) => p.resource === step.resource);
-      if (!rp) continue;
-      const touched = await this.execute(rp, step.phase, run);
-      if (step.resource === 'lists') for (const i of touched) listsChanged.add(i);
+      if (rp) await this.execute(rp, step.phase, run, ws);
     }
 
-    if (settingsWork) {
-      const results = await applySettingsPlanLocked(fleet, settingsWork.plan, settingsWork.targets);
-      for (const r of results) if (!r.ok) run.errors.push({ instance: r.instance, resource: 'settings', error: r.error });
-    }
+    if (work) await this.applySettings(work, run, ws);
 
     // Gravity
     const gravityTargets =
-      job.gravity === 'always' ? active : job.gravity === 'on-adlist-change' ? active.filter((i) => listsChanged.has(i)) : [];
+      job.gravity === 'always' ? active : job.gravity === 'on-adlist-change' ? active.filter((i) => nextPending.has(i)) : [];
     for (const name of gravityTargets) {
       try {
         await runGravity(fleet, name);
         run.gravity.push(name);
+        nextPending.delete(name);
       } catch (err) {
         const e = errorResult(name, err);
         run.errors.push({ instance: name, resource: 'gravity', error: e.ok ? 'failed' : e.error });
@@ -232,23 +322,21 @@ export class SyncEngine {
     // Remember the synced state for two-way, per resource, for every resource
     // whose writes all succeeded (a settings or gravity problem must not keep
     // the list state from being saved, or deletions would never settle).
-    if (job.mode === 'two-way' && store) {
-      const next: BaselineDoc = { ...baselines };
-      let changed = false;
+    const next: StateDoc = { ...state, pendingGravity: [...nextPending] };
+    if (job.mode === 'two-way') {
       for (const p of plans) {
-        if (run.errors.some((e) => e.resource === p.resource)) continue;
-        setOwn(next, p.resource, { participants: p.participants, hashes: p.plan.result });
-        changed = true;
+        if (ws.failedResources.has(p.resource)) continue;
+        setOwn(next, p.resource, nextBaseline(p, field(state, p.resource) ?? null, targets));
       }
-      if (changed) await store.write(stateName(job.id), next);
     }
+    if (!next.pendingGravity?.length) delete next.pendingGravity;
+    if (job.mode === 'two-way' || trackPending) await this.writeState(job, next);
 
-    if (run.errors.length) run.status = changes > 0 && run.errors.length < changes ? 'partial' : 'failed';
-    else run.status = changes === 0 ? 'no-changes' : 'ok';
+    run.status = finalStatus(changes, run.errors.length);
   }
 
   // Executes one resource's ops (or one phase of them) per instance.
-  private async execute(rp: ResourcePlan, phase: 'upserts' | 'deletes' | 'all', run: SyncRun): Promise<string[]> {
+  private async execute(rp: ResourcePlan, phase: 'upserts' | 'deletes' | 'all', run: SyncRun, ws: WriteState): Promise<void> {
     const handler = handlerFor(rp.resource);
     const ops = rp.plan.ops.filter((o) => phase === 'all' || (phase === 'upserts' ? o.op === 'upsert' : o.op === 'delete'));
     const byInstance = new Map<string, { upserts: unknown[]; deletes: unknown[] }>();
@@ -263,8 +351,24 @@ export class SyncEngine {
       }
       byInstance.set(o.instance, slot);
     }
-    const names = [...byInstance.keys()];
-    if (!names.length) return [];
+    let names = [...byInstance.keys()];
+    const skip = (instances: string[], why: string) => {
+      for (const instance of instances) run.errors.push({ instance, resource: rp.resource, error: why });
+      if (instances.length) ws.failedResources.add(rp.resource);
+    };
+    // Group removals wait until the entries that used the groups have moved:
+    // on an instance where those writes failed, removing groups could leave
+    // its filtering half migrated.
+    if (rp.resource === 'groups' && phase === 'deletes') {
+      const held = names.filter((n) => ws.failedInstances.has(n));
+      skip(held, 'Group deletions held back: other changes on this instance failed in this run.');
+      names = names.filter((n) => !held.includes(n));
+    }
+    if (handler.rolling && ws.halted) {
+      skip(names, `Skipped: ${ws.halted}`);
+      return;
+    }
+    if (!names.length) return;
     const work = (c: Parameters<typeof handler.apply>[0]) => {
       const slot = byInstance.get(c.name) ?? { upserts: [], deletes: [] };
       return handler.apply(c, slot.upserts, slot.deletes);
@@ -272,22 +376,44 @@ export class SyncEngine {
     const results = handler.rolling
       ? await this.deps.fleet.runSequentialLocked(work, names, { healthCheck: true })
       : await this.deps.fleet.runAll(work, names);
-    const ok: string[] = [];
     for (const r of results) {
-      if (r.ok) ok.push(r.instance);
-      else run.errors.push({ instance: r.instance, resource: rp.resource, error: r.error });
+      if (r.ok) continue;
+      run.errors.push({ instance: r.instance, resource: rp.resource, error: r.error });
+      ws.failedResources.add(rp.resource);
+      ws.failedInstances.add(r.instance);
+      if (handler.rolling && !ws.halted && !r.skipped) ws.halted = `${r.instance} failed earlier in this run (${rp.resource}).`;
     }
-    return ok;
   }
 
-  private async planSettingsForJob(job: SyncJob, active: string[], run: SyncRun) {
-    const source = job.settings.source ?? job.source;
-    if (!source) {
-      run.errors.push({ resource: 'settings', error: 'Settings sync needs a settings source instance.' });
-      return null;
+  private async applySettings(work: SettingsWork, run: SyncRun, ws: WriteState): Promise<void> {
+    const changing = work.targets.filter((t) => (own(work.plan.perInstance, t) ?? []).length > 0);
+    if (ws.halted) {
+      for (const instance of changing) run.errors.push({ instance, resource: 'settings', error: `Skipped: ${ws.halted}` });
+      if (changing.length) ws.failedResources.add('settings');
+      return;
     }
-    if (!active.includes(source)) {
-      run.errors.push({ resource: 'settings', error: `Settings source ${source} is not reachable.` });
+    const results = await applySettingsPlanLocked(this.deps.fleet, work.plan, work.targets);
+    for (const r of results) {
+      if (r.ok) continue;
+      run.errors.push({ instance: r.instance, resource: 'settings', error: r.error });
+      ws.failedResources.add('settings');
+      ws.failedInstances.add(r.instance);
+      if (!ws.halted && !r.skipped) ws.halted = `${r.instance} failed earlier in this run (settings).`;
+    }
+  }
+
+  private async planSettingsForJob(
+    job: SyncJob,
+    source: string | null,
+    targets: string[],
+    active: string[],
+    read: FlatConfigRead,
+    run: SyncRun
+  ): Promise<SettingsWork | null> {
+    if (!source) return null;
+    const sourceError = own(read.errors, source);
+    if (sourceError) {
+      run.errors.push({ instance: source, resource: 'settings', error: `Settings source ${source} could not be read: ${sourceError}` });
       return null;
     }
     if (job.settings.include.length === 0) {
@@ -297,9 +423,9 @@ export class SyncEngine {
       });
       return null;
     }
-    const targets = active.filter((i) => i !== source);
-    const { flat } = await readFlatConfig(this.deps.fleet, [source]);
-    const items = new Map(Object.entries(flat)).get(source) ?? new Map();
+    // Only the job's targets that could be read; never the settings source.
+    const settingsTargets = targets.filter((t) => t !== source && active.includes(t) && !own(read.errors, t));
+    const items = new Map(Object.entries(read.flat)).get(source) ?? new Map();
     const filter = keyFilter(job.settings.include, job.settings.exclude);
     const changes: SettingChange[] = [...items.keys()]
       .filter(
@@ -310,7 +436,7 @@ export class SyncEngine {
           !isIgnored(path, this.deps.cfg.settingsDiff.ignore)
       )
       .map((path) => ({ path, fromInstance: source }));
-    const plan = await planSettings(this.deps.fleet, changes, targets);
+    const plan = await planSettings(this.deps.fleet, changes, settingsTargets, read);
     // Settings that can't be written (env-locked, missing on a version) are
     // reported but don't stop the rest of the job.
     for (const p of plan.problems) run.errors.push({ resource: 'settings', error: p });
@@ -323,7 +449,7 @@ export class SyncEngine {
       for (const ch of list) if (samples.length < MAX_SAMPLES) samples.push(`set ${ch.path} on ${inst}`);
     }
     run.resources.push({ resource: 'settings', upserts: count, deletes: 0, conflicts: 0, perInstance, samples });
-    return { plan, targets, count };
+    return { plan, targets: settingsTargets, count };
   }
 
   // Pre-run backups (see SyncJob.backup). Returns false when the run must
@@ -370,7 +496,23 @@ export class SyncEngine {
     const { fleet } = this.deps;
     const source = job.source;
     if (!source) throw new Error('Teleporter jobs need a source instance.');
-    const targets = this.participants(job).filter((i) => i !== source);
+    const configured = this.participants(job).filter((i) => i !== source);
+
+    // Contact every participant before the first import, so the reachability
+    // guard holds: imports run one by one and can't be undone.
+    const unreachable: string[] = [];
+    for (const r of await fleet.runAll((c) => c.getBlocking(), [source, ...configured])) {
+      if (!r.ok) unreachable.push(r.instance);
+    }
+    const sourceDown = unreachable.includes(source);
+    if (unreachable.length && (job.requireAllReachable || sourceDown)) {
+      run.status = 'skipped';
+      run.message = `Not run: ${unreachable.join(', ')} could not be reached${sourceDown ? ' (including the source)' : ''}.`;
+      return;
+    }
+    const targets = configured.filter((t) => !unreachable.includes(t));
+    if (unreachable.length) run.message = `${unreachable.join(', ')} skipped (unreachable).`;
+
     const gravityTables = Object.entries(job.teleporter.gravity)
       .filter(([, on]) => on)
       .map(([t]) => t);
@@ -390,7 +532,13 @@ export class SyncEngine {
       },
     ];
     if (dryRun) {
-      run.message = `Dry run: would import ${parts.join(', ')} from ${source} into ${targets.join(', ')}.`;
+      run.message = [run.message, `Dry run: would import ${parts.join(', ')} from ${source} into ${targets.join(', ')}.`]
+        .filter(Boolean)
+        .join(' ');
+      return;
+    }
+    if (targets.length === 0) {
+      run.status = unreachable.length ? 'skipped' : 'no-changes';
       return;
     }
     if (!(await this.preRunBackup(job, targets, run))) return;
@@ -425,6 +573,37 @@ function stateName(jobId: string): string {
   return `sync-state-${jobId}`;
 }
 
+function finalStatus(changes: number, errors: number): SyncRun['status'] {
+  if (errors) return changes > 0 && errors < changes ? 'partial' : 'failed';
+  return changes === 0 ? 'no-changes' : 'ok';
+}
+
+// The two-way baseline after a successful run of one resource: the agreed
+// state, plus what each instance holds. Instances that weren't reachable keep
+// the snapshot of their last run; instances no longer in the job are dropped.
+// Instances whose snapshot equals the agreed state are listed as participants
+// instead of being stored twice.
+function nextBaseline(p: ResourcePlan, previous: Baseline | null, members: string[]): Baseline {
+  const hashes = p.plan.result;
+  const states = new Map(Object.entries(p.plan.states ?? {}));
+  const participants: string[] = [];
+  const snapshots: Record<string, Record<string, string>> = {};
+  for (const name of members) {
+    const snap = states.get(name) ?? snapshotOf(previous, name);
+    if (!snap) continue;
+    if (sameHashes(snap, hashes)) participants.push(name);
+    else setOwn(snapshots, name, snap);
+  }
+  return Object.keys(snapshots).length ? { participants, hashes, snapshots } : { participants, hashes };
+}
+
+function sameHashes(a: Record<string, string>, b: Record<string, string>): boolean {
+  const ka = Object.keys(a);
+  if (ka.length !== Object.keys(b).length) return false;
+  const mb = new Map(Object.entries(b));
+  return ka.every((k) => mb.get(k) === own(a, k));
+}
+
 function summarize(rp: ResourcePlan): SyncResourceSummary {
   const perInstance: Record<string, { upserts: number; deletes: number }> = {};
   const samples: string[] = [];
@@ -447,10 +626,18 @@ function summarize(rp: ResourcePlan): SyncResourceSummary {
   return { resource: rp.resource, upserts, deletes, conflicts: rp.plan.conflicts.length, perInstance, samples };
 }
 
-// Runs gravity on one instance and waits for it to finish.
+// Runs gravity on one instance and waits for it to finish. The update streams
+// its output; reading it to the end is what tells us it finished.
 async function runGravity(fleet: Fleet, name: string): Promise<void> {
   const res = await fleet.get(name).runGravity();
-  if (res.body) {
-    for await (const chunk of Readable.fromWeb(res.body as NodeReadableStream)) void chunk;
+  if (!res.body) return;
+  const stream = Readable.fromWeb(res.body as NodeReadableStream);
+  try {
+    for await (const chunk of stream) void chunk;
+  } catch (err) {
+    stream.destroy();
+    throw new Error(`Gravity update on ${name} was interrupted: ${err instanceof Error ? err.message : String(err)}`, {
+      cause: err,
+    });
   }
 }

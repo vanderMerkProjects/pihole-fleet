@@ -21,6 +21,9 @@ function appSudoHint(err: PiholeApiError): string | undefined {
 export interface HealthOptions {
   timeoutMs: number;
   probeName: string;
+  // Pause before the first probe, so a restarting FTL isn't mistaken for the
+  // old process still answering.
+  initialDelayMs: number;
 }
 
 export class Fleet {
@@ -29,7 +32,11 @@ export class Fleet {
 
   constructor(clients: PiholeClient[], health: Partial<HealthOptions> = {}) {
     this.clients = new Map(clients.map((c) => [c.name, c]));
-    this.health = { timeoutMs: health.timeoutMs ?? 60_000, probeName: health.probeName ?? 'pi.hole' };
+    this.health = {
+      timeoutMs: health.timeoutMs ?? 60_000,
+      probeName: health.probeName ?? 'pi.hole',
+      initialDelayMs: health.initialDelayMs ?? 1500,
+    };
   }
 
   names(): string[] {
@@ -111,7 +118,9 @@ export class Fleet {
       }
       try {
         const data = await fn(c);
-        if (opts.healthCheck) await waitHealthy(c, opts.healthTimeoutMs ?? this.health.timeoutMs, 1500, this.health.probeName);
+        if (opts.healthCheck) {
+          await waitHealthy(c, opts.healthTimeoutMs ?? this.health.timeoutMs, this.health.initialDelayMs, this.health.probeName);
+        }
         results.push({ instance: c.name, ok: true, data });
       } catch (err) {
         failed = true;

@@ -62,7 +62,10 @@ export async function readRecords(c: PiholeClient, kind: Kind): Promise<DnsRecor
   // GET /config/dns/hosts returns { config: { dns: { hosts: [...] } } }
   let node: unknown = r.config;
   for (const part of k.path.split('.')) node = own(node as Record<string, unknown> | undefined, part);
-  return (Array.isArray(node) ? node : []).map((s) => k.parse(String(s)));
+  // A missing or malformed array is an error, never "no records": treating it
+  // as empty would make sync delete every record elsewhere.
+  if (!Array.isArray(node)) throw new Error(`${c.name} returned no ${k.path} list`);
+  return node.map((s) => k.parse(String(s)));
 }
 
 // One matrix row per name: a dual-stack host has several lines (A and AAAA),

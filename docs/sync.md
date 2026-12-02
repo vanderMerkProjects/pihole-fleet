@@ -26,27 +26,40 @@ compares each instance with it:
   (the first instance in `preference`).
 - **Deleted on one instance, unchanged elsewhere** → deleted everywhere (unless `deletions: never`).
 - **Deleted on one instance, edited on another** → the edit wins and the entry comes back.
-- **First run, or an instance that wasn't part of the last run** → its entries are added, but its
-  missing entries are never treated as deletions.
+- **First run, or a new instance** → its entries are added, but its missing entries are never treated
+  as deletions.
+- **An instance that missed runs** (unreachable, with `requireAllReachable: false`) is compared with what
+  it held at its own last run. What it still holds unchanged is out of date, not an edit: the fleet's
+  later edits and deletions reach it when it is back. Its own changes made meanwhile still spread; one
+  that collides with a fleet edit of the same entry goes through the conflict rule, and its deletion of
+  an entry the fleet edited meanwhile doesn't propagate.
 - **An instance that kept only a small part of the last synced state** (reflashed, recreated container,
   restored from an old backup) is treated as *reset* the same way: it gets everything back and deletes
   nothing elsewhere. That's when it kept `resetBelow` (default 20%) or less of a resource that had at
   least `resetMinEntries` (default 3) entries. The run says so in its message. To remove many entries at
   once, delete them through Pi-hole Fleet (on all instances), not on one Pi-hole.
 
-The state is saved per kind of entry after its writes all succeeded, so a failed write is simply
-retried next time (a problem with settings or gravity doesn't hold the lists back).
+The state is saved per kind of entry after its writes all succeeded, so a failed write — including a
+deletion Pi-hole didn't carry out, which is checked by reading back — is simply retried next time (a
+problem with settings or gravity doesn't hold the lists back).
 
 ## Safety
 
-- **Deletion limit**: a run that would delete more than `maxCount` entries, or more than
+- **Deletion limit**: a run that would delete more than `maxCount` entries in total (all kinds together), or more than
   `maxFraction` of an instance's entries of one kind, or *all* of them (unless `allowWipe`), stops
   before writing anything. The fraction and "all" checks start at `fractionFloor` deletions (default 3),
   so removing the last entry or two of a tiny list isn't blocked. Default: `maxFraction: 0.5`.
-- **Unreachable instances**: with `requireAllReachable: true` (default) the run is skipped when any
-  instance can't be read; set it to `false` to sync the reachable ones.
+- **Unreachable instances**: every instance the job reads — targets, the source, the settings source —
+  is contacted before anything is written (Teleporter jobs included). With `requireAllReachable: true`
+  (default) the run is skipped when any can't be read; set it to `false` to sync the reachable ones. An
+  unreachable source always skips the run; an unreachable settings source fails the settings part.
 - **One thing at a time**: sync runs, settings changes and DNS restarts never overlap. DNS records and
-  settings are written one instance at a time, waiting until each answers again.
+  settings are written one instance at a time, waiting until each answers again. When an instance
+  doesn't come back (or its write fails), the rest of the run writes no more DNS records or settings,
+  and group removals wait on any instance where other changes failed.
+- **Gravity**: when adlists changed but the gravity update failed, it is retried on the next run.
+- **Broken jobs**: a job saved in the UI that no longer fits the configuration (for example an instance
+  was renamed) is kept and marked, but not scheduled or run until you fix or delete it.
 - **Settings are opt-in per key**: settings sync copies only the settings matching its `include`
   patterns (none if empty). Password hashes and other secrets, settings locked by `FTLCONF_*` environment
   variables, the instance-specific keys of the settings-diff ignore list, and the local DNS / CNAME record
@@ -68,7 +81,7 @@ retried next time (a problem with settings or gravity doesn't hold the lists bac
 | `conflict` | `newest` | Two-way: `newest` or `prefer`. |
 | `preference` | instance order | Two-way tie-breaker / preferred order. |
 | `deletionLimit` | `{maxFraction: 0.5}` | `maxCount`, `maxFraction` (0–1), `fractionFloor` (3), `allowWipe` (false); two-way reset detection `resetBelow` (0.2, 0 = off) and `resetMinEntries` (3). |
-| `settings` | off | `{enabled, source, include, exclude}` — always one-way from `source` (default: the job source); copies only settings matching `include`. |
+| `settings` | off | `{enabled, source, include, exclude}` — always one-way from `source` (default: the job source) to the job's targets; copies only settings matching `include`. |
 | `teleporter` | gravity tables only | `{config, dhcpLeases, gravity: {group, adlist, adlist_by_group, domainlist, domainlist_by_group, client, client_by_group}}`. |
 | `gravity` | `on-adlist-change` | Update gravity afterwards: `never`, `on-adlist-change`, `always`. |
 | `requireAllReachable` | `true` | Skip the run if any instance is unreachable. |

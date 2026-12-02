@@ -10,6 +10,8 @@ import type { JobRepository } from './jobs.js';
 interface Timer {
   stop(): void;
   next(): Date | null;
+  // The schedule this timer was made for.
+  schedule: string;
 }
 
 export class SyncService {
@@ -36,32 +38,52 @@ export class SyncService {
     this.timers.clear();
   }
 
-  // (Re)creates timers for every enabled, scheduled job.
+  // Brings timers in line with the jobs: a timer is only replaced when its
+  // job's schedule changed, so editing one job never moves another job's
+  // next run.
   reschedule(): void {
-    this.stop();
+    const wanted = new Map<string, SyncJob>();
     for (const { job } of this.repo.all()) {
-      if (!job.enabled) continue;
-      const s = job.schedule;
-      if (s.type === 'interval') {
-        const ms = s.minutes * 60_000;
-        let nextAt = Date.now() + ms;
-        const handle = setInterval(() => {
-          nextAt = Date.now() + ms;
-          void this.trigger(job.id, 'schedule');
-        }, ms);
-        handle.unref();
-        this.timers.set(job.id, { stop: () => { clearInterval(handle); }, next: () => new Date(nextAt) });
-      } else if (s.type === 'cron') {
-        try {
-          const cron = new Cron(s.expression, { timezone: s.timezone, protect: true }, () => {
-            void this.trigger(job.id, 'schedule');
-          });
-          this.timers.set(job.id, { stop: () => { cron.stop(); }, next: () => cron.nextRun() });
-        } catch (err) {
-          console.error(`sync: job ${job.id} has an invalid cron schedule: ${err instanceof Error ? err.message : String(err)}`);
-        }
+      if (job.enabled && job.schedule.type !== 'manual' && this.repo.problems(job.id).length === 0) wanted.set(job.id, job);
+    }
+    for (const [id, timer] of this.timers) {
+      const job = wanted.get(id);
+      if (!job || timer.schedule !== JSON.stringify(job.schedule)) {
+        timer.stop();
+        this.timers.delete(id);
       }
     }
+    for (const [id, job] of wanted) {
+      if (this.timers.has(id)) continue;
+      const timer = this.createTimer(job);
+      if (timer) this.timers.set(id, timer);
+    }
+  }
+
+  private createTimer(job: SyncJob): Timer | null {
+    const s = job.schedule;
+    const schedule = JSON.stringify(s);
+    if (s.type === 'interval') {
+      const ms = s.minutes * 60_000;
+      let nextAt = Date.now() + ms;
+      const handle = setInterval(() => {
+        nextAt = Date.now() + ms;
+        void this.trigger(job.id, 'schedule');
+      }, ms);
+      handle.unref();
+      return { stop: () => { clearInterval(handle); }, next: () => new Date(nextAt), schedule };
+    }
+    if (s.type === 'cron') {
+      try {
+        const cron = new Cron(s.expression, { timezone: s.timezone, protect: true }, () => {
+          void this.trigger(job.id, 'schedule');
+        });
+        return { stop: () => { cron.stop(); }, next: () => cron.nextRun(), schedule };
+      } catch (err) {
+        console.error(`sync: job ${job.id} has an invalid cron schedule: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+    return null;
   }
 
   private async trigger(id: string, trigger: 'schedule' | 'manual'): Promise<void> {
@@ -75,6 +97,8 @@ export class SyncService {
   async runJob(id: string, opts: { dryRun: boolean; trigger: 'schedule' | 'manual'; user: string }): Promise<SyncRun> {
     const entry = this.repo.get(id);
     if (!entry) throw new Error('Unknown job');
+    const problems = this.repo.problems(id);
+    if (problems.length) throw new Error(`This job needs fixing before it can run: ${problems.join('; ')}`);
     if (this.running.has(id)) throw new Error('This job is already running');
     this.running.add(id);
     try {
@@ -108,6 +132,7 @@ export class SyncService {
       managedBy,
       running: this.running.has(job.id),
       nextRun: this.timers.get(job.id)?.next()?.toISOString() ?? null,
+      problems: this.repo.problems(job.id),
       lastRun: this.runs.find((r) => r.jobId === job.id && !r.dryRun) ?? null,
     };
   }
@@ -116,7 +141,7 @@ export class SyncService {
     return {
       persistence: Boolean(this.store),
       persistenceError: this.persistenceError,
-      configErrors: this.repo.configErrors,
+      configErrors: this.repo.errors(),
       jobs: this.repo.all().map(({ job, managedBy }) => this.view(job, managedBy)),
     };
   }

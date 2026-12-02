@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useState } from 'react';
+import { type ReactNode, useCallback, useEffect, useId, useState } from 'react';
 import { field, own } from '../../shared/safe.js';
 import {
   SYNC_RESOURCES,
@@ -73,6 +73,64 @@ const lines = (v: string) =>
     .split(/[\n,]/)
     .map((s) => s.trim())
     .filter(Boolean);
+
+// A list typed as text (one item per line, or comma-separated). The text is
+// kept as typed while editing, so a trailing newline or comma isn't removed
+// before the next item is typed; the parsed list goes to onChange.
+function ListText({
+  label,
+  value,
+  onChange,
+  multiline,
+  className,
+}: {
+  label: ReactNode;
+  value: string[];
+  onChange: (v: string[]) => void;
+  multiline?: boolean;
+  className?: string;
+}) {
+  const id = useId();
+  const sep = multiline ? '\n' : ', ';
+  const [text, setText] = useState(() => value.join(sep));
+  const [shown, setShown] = useState(value);
+  // The list was changed from outside (another draft): show it.
+  if (shown !== value) {
+    setShown(value);
+    if (JSON.stringify(lines(text)) !== JSON.stringify(value)) setText(value.join(sep));
+  }
+  const change = (t: string) => {
+    setText(t);
+    const parsed = lines(t);
+    setShown(parsed);
+    onChange(parsed);
+  };
+  return (
+    <label htmlFor={id}>
+      {label}
+      {multiline ? (
+        <textarea
+          id={id}
+          rows={2}
+          className={className}
+          value={text}
+          onChange={(e) => {
+            change(e.target.value);
+          }}
+        />
+      ) : (
+        <input
+          id={id}
+          className={className}
+          value={text}
+          onChange={(e) => {
+            change(e.target.value);
+          }}
+        />
+      )}
+    </label>
+  );
+}
 
 function scheduleText(j: SyncJob): string {
   const s = j.schedule;
@@ -223,11 +281,21 @@ export function Sync() {
               </dd>
             </dl>
             {job.managedBy === 'config' && <p className="tiny muted">Defined in the config file.</p>}
+            {job.problems.length > 0 && (
+              <div className="warn-text small">
+                Not scheduled until fixed: {job.problems.join('; ')}.
+              </div>
+            )}
             <div className="row gap wrap top-gap">
-              <button type="button" className="primary" disabled={job.running || busy} onClick={() => void start(job, false)}>
+              <button
+                type="button"
+                className="primary"
+                disabled={job.running || busy || job.problems.length > 0}
+                onClick={() => void start(job, false)}
+              >
                 Run now
               </button>
-              <button type="button" disabled={job.running || busy} onClick={() => void start(job, true)}>
+              <button type="button" disabled={job.running || busy || job.problems.length > 0} onClick={() => void start(job, true)}>
                 Dry run
               </button>
               <button type="button" onClick={() => void showHistory(job)}>
@@ -238,7 +306,7 @@ export function Sync() {
                   <button
                     type="button"
                     onClick={() => {
-                      const { id, managedBy: _m, running: _r, nextRun: _n, lastRun: _l, ...draft } = job;
+                      const { id, managedBy: _m, running: _r, nextRun: _n, lastRun: _l, problems: _p, ...draft } = job;
                       setEditing({ id, draft });
                     }}
                   >
@@ -535,28 +603,24 @@ function JobEditor({
                     {(f.include.length > 0 || f.exclude.length > 0) && <span className="tag">filtered</span>}
                   </summary>
                   <div className="row gap wrap">
-                    <label>
-                      Include ({field(KEY_HINTS, r)})
-                      <textarea
-                        rows={2}
+                    <ListText
+                        label={<>Include ({field(KEY_HINTS, r)})</>}
+                        multiline
                         className="mono"
-                        value={f.include.join('\n')}
-                        onChange={(e) => {
-                          setResource(r, { include: lines(e.target.value) });
+                        value={f.include}
+                        onChange={(v) => {
+                          setResource(r, { include: v });
                         }}
                       />
-                    </label>
-                    <label>
-                      Exclude
-                      <textarea
-                        rows={2}
+                    <ListText
+                        label="Exclude"
+                        multiline
                         className="mono"
-                        value={f.exclude.join('\n')}
-                        onChange={(e) => {
-                          setResource(r, { exclude: lines(e.target.value) });
+                        value={f.exclude}
+                        onChange={(v) => {
+                          setResource(r, { exclude: v });
                         }}
                       />
-                    </label>
                   </div>
                 </details>
               );
@@ -587,15 +651,13 @@ function JobEditor({
                     <option value="prefer">Preferred instance wins</option>
                   </select>
                 </label>
-                <label>
-                  Preference order (comma-separated; default: instance order)
-                  <input
-                    value={d.preference.join(', ')}
-                    onChange={(e) => {
-                      set({ preference: lines(e.target.value) });
+                <ListText
+                    label="Preference order (comma-separated; default: instance order)"
+                    value={d.preference}
+                    onChange={(v) => {
+                      set({ preference: v });
                     }}
                   />
-                </label>
               </div>
             )}
           </fieldset>
@@ -631,28 +693,24 @@ function JobEditor({
                   </select>
                 </label>
                 <div className="row gap wrap">
-                  <label>
-                    Include settings (e.g. dns.upstreams, dns.*)
-                    <textarea
-                      rows={2}
+                  <ListText
+                      label="Include settings (e.g. dns.upstreams, dns.*)"
+                      multiline
                       className="mono"
-                      value={d.settings.include.join('\n')}
-                      onChange={(e) => {
-                        set({ settings: { ...d.settings, include: lines(e.target.value) } });
+                      value={d.settings.include}
+                      onChange={(v) => {
+                        set({ settings: { ...d.settings, include: v } });
                       }}
                     />
-                  </label>
-                  <label>
-                    Exclude settings
-                    <textarea
-                      rows={2}
+                  <ListText
+                      label="Exclude settings"
+                      multiline
                       className="mono"
-                      value={d.settings.exclude.join('\n')}
-                      onChange={(e) => {
-                        set({ settings: { ...d.settings, exclude: lines(e.target.value) } });
+                      value={d.settings.exclude}
+                      onChange={(v) => {
+                        set({ settings: { ...d.settings, exclude: v } });
                       }}
                     />
-                  </label>
                 </div>
                 <p className="muted small">
                   Only settings matching Include are copied. Instance-specific settings from the settings-diff ignore
@@ -726,15 +784,13 @@ function JobEditor({
             </select>
           </label>
           {d.backup.beforeRun !== 'never' && (
-            <label>
-              Backup destinations (comma-separated ids; empty = all)
-              <input
-                value={d.backup.destinations.join(', ')}
-                onChange={(e) => {
-                  set({ backup: { ...d.backup, destinations: lines(e.target.value) } });
+            <ListText
+                label="Backup destinations (comma-separated ids; empty = all)"
+                value={d.backup.destinations}
+                onChange={(v) => {
+                  set({ backup: { ...d.backup, destinations: v } });
                 }}
               />
-            </label>
           )}
           <div className="row gap wrap">
             <label htmlFor={`${uid}-max`}>Stop if more than</label>

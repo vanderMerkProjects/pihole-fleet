@@ -11,25 +11,32 @@ import {
   TELEPORTER_GRAVITY_TABLES,
   type TeleporterGravityTable,
 } from '../../shared/types.js';
+import { validateCron } from '../schedule.js';
 import type { Store } from '../store.js';
 
 const globs = z.array(z.string().min(1).max(500)).max(200).default([]);
 
+// Every parsed filter gets its own arrays, so no two resources or jobs share
+// (and could accidentally change) the same object.
 const filterSchema = z
   .union([
     z.boolean(),
     z.object({ enabled: z.boolean().default(true), include: globs, exclude: globs }),
   ])
-  .transform((v) => (typeof v === 'boolean' ? { enabled: v, include: [], exclude: [] } : v));
+  .transform((v) =>
+    typeof v === 'boolean'
+      ? { enabled: v, include: [], exclude: [] }
+      : { enabled: v.enabled, include: [...v.include], exclude: [...v.exclude] }
+  );
 
-const defaultFilter = { enabled: true, include: [] as string[], exclude: [] as string[] };
+const defaultFilter = () => ({ enabled: true, include: [] as string[], exclude: [] as string[] });
 
 const resourcesSchema = z
   .object(Object.fromEntries(SYNC_RESOURCES.map((r) => [r, filterSchema.default(defaultFilter)])) as Record<
     SyncResource,
     z.ZodDefault<typeof filterSchema>
   >)
-  .default(Object.fromEntries(SYNC_RESOURCES.map((r) => [r, defaultFilter])) as never);
+  .default(() => Object.fromEntries(SYNC_RESOURCES.map((r) => [r, defaultFilter()])) as never);
 
 const scheduleSchema = z
   .discriminatedUnion('type', [
@@ -100,7 +107,8 @@ export type JobInput = z.input<typeof jobInputSchema>;
 
 const configJobSchema = z.intersection(z.object({ id: z.string().regex(JOB_ID, 'id: lowercase letters, digits and dashes') }), jobInputSchema);
 
-// Checks instance references against the configured fleet.
+// Checks what the schema can't: instance and backup destination references
+// against the running configuration, and that a cron schedule can run.
 export function referenceProblems(job: SyncJob, instances: string[], backupDestinations: string[] = []): string[] {
   const known = new Set(instances);
   const refs = [job.source, job.settings.source, ...job.instances, ...job.preference].filter(
@@ -110,11 +118,23 @@ export function referenceProblems(job: SyncJob, instances: string[], backupDesti
   for (const d of job.backup.destinations) {
     if (!backupDestinations.includes(d)) problems.push(`unknown backup destination "${d}"`);
   }
+  if (job.schedule.type === 'cron') {
+    const problem = validateCron(job.schedule.expression, job.schedule.timezone);
+    if (problem) problems.push(`schedule: ${problem}`);
+  }
   return problems;
 }
 
 export class JobRepository {
   private uiJobs: SyncJob[] = [];
+  // Stored jobs that no longer pass validation (e.g. an instance was renamed):
+  // kept and shown with their problems, never scheduled or run, until they
+  // are fixed or deleted.
+  private readonly broken = new Map<string, string[]>();
+  // Stored records that can't be read as jobs at all. Written back unchanged,
+  // so a save never silently drops them.
+  private unreadable: unknown[] = [];
+  private loadErrors: string[] = [];
   readonly configJobs: SyncJob[] = [];
   readonly configErrors: string[] = [];
 
@@ -147,10 +167,40 @@ export class JobRepository {
     if (!this.store) return;
     const stored = await this.store.read<unknown[]>('sync-jobs', []);
     this.uiJobs = [];
-    for (const raw of stored) {
+    this.unreadable = [];
+    this.loadErrors = [];
+    this.broken.clear();
+    const seen = new Set(this.configJobs.map((j) => j.id));
+    stored.forEach((raw, idx) => {
       const r = configJobSchema.safeParse(raw);
-      if (r.success && !this.configJobs.some((j) => j.id === r.data.id)) this.uiJobs.push(r.data as SyncJob);
-    }
+      if (!r.success) {
+        this.unreadable.push(raw);
+        this.loadErrors.push(
+          `stored job #${idx + 1} can't be read and is ignored: ${r.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ')}`
+        );
+        return;
+      }
+      const job = r.data as SyncJob;
+      if (seen.has(job.id)) {
+        this.unreadable.push(raw);
+        this.loadErrors.push(`stored job "${job.id}" is ignored: another job has the same id`);
+        return;
+      }
+      seen.add(job.id);
+      const problems = referenceProblems(job, this.instances, this.backupDestinations);
+      if (problems.length) this.broken.set(job.id, problems);
+      this.uiJobs.push(job);
+    });
+  }
+
+  // Problems that keep a job from running (empty when it is fine).
+  problems(id: string): string[] {
+    return this.broken.get(id) ?? [];
+  }
+
+  // Configuration and storage problems to show on the sync page.
+  errors(): string[] {
+    return [...this.configErrors, ...this.loadErrors];
   }
 
   all(): { job: SyncJob; managedBy: 'ui' | 'config' }[] {
@@ -166,7 +216,7 @@ export class JobRepository {
 
   private async save(): Promise<void> {
     if (!this.store) throw new Error('Persistence is not configured (set DATA_DIR)');
-    await this.store.write('sync-jobs', this.uiJobs);
+    await this.store.write('sync-jobs', [...this.uiJobs, ...this.unreadable]);
   }
 
   async create(input: unknown): Promise<SyncJob> {
@@ -188,6 +238,7 @@ export class JobRepository {
     const problems = referenceProblems(job, this.instances, this.backupDestinations);
     if (problems.length) throw new Error(problems.join('; '));
     this.uiJobs = this.uiJobs.map((j) => (j.id === id ? job : j));
+    this.broken.delete(id);
     await this.save();
     return job;
   }
@@ -197,6 +248,7 @@ export class JobRepository {
     if (!existing) return;
     if (existing.managedBy === 'config') throw new Error('This job is defined in the config file; remove it there');
     this.uiJobs = this.uiJobs.filter((j) => j.id !== id);
+    this.broken.delete(id);
     await this.save();
   }
 }

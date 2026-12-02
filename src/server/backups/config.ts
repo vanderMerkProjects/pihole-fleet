@@ -21,6 +21,7 @@ import { own } from '../../shared/safe.js';
 import type { SyncSchedule } from '../../shared/types.js';
 import { secretEnv, secretValue } from '../secrets.js';
 import type { S3Options, WebDavOptions } from './destinations.js';
+import { MAX_INTERVAL_MINUTES, validateCron } from '../schedule.js';
 
 export type DestinationConfig =
   | { id: string; type: 'local'; path: string }
@@ -71,7 +72,9 @@ const schema = z
     schedule: z
       .discriminatedUnion('type', [
         z.object({ type: z.literal('manual') }),
-        z.object({ type: z.literal('interval'), minutes: z.number().int().min(5) }),
+        // At most 35791 minutes (~24.8 days): longer delays overflow Node's
+        // timers, which would then fire immediately and keep firing.
+        z.object({ type: z.literal('interval'), minutes: z.number().int().min(5).max(MAX_INTERVAL_MINUTES) }),
         z.object({ type: z.literal('cron'), expression: z.string().min(9), timezone: z.string().optional() }),
       ])
       .default({ type: 'manual' }),
@@ -195,9 +198,16 @@ export function loadBackupsConfig(raw: unknown, env: NodeJS.ProcessEnv, dataDir:
   }
 
   const cron = own(env, 'BACKUP_SCHEDULE');
-  const schedule: SyncSchedule = cron
+  let schedule: SyncSchedule = cron
     ? { type: 'cron', expression: cron, timezone: own(env, 'BACKUP_TIMEZONE') || undefined }
     : file.schedule;
+  if (schedule.type === 'cron') {
+    const problem = validateCron(schedule.expression, schedule.timezone);
+    if (problem) {
+      errors.push(`backups: schedule: ${problem}; automatic backups are off`);
+      schedule = { type: 'manual' };
+    }
+  }
 
   return {
     destinations,

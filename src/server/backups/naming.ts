@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+
 // Backup object names: `<instance-slug>/<YYYYMMDDTHHMMSSZ>__<reason>.zip[.enc]`
 // (below the destination's own prefix). Names coming from clients are parsed
 // with this exact pattern and rebuilt from the parsed parts, so a request can
@@ -15,14 +17,20 @@ export interface BackupName {
 const SLUG = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 const NAME = /^([a-z0-9][a-z0-9._-]{0,63})\/(\d{8}T\d{6}Z)__(manual|scheduled|pre-sync-[a-z0-9][a-z0-9-]{0,62})\.zip(\.enc)?$/;
 
-// Instance name → folder name (lowercase, safe characters only).
+// Instance name → folder name (lowercase, safe characters only). A name that
+// already is a valid slug is used as is; any other name gets a short hash of
+// the exact name appended, so names that only differ in case, spacing or
+// punctuation ("Pi Hole", "pi-hole") never share a folder.
 export function instanceSlug(name: string): string {
-  const s = name
+  if (SLUG.test(name)) return name;
+  const base = name
     .toLowerCase()
     .replace(/[^a-z0-9._-]+/g, '-')
     .replace(/^[^a-z0-9]+/, '')
-    .slice(0, 64);
-  return s || 'instance';
+    .slice(0, 56)
+    .replace(/[._-]+$/, '');
+  const hash = createHash('sha256').update(name).digest('hex').slice(0, 6);
+  return `${base || 'instance'}-${hash}`;
 }
 
 function stamp(d: Date): string {

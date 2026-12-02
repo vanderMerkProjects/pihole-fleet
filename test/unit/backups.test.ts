@@ -20,9 +20,27 @@ describe('backup names', () => {
     }
   });
 
-  it('makes safe folder names from instance names', () => {
-    expect(instanceSlug('Raspberry Pi #2')).toBe('raspberry-pi-2');
-    expect(instanceSlug('../x')).toBe('x');
+  it('makes safe folder names from instance names, distinct for distinct names', () => {
+    expect(instanceSlug('pihole1')).toBe('pihole1');
+    expect(instanceSlug('Raspberry Pi #2')).toMatch(/^raspberry-pi-2-[0-9a-f]{6}$/);
+    expect(instanceSlug('../x')).toMatch(/^x-[0-9a-f]{6}$/);
+    const names = ['Pi Hole', 'pi-hole', 'PI HOLE', 'pi hole', '!!!', '???', 'a'.repeat(80), `${'a'.repeat(80)}b`];
+    const slugs = names.map(instanceSlug);
+    expect(new Set(slugs).size).toBe(names.length);
+    for (const s of slugs) expect(buildName({ instanceSlug: s, time: new Date(), reason: 'manual', encrypted: false })).toBeTruthy();
+  });
+});
+
+describe('backup schedule', () => {
+  it('rejects intervals beyond what a timer can hold, and unusable cron schedules', () => {
+    const long = loadBackupsConfig({ schedule: { type: 'interval', minutes: 43_200 } }, {}, null);
+    expect(long.schedule).toEqual({ type: 'manual' });
+    expect(long.errors.join(' ')).toMatch(/schedule/i);
+    expect(loadBackupsConfig({ schedule: { type: 'interval', minutes: 35_791 } }, {}, null).schedule).toEqual({ type: 'interval', minutes: 35_791 });
+    const tz = loadBackupsConfig(undefined, { BACKUP_SCHEDULE: '0 3 * * *', BACKUP_TIMEZONE: 'Mars/Olympus' }, null);
+    expect(tz.schedule).toEqual({ type: 'manual' });
+    expect(tz.errors.join(' ')).toMatch(/time zone/);
+    expect(loadBackupsConfig(undefined, { BACKUP_SCHEDULE: 'not a cron' }, null).errors.join(' ')).toMatch(/cron/);
   });
 });
 

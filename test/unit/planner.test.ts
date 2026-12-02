@@ -163,6 +163,85 @@ describe('planTwoWay', () => {
   });
 });
 
+describe('planTwoWay with an instance that missed runs', () => {
+  // c was unreachable while a and b synced x 'old' → 'new' and deleted z.
+  const missed = (): Baseline => ({
+    participants: ['a', 'b'],
+    hashes: { x: 'new', y: '1' },
+    snapshots: { c: { x: 'old', y: '1', z: '1' } },
+  });
+
+  it("its stale values lose to the fleet's edits and deletions", () => {
+    const p = planTwoWay(
+      [view('a', { x: 'new', y: '1' }), view('b', { x: 'new', y: '1' }), view('c', { x: 'old', y: '1', z: '1' })],
+      missed(),
+      prefer('c', 'a', 'b')
+    );
+    expect(p.ops).toEqual([
+      { op: 'upsert', instance: 'c', key: 'x', from: 'a' },
+      { op: 'delete', instance: 'c', key: 'z' },
+    ]);
+    expect(p.deletions).toBe(1);
+    expect(p.conflicts).toEqual([]);
+    expect(p.states?.c).toEqual({ x: 'new', y: '1' });
+  });
+
+  it('its own edits and deletions still spread', () => {
+    const p = planTwoWay(
+      [view('a', { x: 'new', y: '1' }), view('b', { x: 'new', y: '1' }), view('c', { x: 'old', z: '1' })],
+      { ...missed(), snapshots: { c: { x: 'old', y: '1', z: '1' } } },
+      prefer('a', 'b', 'c')
+    );
+    // c deleted y (unchanged elsewhere): gone everywhere.
+    expect(p.ops).toContainEqual({ op: 'delete', instance: 'a', key: 'y' });
+    expect(p.ops).toContainEqual({ op: 'delete', instance: 'b', key: 'y' });
+    const edited = planTwoWay(
+      [view('a', { x: 'new', y: '1' }), view('b', { x: 'new', y: '1' }), view('c', { x: 'old', y: '2' })],
+      missed(),
+      prefer('a', 'b', 'c')
+    );
+    expect(edited.ops).toContainEqual({ op: 'upsert', instance: 'a', key: 'y', from: 'c' });
+  });
+
+  it("its edit of an entry the fleet changed meanwhile is a conflict, and its deletion of one doesn't propagate", () => {
+    const p = planTwoWay(
+      [view('a', { x: 'new', y: '1' }), view('b', { x: 'new', y: '1' }), view('c', { x: 'mine', y: '1' })],
+      missed(),
+      prefer('a', 'b', 'c')
+    );
+    expect(p.conflicts).toEqual([{ key: 'x', winner: 'a', versions: ['c', 'a', 'b'], rule: 'prefer' }]);
+    const del = planTwoWay(
+      [view('a', { x: 'new', y: '1' }), view('b', { x: 'new', y: '1' }), view('c', { y: '1' })],
+      missed(),
+      prefer('a', 'b', 'c')
+    );
+    expect(del.ops).toEqual([{ op: 'upsert', instance: 'c', key: 'x', from: 'a' }]);
+  });
+
+  it('leaves a key alone when no reachable instance holds the agreed version', () => {
+    const p = planTwoWay([view('c', { x: 'old', y: '1' }), view('d', { x: 'old', y: '1' })], {
+      participants: ['a'],
+      hashes: { x: 'new', y: '1' },
+      snapshots: { c: { x: 'old', y: '1' }, d: { x: 'old', y: '1' } },
+    }, prefer('c', 'd'));
+    expect(p.ops).toEqual([]);
+    expect(p.states?.c).toEqual({ x: 'old', y: '1' });
+    expect(p.result).toEqual({ x: 'new', y: '1' });
+  });
+
+  it("measures reset detection against the instance's own snapshot", () => {
+    // c missed runs that added many entries; it still has all it had.
+    const agreed = Object.fromEntries(Array.from({ length: 20 }, (_, i) => [`k${String(i)}`, '1']));
+    const p = planTwoWay([view('a', agreed), view('c', { k0: '1', k1: '1', k2: '1' })], {
+      participants: ['a'],
+      hashes: agreed,
+      snapshots: { c: { k0: '1', k1: '1', k2: '1' } },
+    }, prefer('a', 'c'));
+    expect(p.resets).toEqual([]);
+    expect(p.deletions).toBe(0);
+  });
+});
+
 describe('planOneWay', () => {
   it('mirrors the source and deletes extras when allowed', () => {
     const src = view('a', { x: '1', y: '2' });

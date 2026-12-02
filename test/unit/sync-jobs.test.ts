@@ -1,7 +1,11 @@
-import { readFileSync } from 'node:fs';
-import { describe, expect, it } from 'vitest';
+import { mkdtempSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, expect, it, vi } from 'vitest';
 import { parse } from 'yaml';
+import { Store } from '../../src/server/store.js';
 import { JobRepository, jobInputSchema } from '../../src/server/sync/jobs.js';
+import { SyncService } from '../../src/server/sync/service.js';
 
 describe('sync job schema', () => {
   it('fills defaults for a minimal job', () => {
@@ -40,6 +44,69 @@ describe('sync job schema', () => {
     expect(repo.configErrors.join('\n')).toMatch(/sync.jobs\[1\].*id/);
     expect(repo.configErrors.join('\n')).toMatch(/unknown instance "nope"/);
     expect(repo.configErrors.join('\n')).toMatch(/duplicate id "ok"/);
+  });
+});
+
+describe('job validation', () => {
+  it('gives every resource its own filter arrays', () => {
+    const a = jobInputSchema.parse({ name: 'a', mode: 'two-way' });
+    const b = jobInputSchema.parse({ name: 'b', mode: 'two-way' });
+    a.resources.domains.include.push('x');
+    expect(a.resources.lists.include).toEqual([]);
+    expect(b.resources.domains.include).toEqual([]);
+  });
+
+  it('rejects unusable cron schedules and unknown time zones on save', async () => {
+    const store = await Store.open(mkdtempSync(join(tmpdir(), 'jobs-')));
+    const repo = new JobRepository([], ['a', 'b'], store);
+    const job = (schedule: unknown) => ({ name: 'x', mode: 'two-way', schedule });
+    await expect(repo.create(job({ type: 'cron', expression: '0 3 * * *', timezone: 'Mars/Olympus' }))).rejects.toThrow(/time zone/);
+    await expect(repo.create(job({ type: 'cron', expression: '99 99 * * *' }))).rejects.toThrow(/cron/);
+    await expect(repo.create(job({ type: 'cron', expression: '0 3 * * *', timezone: 'Europe/Amsterdam' }))).resolves.toBeTruthy();
+    const cfg = new JobRepository([{ id: 'c', name: 'c', mode: 'two-way', schedule: { type: 'cron', expression: '0 3 30 2 *' } }], ['a'], null);
+    expect(cfg.configErrors.join(' ')).toMatch(/never runs/);
+  });
+
+  it('keeps stored jobs that no longer validate, flagged, and never drops stored records on save', async () => {
+    const store = await Store.open(mkdtempSync(join(tmpdir(), 'jobs-')));
+    const good = { id: 'job-good', name: 'good', mode: 'two-way', instances: ['a', 'b'] };
+    const renamed = { id: 'job-renamed', name: 'renamed', mode: 'one-way', source: 'old-name' };
+    const garbage = { id: 'job-garbage', mode: 'sideways' };
+    await store.write('sync-jobs', [good, renamed, garbage]);
+    const repo = new JobRepository([], ['a', 'b'], store);
+    await repo.load();
+    expect(repo.all().map((j) => j.job.id)).toEqual(['job-good', 'job-renamed']);
+    expect(repo.problems('job-renamed').join(' ')).toMatch(/unknown instance "old-name"/);
+    expect(repo.problems('job-good')).toEqual([]);
+    expect(repo.errors().join(' ')).toMatch(/can't be read/);
+    await repo.remove('job-good');
+    const saved = await store.read<{ id: string }[]>('sync-jobs', []);
+    expect(saved.map((j) => j.id)).toEqual(['job-renamed', 'job-garbage']);
+    await repo.update('job-renamed', { name: 'renamed', mode: 'one-way', source: 'a' });
+    expect(repo.problems('job-renamed')).toEqual([]);
+  });
+});
+
+describe('scheduler', () => {
+  it("keeps other jobs' next run when one job changes", async () => {
+    vi.useFakeTimers();
+    try {
+      const store = await Store.open(mkdtempSync(join(tmpdir(), 'sched-')));
+      const repo = new JobRepository([], ['a', 'b'], store);
+      const svc = new SyncService(repo, { run: () => Promise.reject(new Error('not in this test')) } as never, store, 10);
+      await svc.start();
+      const hourly = await svc.create({ name: 'hourly', mode: 'two-way', schedule: { type: 'interval', minutes: 60 } });
+      const next = hourly.nextRun;
+      expect(next).toBeTruthy();
+      vi.advanceTimersByTime(50 * 60_000);
+      await svc.create({ name: 'manual', mode: 'two-way' });
+      const other = await svc.create({ name: 'other', mode: 'two-way', schedule: { type: 'interval', minutes: 5 } });
+      await svc.update(other.id, { name: 'other', mode: 'two-way', schedule: { type: 'interval', minutes: 10 } });
+      expect(svc.overview().jobs.find((j) => j.id === hourly.id)?.nextRun).toBe(next);
+      svc.stop();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

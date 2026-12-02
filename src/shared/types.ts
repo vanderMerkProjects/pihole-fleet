@@ -300,6 +300,8 @@ export interface SyncRun {
 export interface SyncJobView extends SyncJob {
   managedBy: 'ui' | 'config';
   running: boolean;
+  // Why the job can't run (it isn't scheduled until fixed); empty when fine.
+  problems: string[];
   nextRun: string | null;
   lastRun: SyncRun | null;
 }

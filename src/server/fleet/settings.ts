@@ -27,7 +27,12 @@ export interface SettingsPlan {
   problems: string[];
 }
 
-export async function readFlatConfig(fleet: Fleet, names?: string[]) {
+export interface FlatConfigRead {
+  flat: Record<string, Map<string, FlatConfigItem>>;
+  errors: Record<string, string>;
+}
+
+export async function readFlatConfig(fleet: Fleet, names?: string[]): Promise<FlatConfigRead> {
   const flat: Record<string, Map<string, FlatConfigItem>> = {};
   const errors: Record<string, string> = {};
   for (const res of await fleet.runAll(async (c) => (await c.getConfigDetailed()).config, names)) {
@@ -37,9 +42,16 @@ export async function readFlatConfig(fleet: Fleet, names?: string[]) {
   return { flat, errors };
 }
 
-export async function planSettings(fleet: Fleet, changes: SettingChange[], targets: string[]): Promise<SettingsPlan> {
+// `read` may pass configurations already read (it must cover the targets and
+// the source instances of the changes); otherwise they are read here.
+export async function planSettings(
+  fleet: Fleet,
+  changes: SettingChange[],
+  targets: string[],
+  read?: FlatConfigRead
+): Promise<SettingsPlan> {
   const sources = changes.map((c) => c.fromInstance).filter((s): s is string => Boolean(s));
-  const { flat, errors } = await readFlatConfig(fleet, [...new Set([...targets, ...sources])]);
+  const { flat, errors } = read ?? (await readFlatConfig(fleet, [...new Set([...targets, ...sources])]));
   const problems: string[] = [];
   const flatOf = new Map(Object.entries(flat));
   const errorOf = new Map(Object.entries(errors));
