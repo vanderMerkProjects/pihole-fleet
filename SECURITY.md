@@ -17,7 +17,8 @@ configuration, so treat it like the Pi-hole admin interface itself.
   whoever reaches the port first can't claim the app. Wrong codes are limited to
   10 per 10 minutes for all clients together.
 - Settings made in the app (sign-in methods, Pi-hole instances with their
-  passwords, the session secret) are stored in `DATA_DIR/app-settings.json`,
+  passwords, backup destinations with their credentials, the session secret)
+  are stored in `DATA_DIR/app-settings.json`,
   readable by the owner only. The pages never send secrets back to the browser,
   only whether one is set. Settings from the environment or config file win and
   can't be changed in the app.

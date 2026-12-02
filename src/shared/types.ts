@@ -442,6 +442,81 @@ export interface BackupRun {
   results: BackupResult[];
 }
 
+// ── Backup settings (admin) ───────────────────────────────────────────────
+
+// env: environment or config file (read-only here); app: stored by the app;
+// default: built in.
+export type BackupSettingSource = 'env' | 'app' | 'default';
+
+// Editable fields only for destinations the app stores. Credentials are
+// never sent back: only whether they are set.
+export type BackupDestinationFields =
+  | { type: 'local'; path: string }
+  | {
+      type: 's3';
+      endpoint: string | null;
+      region: string;
+      bucket: string;
+      prefix: string;
+      forcePathStyle: boolean;
+      insecureTls: boolean;
+      accessKeyIdSet: boolean;
+      secretAccessKeySet: boolean;
+    }
+  | { type: 'webdav'; url: string; username: string | null; passwordSet: boolean; insecureTls: boolean };
+
+export interface BackupDestinationSettingsView {
+  id: string;
+  type: 'local' | 's3' | 'webdav';
+  source: BackupSettingSource;
+  target: string; // without credentials
+  fields: BackupDestinationFields | null; // null unless source is 'app'
+}
+
+export interface BackupSetting<T> {
+  source: BackupSettingSource;
+  value: T;
+}
+
+export interface BackupSettingsView {
+  destinations: BackupDestinationSettingsView[];
+  schedule: BackupSetting<SyncSchedule>;
+  instances: BackupSetting<string[]>; // empty: all instances
+  retention: {
+    keepLast: BackupSetting<number>;
+    keepDays: BackupSetting<number | null>; // null: no age limit
+    keepPreSync: BackupSetting<number>;
+  };
+  // The passphrase can only be set in the environment or config file.
+  encryption: boolean;
+  // Stored settings the environment overrides, or that no longer work.
+  warnings: string[];
+}
+
+// Secrets left out keep the stored ones (updates only).
+export type BackupDestinationInput =
+  | { id: string; type: 'local'; path: string }
+  | {
+      id: string;
+      type: 's3';
+      endpoint?: string;
+      region: string;
+      bucket: string;
+      prefix: string;
+      accessKeyId?: string;
+      secretAccessKey?: string;
+      forcePathStyle: boolean;
+      insecureTls: boolean;
+    }
+  | { id: string; type: 'webdav'; url: string; username?: string; password?: string; insecureTls: boolean };
+
+// Settings left out are kept; ones set in the environment can't be changed.
+export interface BackupPolicyInput {
+  schedule?: SyncSchedule;
+  instances?: string[];
+  retention?: { keepLast?: number; keepDays?: number | null; keepPreSync?: number };
+}
+
 export interface BackupsOverview {
   destinations: BackupDestinationView[];
   backups: BackupItem[];

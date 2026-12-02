@@ -1,19 +1,25 @@
-// Owns what can change while the app runs: the stored settings (Sign-in and
-// Instances pages, first-run setup) and the app built from them.
+// Owns what can change while the app runs: the stored settings (Sign-in,
+// Instances and Backup settings pages, first-run setup) and the app built
+// from them.
 //
 //  - No sign-in method anywhere and no stored settings yet: setup mode (see
 //    admin/setup.ts) until someone with the setup code finishes it.
 //  - A sign-in change replaces only the Auth (sessions are kept).
-//  - An instance change rebuilds fleet, sync and backups, but only while
-//    nothing is running on the fleet.
+//  - An instance or backup settings change rebuilds fleet, sync and backups,
+//    but only while nothing is running on the fleet.
 
 import { createHash } from 'node:crypto';
+import { isAbsolute } from 'node:path';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { hash, verify } from '@node-rs/argon2';
 import type { Express } from 'express';
 import type { JWTVerifyGetKey } from 'jose';
 import type {
   AuthSettingsView,
+  BackupDestinationFields,
+  BackupDestinationInput,
+  BackupPolicyInput,
+  BackupSettingsView,
   CfAccessInput,
   InstanceInput,
   InstanceView,
@@ -26,6 +32,8 @@ import { emptySettings, hasSignIn, type Merged, mergeSettings, SettingsFile, typ
 import { createSetupApp, newSetupCode, type SetupChoice } from './admin/setup.js';
 import { type BuiltApp, createApp } from './app.js';
 import { AuditLog } from './audit.js';
+import type { DestinationConfig, StoredBackups } from './backups/config.js';
+import { createDestination } from './backups/service.js';
 import { CfAccessVerifier } from './auth/cfaccess.js';
 import { OidcTestStaleError, type OidcTestHooks } from './auth/index.js';
 import type { AuthMethod, Session } from './auth/session.js';
@@ -39,6 +47,7 @@ import {
   validateConfig,
 } from './config.js';
 import { PiholeClient } from './pihole/client.js';
+import { validateCron } from './schedule.js';
 import { Store } from './store.js';
 
 export interface RuntimeOptions {
@@ -459,11 +468,11 @@ export class Runtime implements AdminApi {
     const cfg = this.instanceConfig(input);
     if (this.merged.sources.instances.has(cfg.name)) throw new AdminError(409, `There already is an instance named "${cfg.name}"`);
     await this.probe(cfg);
-    await this.changeInstances(
-      (list) => {
+    await this.changeFleet(
+      (next) => {
         // Checked again here: another add may have finished while this one was testing.
         if (this.merged.sources.instances.has(cfg.name)) throw new AdminError(409, `There already is an instance named "${cfg.name}"`);
-        return [...list, cfg];
+        next.instances = [...next.instances, cfg];
       },
       session.u,
       'instances.add',
@@ -482,10 +491,10 @@ export class Runtime implements AdminApi {
     }
     const cfg = this.instanceConfig(input, existing);
     await this.probe(cfg);
-    await this.changeInstances(
-      (list) => {
-        if (!list.some((i) => i.name === name)) throw new AdminError(404, `Unknown instance "${name}"`);
-        return list.map((i) => (i.name === name ? cfg : i));
+    await this.changeFleet(
+      (next) => {
+        if (!next.instances.some((i) => i.name === name)) throw new AdminError(404, `Unknown instance "${name}"`);
+        next.instances = next.instances.map((i) => (i.name === name ? cfg : i));
       },
       session.u,
       'instances.update',
@@ -498,16 +507,225 @@ export class Runtime implements AdminApi {
       throw new AdminError(409, `"${name}" is set in the environment or config file; remove it there`);
     }
     if (!this.storedInstance(name)) throw new AdminError(404, `Unknown instance "${name}"`);
-    await this.changeInstances((list) => list.filter((i) => i.name !== name), session.u, 'instances.remove', name);
+    await this.changeFleet(
+      (next) => {
+        next.instances = next.instances.filter((i) => i.name !== name);
+        // A backup selection naming it would otherwise back up a missing instance.
+        const chosen = next.backups?.instances;
+        if (next.backups && chosen?.includes(name)) {
+          const rest = chosen.filter((n) => n !== name);
+          if (rest.length) next.backups.instances = rest;
+          else delete next.backups.instances;
+        }
+      },
+      session.u,
+      'instances.remove',
+      name
+    );
   }
 
-  // Stores the new instance list and rebuilds fleet, sync and backups. Only
-  // while nothing runs on the fleet: a sync or rolling change in progress
-  // would otherwise keep writing through the old fleet. The swap holds the
-  // old fleet's lock, so nothing starts on it meanwhile, and work still
-  // waiting for that lock is refused afterwards.
-  private changeInstances(
-    change: (list: InstanceConfig[]) => InstanceConfig[],
+  // ── Backup settings ───────────────────────────────────────────────────────
+
+  backupSettings(): BackupSettingsView {
+    const b = this.merged.cfg.backups;
+    const live = this.built?.backups.destinations ?? [];
+    const src = b.sources;
+    return {
+      destinations: b.destinations.map((d) => {
+        const source = src.destinations.get(d.id) ?? 'env';
+        return {
+          id: d.id,
+          type: d.type,
+          source,
+          target: live.find((x) => x.id === d.id)?.describe() ?? '',
+          fields: source === 'app' ? destinationFields(d) : null,
+        };
+      }),
+      schedule: { source: src.schedule, value: b.schedule },
+      instances: { source: src.instances, value: [...b.instances] },
+      retention: {
+        keepLast: { source: src.retention.keepLast, value: b.retention.keepLast },
+        keepDays: { source: src.retention.keepDays, value: b.retention.keepDays ?? null },
+        keepPreSync: { source: src.retention.keepPreSync, value: b.retention.keepPreSync },
+      },
+      encryption: Boolean(b.passphrase),
+      warnings: [...this.merged.backupWarnings],
+    };
+  }
+
+  private storedDestination(id: string): StoredDestination | undefined {
+    return this.stored?.backups?.destinations.find((d) => d.id === id);
+  }
+
+  // The destination to store for this input. Credentials left out are taken
+  // from `existing` when it is of the same type (a WebDAV password only while
+  // the server and user stay the same, so it is never sent anywhere else).
+  private destinationConfig(input: BackupDestinationInput, existing?: StoredDestination): StoredDestination {
+    const id = input.id.trim();
+    if (input.type === 'local') {
+      const path = input.path.trim();
+      if (!isAbsolute(path)) throw new AdminError(400, 'Use an absolute path (a folder inside the container)');
+      return { id, type: 'local', path };
+    }
+    if (input.type === 's3') {
+      const prev = existing?.type === 's3' ? existing : undefined;
+      const accessKeyId = input.accessKeyId?.trim() || prev?.accessKeyId;
+      const secretAccessKey = input.secretAccessKey || prev?.secretAccessKey;
+      if (!accessKeyId || !secretAccessKey) throw new AdminError(400, 'Enter the access key ID and secret access key');
+      const endpoint = input.endpoint?.trim().replace(/\/+$/, '');
+      return {
+        id,
+        type: 's3',
+        ...(endpoint ? { endpoint } : {}),
+        region: input.region.trim() || 'us-east-1',
+        bucket: input.bucket.trim(),
+        prefix: input.prefix.trim().replace(/^\/+|\/+$/g, ''),
+        accessKeyId,
+        secretAccessKey,
+        forcePathStyle: input.forcePathStyle,
+        insecureTls: input.insecureTls,
+      };
+    }
+    const prev = existing?.type === 'webdav' && sameOrigin(existing.url, input.url) ? existing : undefined;
+    const username = input.username?.trim() || undefined;
+    const password = input.password ?? (username !== undefined && prev?.username === username ? prev.password : undefined);
+    return {
+      id,
+      type: 'webdav',
+      url: input.url.trim(),
+      ...(username === undefined ? {} : { username }),
+      ...(password === undefined ? {} : { password }),
+      insecureTls: input.insecureTls,
+    };
+  }
+
+  // Writes, lists and deletes a marker with these settings.
+  private async probeDestination(d: StoredDestination): Promise<void> {
+    try {
+      await createDestination(d).probe();
+    } catch (err) {
+      let message = err instanceof Error ? err.message : String(err);
+      // A storage error may echo a credential back.
+      for (const secret of destinationSecrets(d)) message = message.split(secret).join('…');
+      throw new AdminError(400, `Could not write to this destination: ${message}`);
+    }
+  }
+
+  async testBackupDestination(input: BackupDestinationInput, id?: string): Promise<void> {
+    await this.probeDestination(this.destinationConfig(input, id ? this.storedDestination(id) : undefined));
+  }
+
+  async addBackupDestination(input: BackupDestinationInput, session: Session): Promise<void> {
+    const d = this.destinationConfig(input);
+    const taken = () => this.merged.cfg.backups.sources.destinations.has(d.id);
+    if (taken()) throw new AdminError(409, `There already is a backup destination "${d.id}"`);
+    await this.probeDestination(d);
+    await this.changeFleet(
+      (next) => {
+        // Checked again: another add may have finished while this one was testing.
+        if (taken()) throw new AdminError(409, `There already is a backup destination "${d.id}"`);
+        next.backups = { ...next.backups, destinations: [...(next.backups?.destinations ?? []), d] };
+      },
+      session.u,
+      'backups.destination.add',
+      `${d.id} (${d.type})`
+    );
+  }
+
+  private destinationFromEnv(id: string, verb: string): void {
+    const source = this.merged.cfg.backups.sources.destinations.get(id);
+    if (source === 'env') throw new AdminError(409, `"${id}" is set in the environment or config file; ${verb} it there`);
+    if (source === 'default') {
+      throw new AdminError(409, `"${id}" is the built-in destination in DATA_DIR. Set BACKUP_DEFAULT_LOCAL=false to turn it off.`);
+    }
+  }
+
+  async updateBackupDestination(id: string, input: BackupDestinationInput, session: Session): Promise<void> {
+    this.destinationFromEnv(id, 'change');
+    const existing = this.storedDestination(id);
+    if (!existing) throw new AdminError(404, `Unknown backup destination "${id}"`);
+    if (input.id.trim() !== id) {
+      throw new AdminError(400, 'A destination keeps its id (sync jobs refer to it). Add a new one instead.');
+    }
+    const d = this.destinationConfig(input, existing);
+    await this.probeDestination(d);
+    await this.changeFleet(
+      (next) => {
+        const list = next.backups?.destinations ?? [];
+        if (!list.some((x) => x.id === id)) throw new AdminError(404, `Unknown backup destination "${id}"`);
+        next.backups = { ...next.backups, destinations: list.map((x) => (x.id === id ? d : x)) };
+      },
+      session.u,
+      'backups.destination.update',
+      `${id} (${d.type})`
+    );
+  }
+
+  async removeBackupDestination(id: string, session: Session): Promise<void> {
+    this.destinationFromEnv(id, 'remove');
+    if (!this.storedDestination(id)) throw new AdminError(404, `Unknown backup destination "${id}"`);
+    const sync = this.built ? await this.built.sync.ready : null;
+    const users = (sync?.overview().jobs ?? []).filter((j) => j.backup.destinations.includes(id)).map((j) => j.name || j.id);
+    if (users.length) {
+      throw new AdminError(409, `Sync jobs back up to "${id}" before they run: ${users.join(', ')}. Change them first.`);
+    }
+    await this.changeFleet(
+      (next) => {
+        const list = next.backups?.destinations ?? [];
+        next.backups = { ...next.backups, destinations: list.filter((x) => x.id !== id) };
+      },
+      session.u,
+      'backups.destination.remove',
+      `${id} (backups stored there are kept)`
+    );
+  }
+
+  async saveBackupPolicy(input: BackupPolicyInput, session: Session): Promise<void> {
+    const src = this.merged.cfg.backups.sources;
+    const fixed = (source: string, label: string, given: unknown) => {
+      if (given !== undefined && source === 'env') throw new AdminError(409, `The ${label} is set in the environment or config file; change it there`);
+    };
+    fixed(src.schedule, 'backup schedule', input.schedule);
+    fixed(src.instances, 'instance selection', input.instances);
+    fixed(src.retention.keepLast, 'retention (keep last)', input.retention?.keepLast);
+    fixed(src.retention.keepDays, 'retention (keep days)', input.retention?.keepDays);
+    fixed(src.retention.keepPreSync, 'retention (keep before sync)', input.retention?.keepPreSync);
+    if (input.schedule?.type === 'cron') {
+      const problem = validateCron(input.schedule.expression, input.schedule.timezone);
+      if (problem) throw new AdminError(400, `Schedule: ${problem}`);
+    }
+    const known = new Set(this.merged.cfg.instances.map((i) => i.name));
+    const unknown = (input.instances ?? []).filter((n) => !known.has(n));
+    if (unknown.length) throw new AdminError(400, `Unknown instance: ${unknown.join(', ')}`);
+    await this.changeFleet(
+      (next) => {
+        const b: StoredBackups = { destinations: [], ...next.backups };
+        if (input.schedule) b.schedule = input.schedule;
+        if (input.instances) {
+          if (input.instances.length) b.instances = [...input.instances];
+          else delete b.instances;
+        }
+        const r = { ...b.retention };
+        if (input.retention?.keepLast !== undefined) r.keepLast = input.retention.keepLast;
+        if (input.retention?.keepPreSync !== undefined) r.keepPreSync = input.retention.keepPreSync;
+        if (input.retention?.keepDays === null) delete r.keepDays;
+        else if (input.retention?.keepDays !== undefined) r.keepDays = input.retention.keepDays;
+        b.retention = r;
+        next.backups = b;
+      },
+      session.u,
+      'backups.settings',
+      'schedule, instances and retention'
+    );
+  }
+
+  // Stores a change to the instances or backup settings and rebuilds fleet,
+  // sync and backups. Only while nothing runs on the fleet: a sync or rolling
+  // change in progress would otherwise keep writing through the old fleet.
+  // The swap holds the old fleet's lock, so nothing starts on it meanwhile,
+  // and work still waiting for that lock is refused afterwards.
+  private changeFleet(
+    change: (next: StoredSettings) => void,
     user: string,
     action: string,
     detail: string
@@ -521,7 +739,7 @@ export class Runtime implements AdminApi {
       const swap = async () => {
         if (running()) throw refuse();
         const next = structuredClone(this.stored ?? emptySettings());
-        next.instances = change(next.instances);
+        change(next);
         const merged = mergeSettings(this.envCfg, next);
         invalid(merged);
         await file.write(next);
@@ -547,4 +765,39 @@ export class Runtime implements AdminApi {
 function invalid(merged: Merged): void {
   const problems = validateConfig(merged.cfg, { managed: true });
   if (problems.length) throw new AdminError(400, problems.join(' '));
+}
+
+type StoredDestination = StoredBackups['destinations'][number];
+
+// The editable fields of a stored destination; credentials only as "set".
+function destinationFields(d: DestinationConfig): BackupDestinationFields {
+  if (d.type === 'local') return { type: 'local', path: d.path };
+  if (d.type === 's3') {
+    return {
+      type: 's3',
+      endpoint: d.endpoint ?? null,
+      region: d.region,
+      bucket: d.bucket,
+      prefix: d.prefix,
+      forcePathStyle: d.forcePathStyle,
+      insecureTls: Boolean(d.insecureTls),
+      accessKeyIdSet: Boolean(d.accessKeyId),
+      secretAccessKeySet: Boolean(d.secretAccessKey),
+    };
+  }
+  return { type: 'webdav', url: d.url, username: d.username ?? null, passwordSet: Boolean(d.password), insecureTls: Boolean(d.insecureTls) };
+}
+
+function destinationSecrets(d: StoredDestination): string[] {
+  if (d.type === 's3') return [d.secretAccessKey, d.accessKeyId];
+  if (d.type === 'webdav' && d.password) return [d.password];
+  return [];
+}
+
+function sameOrigin(a: string, b: string): boolean {
+  try {
+    return new URL(a).origin === new URL(b).origin;
+  } catch {
+    return false;
+  }
 }

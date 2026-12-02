@@ -15,7 +15,7 @@ import type { AuditLog } from '../audit.js';
 import { errorResult, type Fleet } from '../fleet/fleet.js';
 import { PiholeApiError } from '../pihole/client.js';
 import { readGravityOutput } from '../pihole/gravity.js';
-import type { BackupsConfig } from './config.js';
+import type { BackupsConfig, DestinationConfig } from './config.js';
 import { decrypt, encrypt } from './crypto.js';
 import { type Destination, LocalDestination, S3Destination, WebDavDestination } from './destinations.js';
 import { type BackupReason, buildName, canonicalName, instanceSlug, newBackupId, parseName, reasonClass } from './naming.js';
@@ -24,6 +24,12 @@ export interface RestoreParts {
   config: boolean;
   dhcp_leases: boolean;
   gravity: Record<string, boolean>;
+}
+
+export function createDestination(d: DestinationConfig): Destination {
+  if (d.type === 'local') return new LocalDestination(d.id, d.path);
+  if (d.type === 's3') return new S3Destination(d.id, d);
+  return new WebDavDestination(d.id, d);
 }
 
 export class BackupService {
@@ -42,11 +48,7 @@ export class BackupService {
     private readonly fleet: Fleet,
     private readonly audit: AuditLog
   ) {
-    this.destinations = cfg.destinations.map((d) => {
-      if (d.type === 'local') return new LocalDestination(d.id, d.path);
-      if (d.type === 's3') return new S3Destination(d.id, d);
-      return new WebDavDestination(d.id, d);
-    });
+    this.destinations = cfg.destinations.map(createDestination);
   }
 
   get configured(): boolean {

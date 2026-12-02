@@ -1,10 +1,12 @@
-// Settings managed in the app (first-run setup, Sign-in and Instances pages),
-// stored in DATA_DIR/app-settings.json. The file holds secrets (password
-// hash, session secret, OIDC client secret, Pi-hole app passwords), so it is
+// Settings managed in the app (first-run setup, Sign-in, Instances and Backup
+// settings pages), stored in DATA_DIR/app-settings.json. The file holds
+// secrets (password hash, session secret, OIDC client secret, Pi-hole app
+// passwords, backup storage credentials), so it is
 // written owner-only and its values never go back to the browser.
 //
 // Environment and YAML configuration always win: a sign-in method or an
-// instance defined there is used as is and shown as "set by environment".
+// instance or backup setting defined there is used as is and shown as "set
+// by environment".
 // That also is the way back in after a lockout: set ADMIN_PASSWORD_HASH.
 
 import { randomBytes } from 'node:crypto';
@@ -13,6 +15,7 @@ import { join } from 'node:path';
 import { z } from 'zod';
 import { type AppConfig, DEFAULT_ALLOWLIST_CLAIM, type InstanceConfig, type OidcConfig } from '../config.js';
 import { replaceFile } from '../fsutil.js';
+import { resolveBackups, storedBackupsSchema } from '../backups/config.js';
 
 const oidcSchema = z.object({
   issuer: z.string().url(),
@@ -49,6 +52,8 @@ const storedSchema = z.object({
     noLogin: z.boolean().optional(),
   }),
   instances: z.array(instanceSchema),
+  // Missing in settings saved before backups could be set up in the app.
+  backups: storedBackupsSchema.optional(),
 });
 
 export type StoredSettings = z.infer<typeof storedSchema>;
@@ -134,6 +139,8 @@ export interface Merged {
   // Stored values that environment configuration overrides, and settings
   // that work but are probably not what was meant.
   warnings: string[];
+  // The part of `warnings` about backup settings.
+  backupWarnings: string[];
 }
 
 // Combines the environment/YAML configuration with the stored settings.
@@ -164,6 +171,9 @@ export function mergeSettings(envCfg: AppConfig, stored: StoredSettings | null):
     instanceSources.set(i.name, 'app');
   }
 
+  const backups = resolveBackups(envCfg.backupsBase, stored?.backups);
+  warnings.push(...backups.warnings);
+
   if (oidc && oidc.allowedEmails.length === 0 && oidc.allowedGroups.length === 0) {
     warnings.push(
       `SSO has no allowed accounts (matched on the "${oidc.allowlistClaim}" claim) or groups, so every account the identity provider signs in gets access. ` +
@@ -181,6 +191,7 @@ export function mergeSettings(envCfg: AppConfig, stored: StoredSettings | null):
     cfg: {
       ...envCfg,
       instances,
+      backups: backups.config,
       auth: { ...a, local, oidc, cfAccess, disabled: noLoginSrc !== null, sessionSecret },
     },
     sources: {
@@ -192,6 +203,7 @@ export function mergeSettings(envCfg: AppConfig, stored: StoredSettings | null):
       instances: instanceSources,
     },
     warnings,
+    backupWarnings: backups.warnings,
   };
 }
 

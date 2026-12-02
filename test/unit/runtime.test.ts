@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -9,7 +9,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { mergeSettings, SettingsFile } from '../../src/server/admin/settings.js';
 import { loadConfig } from '../../src/server/config.js';
 import { Runtime, StartupError } from '../../src/server/runtime.js';
-import type { AuthSettingsView, InstanceView, MeResponse } from '../../src/shared/types.js';
+import type { AuthSettingsView, BackupSettingsView, BackupsOverview, InstanceView, MeResponse } from '../../src/shared/types.js';
 
 const CODE = 'ABCD-EFGH-JKMN';
 
@@ -663,5 +663,190 @@ describe('SSO allowlist claim', () => {
     const after = (await view()).oidc;
     expect(after.settings?.allowlistClaim).not.toBe('preferred_username');
     expect(after.pending).toMatchObject({ allowlistClaim: 'upn' });
+  });
+});
+
+describe('stored backup settings', () => {
+  const base = (env: Record<string, string> = {}) => loadConfig({ PORT: '0', AUTH_DISABLED: 'true', DATA_DIR: '/data', ...env });
+  const stored = (backups: unknown) => ({ ...emptyStored(), backups }) as never;
+
+  it('keeps the built-in DATA_DIR destination when the app adds one, so its backups stay listed', () => {
+    const m = mergeSettings(base(), stored({ destinations: [{ id: 'nas', type: 'local', path: '/mnt/nas' }] }));
+    expect(m.cfg.backups.destinations.map((d) => d.id)).toEqual(['local', 'nas']);
+    expect([...m.cfg.backups.sources.destinations]).toEqual([
+      ['local', 'default'],
+      ['nas', 'app'],
+    ]);
+  });
+
+  it('lets the environment win per destination id and per setting, with a warning', () => {
+    const m = mergeSettings(
+      base({ BACKUP_DIR: '/env-backups', BACKUP_KEEP_LAST: '7', BACKUP_SCHEDULE: '0 3 * * *' }),
+      stored({
+        destinations: [{ id: 'local', type: 'local', path: '/elsewhere' }],
+        schedule: { type: 'interval', minutes: 60 },
+        retention: { keepLast: 99, keepPreSync: 3 },
+      })
+    );
+    const b = m.cfg.backups;
+    expect(b.destinations).toEqual([{ id: 'local', type: 'local', path: '/env-backups' }]);
+    expect(b.schedule).toMatchObject({ type: 'cron', expression: '0 3 * * *' });
+    expect(b.retention).toEqual({ keepLast: 7, keepPreSync: 3 });
+    expect(b.sources.retention).toEqual({ keepLast: 'env', keepDays: 'default', keepPreSync: 'app' });
+    expect(m.backupWarnings).toHaveLength(3);
+    expect(m.warnings).toEqual(expect.arrayContaining(m.backupWarnings));
+  });
+
+  it('turns automatic backups off for a stored schedule that no longer works, without refusing to start', () => {
+    const m = mergeSettings(base(), stored({ schedule: { type: 'cron', expression: '0 3 * * *', timezone: 'Mars/Olympus' } }));
+    expect(m.cfg.backups.schedule).toEqual({ type: 'manual' });
+    expect(m.backupWarnings.join(' ')).toMatch(/automatic backups are off/);
+  });
+
+  it('reads settings saved before backups could be set up in the app', async () => {
+    const dir = tempDir();
+    writeFileSync(join(dir, 'app-settings.json'), JSON.stringify(emptyStored()));
+    expect((await new SettingsFile(dir).read())?.backups).toBeUndefined();
+  });
+});
+
+function emptyStored() {
+  return { version: 1, sessionSecret: 's'.repeat(64), auth: { noLogin: true }, instances: [] };
+}
+
+describe('Backup settings page', () => {
+  let app: Awaited<ReturnType<typeof start>>;
+  let c: Client;
+  let dav: { server: Server; url: string };
+  let other: { server: Server; url: string };
+  const davAuth = `Basic ${Buffer.from('me:dav-secret').toString('base64')}`;
+  const seen: { origin: string; method: string; path: string; auth: string | undefined }[] = [];
+
+  // A WebDAV server that wants me:dav-secret.
+  const davHandler = (origin: string) => (req: import('node:http').IncomingMessage, res: import('node:http').ServerResponse) => {
+    req.resume();
+    seen.push({ origin, method: req.method ?? '', path: req.url ?? '', auth: req.headers.authorization });
+    if (req.headers.authorization !== davAuth) {
+      res.writeHead(401, { 'content-type': 'text/plain' }).end(`denied for ${req.headers.authorization ?? 'nobody'}`);
+      return;
+    }
+    if (req.method === 'PROPFIND') {
+      res.writeHead(207, { 'content-type': 'application/xml' }).end('<?xml version="1.0"?><d:multistatus xmlns:d="DAV:"></d:multistatus>');
+      return;
+    }
+    res.writeHead(req.method === 'DELETE' ? 204 : 201).end();
+  };
+
+  const view = async () => (await (await c.req('/api/admin/backups')).json()) as BackupSettingsView;
+  const error = async (res: Response) => ((await res.json()) as { error: string }).error;
+
+  beforeAll(async () => {
+    dav = await listen(davHandler('dav'));
+    other = await listen(davHandler('other'));
+    app = await start({ DATA_DIR: tempDir(), PIHOLE_INSTANCES: `envpi|${fakeUrl}|pi-pw`, BACKUP_KEEP_LAST: '7' });
+    c = new Client(app.url);
+    await c.req('/setup', { method: 'POST', json: { code: CODE, mode: 'password', username: 'admin', password: 'correct horse' } });
+    await c.login();
+  });
+  afterAll(async () => {
+    await app.close();
+    dav.server.close();
+    other.server.close();
+  });
+
+  it('shows where each setting comes from', async () => {
+    const v = await view();
+    expect(v.destinations).toEqual([
+      { id: 'local', type: 'local', source: 'default', target: expect.stringMatching(/backups$/), fields: null },
+    ]);
+    expect(v.retention).toEqual({
+      keepLast: { source: 'env', value: 7 },
+      keepDays: { source: 'default', value: null },
+      keepPreSync: { source: 'default', value: 10 },
+    });
+    expect(v.schedule).toEqual({ source: 'default', value: { type: 'manual' } });
+  });
+
+  it('adds a folder only after writing to it, and leaves no test file behind', async () => {
+    const folder = tempDir();
+    const add = (json: unknown) => c.req('/api/admin/backups/destinations', { method: 'POST', json });
+    expect((await add({ id: 'nas', type: 'local', path: 'relative/dir' })).status).toBe(400);
+    expect((await add({ id: 'local', type: 'local', path: folder })).status).toBe(409);
+    expect((await add({ id: 'nas', type: 'local', path: folder })).status).toBe(200);
+    expect(readdirSync(folder)).toEqual([]);
+    const v = await view();
+    expect(v.destinations.map((d) => [d.id, d.source])).toEqual([
+      ['local', 'default'],
+      ['nas', 'app'],
+    ]);
+    // Part of the running backups right away.
+    const overview = (await (await c.req('/api/backups')).json()) as BackupsOverview;
+    expect(overview.destinations.map((d) => d.id)).toEqual(['local', 'nas']);
+    expect((await c.req('/api/admin/backups/destinations/local', { method: 'DELETE' })).status).toBe(409);
+  });
+
+  it('tests WebDAV credentials, keeps them on edits to the same server only, and never shows them', async () => {
+    const add = (json: unknown) => c.req('/api/admin/backups/destinations', { method: 'POST', json });
+    const input = { id: 'cloud', type: 'webdav', url: `${dav.url}/pihole`, username: 'me', insecureTls: false };
+    const withUserinfo = await add({ ...input, url: dav.url.replace('http://', 'http://me:dav-secret@') });
+    expect(withUserinfo.status).toBe(400);
+    const wrong = await add({ ...input, password: 'not-it' });
+    expect(wrong.status).toBe(400);
+    expect(await error(wrong)).not.toContain('not-it');
+    expect((await add({ ...input, password: 'dav-secret' })).status).toBe(200);
+    expect(seen.some((s) => s.method === 'PUT' && s.path.endsWith('/.pihole-fleet-write-test'))).toBe(true);
+    expect(seen.some((s) => s.method === 'DELETE' && s.path.endsWith('/.pihole-fleet-write-test'))).toBe(true);
+
+    const cloud = (await view()).destinations.find((d) => d.id === 'cloud');
+    expect(cloud?.fields).toEqual({ type: 'webdav', url: `${dav.url}/pihole`, username: 'me', passwordSet: true, insecureTls: false });
+
+    // No password in the edit: the stored one is used.
+    const put = (json: unknown) => c.req('/api/admin/backups/destinations/cloud', { method: 'PUT', json });
+    expect((await put({ ...input, url: `${dav.url}/other-folder` })).status).toBe(200);
+    // Another server never gets the stored password.
+    seen.length = 0;
+    expect((await put({ ...input, url: `${other.url}/pihole` })).status).toBe(400);
+    const toOther = seen.filter((s) => s.origin === 'other');
+    expect(toOther.length).toBeGreaterThan(0);
+    expect(toOther.every((s) => s.auth !== davAuth)).toBe(true);
+    expect((await put({ ...input, id: 'renamed' })).status).toBe(400);
+
+    const bodies = [await (await c.req('/api/admin/backups')).text(), await (await c.req('/api/backups')).text(), await (await c.req('/api/audit')).text()];
+    for (const b of bodies) expect(b).not.toContain('dav-secret');
+  });
+
+  it('saves schedule, instances and retention, except what the environment sets', async () => {
+    const save = (json: unknown) => c.req('/api/admin/backups/settings', { method: 'PUT', json });
+    expect((await save({ retention: { keepLast: 3 } })).status).toBe(409);
+    expect((await save({ schedule: { type: 'cron', expression: '0 3 * * *', timezone: 'Mars/Olympus' } })).status).toBe(400);
+    expect((await save({ instances: ['nope'] })).status).toBe(400);
+    expect(
+      (await save({ schedule: { type: 'cron', expression: '0 3 * * *' }, instances: ['envpi'], retention: { keepDays: 14, keepPreSync: 4 } })).status
+    ).toBe(200);
+    let v = await view();
+    expect(v.schedule).toEqual({ source: 'app', value: { type: 'cron', expression: '0 3 * * *' } });
+    expect(v.instances).toEqual({ source: 'app', value: ['envpi'] });
+    expect(v.retention.keepDays).toEqual({ source: 'app', value: 14 });
+    const overview = (await (await c.req('/api/backups')).json()) as BackupsOverview;
+    expect(overview.nextRun).not.toBeNull();
+    expect(overview.retention).toEqual({ keepLast: 7, keepDays: 14, keepPreSync: 4 });
+    // null removes the age limit; an empty selection means all instances.
+    expect((await save({ instances: [], retention: { keepDays: null } })).status).toBe(200);
+    v = await view();
+    expect(v.retention.keepDays).toEqual({ source: 'default', value: null });
+    expect(v.instances).toEqual({ source: 'default', value: [] });
+  });
+
+  it('removes a destination only when no sync job backs up to it, and keeps its backups', async () => {
+    const job = await c.req('/api/sync/jobs', {
+      method: 'POST',
+      json: { name: 'nightly', mode: 'two-way', schedule: { type: 'manual' }, backup: { beforeRun: 'always', destinations: ['nas'] } },
+    });
+    expect(job.status).toBeLessThan(300);
+    const refused = await c.req('/api/admin/backups/destinations/nas', { method: 'DELETE' });
+    expect(refused.status).toBe(409);
+    expect(await error(refused)).toMatch(/nightly/);
+    expect((await c.req('/api/admin/backups/destinations/cloud', { method: 'DELETE' })).status).toBe(200);
+    expect((await view()).destinations.map((d) => d.id)).toEqual(['local', 'nas']);
   });
 });

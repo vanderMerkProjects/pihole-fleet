@@ -16,7 +16,7 @@
 import { parse as parseYaml } from 'yaml';
 import { z } from 'zod';
 import { field, own } from '../shared/safe.js';
-import { type BackupsConfig, loadBackupsConfig } from './backups/config.js';
+import { type BackupsBase, type BackupsConfig, loadBackupsBase, resolveBackups } from './backups/config.js';
 import { readOperatorFile, secretEnv } from './secrets.js';
 
 export interface InstanceConfig {
@@ -98,6 +98,9 @@ export interface AppConfig {
   // Sync jobs defined in the YAML file (validated by the sync module).
   syncJobs: unknown[];
   backups: BackupsConfig;
+  // The environment and config file part of `backups`, which stored settings
+  // are applied to.
+  backupsBase: BackupsBase;
 }
 
 // Keys that are expected to differ between instances (network identity, paths,
@@ -319,6 +322,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     cfAccess: cfTeam && cfAud ? { teamDomain: normalizeTeamDomain(cfTeam), aud: cfAud } : null,
   };
 
+  const backupsBase = loadBackupsBase(fileCfg.backups, env, (env.DATA_DIR ?? fileCfg.dataDir ?? '').trim() || null);
   return {
     port,
     baseUrl,
@@ -331,7 +335,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     limits: loadLimits(env, fileCfg.limits),
     dataDir: (env.DATA_DIR ?? fileCfg.dataDir ?? '').trim() || null,
     syncJobs: fileCfg.sync?.jobs ?? [],
-    backups: loadBackupsConfig(fileCfg.backups, env, (env.DATA_DIR ?? fileCfg.dataDir ?? '').trim() || null),
+    backups: resolveBackups(backupsBase).config,
+    backupsBase,
   };
 }
 

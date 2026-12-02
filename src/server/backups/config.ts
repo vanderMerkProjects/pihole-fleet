@@ -1,5 +1,6 @@
 // Backup configuration from the YAML file (`backups:`) and environment
-// shortcuts for simple setups. Credentials can be inline, files (…File) or
+// shortcuts for simple setups, plus the Backup settings page (stored in
+// app-settings.json; the environment wins). Credentials can be inline, files (…File) or
 // *_FILE environment variables.
 //
 // YAML:
@@ -28,16 +29,52 @@ export type DestinationConfig =
   | ({ id: string; type: 's3' } & S3Options)
   | ({ id: string; type: 'webdav' } & WebDavOptions);
 
+export interface Retention {
+  keepLast: number;
+  keepDays?: number;
+  keepPreSync: number;
+}
+
+// Where a backup setting comes from: the environment or config file, the
+// app's stored settings (Backup settings page), or the built-in default.
+export type BackupSource = 'env' | 'app' | 'default';
+
+export interface BackupSources {
+  destinations: Map<string, BackupSource>;
+  schedule: BackupSource;
+  instances: BackupSource;
+  retention: Record<keyof Retention, BackupSource>;
+}
+
 export interface BackupsConfig {
   destinations: DestinationConfig[];
   schedule: SyncSchedule;
   instances: string[];
-  retention: { keepLast: number; keepDays?: number; keepPreSync: number };
+  retention: Retention;
+  passphrase: string | null;
+  errors: string[];
+  sources: BackupSources;
+}
+
+// What the environment and config file set, before stored settings and
+// defaults are applied. Settings they leave out are undefined.
+export interface BackupsBase {
+  destinations: DestinationConfig[];
+  // DATA_DIR/backups, used when the environment and config file name no
+  // destination. Decided from them alone, so adding a destination in the app
+  // never hides the backups already stored here.
+  defaultLocal: DestinationConfig | null;
+  schedule?: SyncSchedule;
+  instances?: string[];
+  retention: Partial<Retention>;
   passphrase: string | null;
   errors: string[];
 }
 
-const id = z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/, 'id: lowercase letters, digits and dashes');
+export const DEFAULT_RETENTION: Readonly<Retention> = { keepLast: 30, keepPreSync: 10 };
+
+export const destinationIdSchema = z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/, 'id: lowercase letters, digits and dashes');
+const id = destinationIdSchema;
 
 const destinationSchema = z.discriminatedUnion('type', [
   z.object({ id, type: z.literal('local'), path: z.string().min(1) }),
@@ -66,34 +103,68 @@ const destinationSchema = z.discriminatedUnion('type', [
   }),
 ]);
 
+export const scheduleSchema = z.discriminatedUnion('type', [
+  z.object({ type: z.literal('manual') }),
+  // At most 35791 minutes (~24.8 days): longer delays overflow Node's
+  // timers, which would then fire immediately and keep firing.
+  z.object({ type: z.literal('interval'), minutes: z.number().int().min(5).max(MAX_INTERVAL_MINUTES) }),
+  z.object({ type: z.literal('cron'), expression: z.string().min(9), timezone: z.string().optional() }),
+]);
+
+const retentionSchema = z.object({
+  keepLast: z.number().int().min(1).optional(),
+  keepDays: z.number().int().min(1).optional(),
+  keepPreSync: z.number().int().min(1).optional(),
+});
+
+// No defaults here: they are applied after the stored settings, so it stays
+// known what the file itself sets.
 const schema = z
   .object({
     destinations: z.array(destinationSchema).default([]),
-    schedule: z
-      .discriminatedUnion('type', [
-        z.object({ type: z.literal('manual') }),
-        // At most 35791 minutes (~24.8 days): longer delays overflow Node's
-        // timers, which would then fire immediately and keep firing.
-        z.object({ type: z.literal('interval'), minutes: z.number().int().min(5).max(MAX_INTERVAL_MINUTES) }),
-        z.object({ type: z.literal('cron'), expression: z.string().min(9), timezone: z.string().optional() }),
-      ])
-      .default({ type: 'manual' }),
-    instances: z.array(z.string().min(1)).default([]),
-    retention: z
-      .object({
-        keepLast: z.number().int().min(1).default(30),
-        keepDays: z.number().int().min(1).optional(),
-        keepPreSync: z.number().int().min(1).default(10),
-      })
-      .default({ keepLast: 30, keepPreSync: 10 }),
+    schedule: scheduleSchema.optional(),
+    instances: z.array(z.string().min(1)).optional(),
+    retention: retentionSchema.optional(),
     encryption: z.object({ passphrase: z.string().optional(), passphraseFile: z.string().optional() }).optional(),
   })
-  .default({
-    destinations: [],
-    schedule: { type: 'manual' },
-    instances: [],
-    retention: { keepLast: 30, keepPreSync: 10 },
-  });
+  .optional();
+
+// Backup settings stored by the app, in app-settings.json (credentials as
+// values: the file is owner-only).
+export const storedBackupsSchema = z.object({
+  destinations: z
+    .array(
+      z.discriminatedUnion('type', [
+        z.object({ id, type: z.literal('local'), path: z.string().min(1) }),
+        z.object({
+          id,
+          type: z.literal('s3'),
+          endpoint: z.string().url().optional(),
+          region: z.string().min(1),
+          bucket: z.string().min(1),
+          prefix: z.string(),
+          accessKeyId: z.string().min(1),
+          secretAccessKey: z.string().min(1),
+          forcePathStyle: z.boolean(),
+          insecureTls: z.boolean(),
+        }),
+        z.object({
+          id,
+          type: z.literal('webdav'),
+          url: z.string().url(),
+          username: z.string().optional(),
+          password: z.string().optional(),
+          insecureTls: z.boolean(),
+        }),
+      ])
+    )
+    .default([]),
+  schedule: scheduleSchema.optional(),
+  instances: z.array(z.string().min(1)).optional(),
+  retention: retentionSchema.optional(),
+});
+
+export type StoredBackups = z.infer<typeof storedBackupsSchema>;
 
 function envBool(env: NodeJS.ProcessEnv, name: string): boolean | undefined {
   const v = own(env, name);
@@ -108,10 +179,11 @@ function envNum(env: NodeJS.ProcessEnv, name: string): number | undefined {
   return n;
 }
 
-export function loadBackupsConfig(raw: unknown, env: NodeJS.ProcessEnv, dataDir: string | null): BackupsConfig {
+// The environment and config file part of the backup settings.
+export function loadBackupsBase(raw: unknown, env: NodeJS.ProcessEnv, dataDir: string | null): BackupsBase {
   const errors: string[] = [];
   const parsed = schema.safeParse(raw ?? undefined);
-  const file = parsed.success ? parsed.data : schema.parse(undefined);
+  const file = (parsed.success ? parsed.data : undefined) ?? { destinations: [] };
   if (!parsed.success) {
     errors.push(`backups: ${parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ')}`);
   }
@@ -188,9 +260,10 @@ export function loadBackupsConfig(raw: unknown, env: NodeJS.ProcessEnv, dataDir:
     });
   }
   // Nothing configured: keep backups next to the app's data, if there is any.
-  if (destinations.length === 0 && dataDir && own(env, 'BACKUP_DEFAULT_LOCAL') !== 'false') {
-    destinations.push({ id: 'local', type: 'local', path: `${dataDir.replace(/[\\/]+$/, '')}/backups` });
-  }
+  const defaultLocal: DestinationConfig | null =
+    destinations.length === 0 && dataDir && own(env, 'BACKUP_DEFAULT_LOCAL') !== 'false'
+      ? { id: 'local', type: 'local', path: `${dataDir.replace(/[\\/]+$/, '')}/backups` }
+      : null;
   const ids = new Set<string>();
   for (const d of destinations) {
     if (ids.has(d.id)) errors.push(`backups: duplicate destination id "${d.id}"`);
@@ -198,10 +271,10 @@ export function loadBackupsConfig(raw: unknown, env: NodeJS.ProcessEnv, dataDir:
   }
 
   const cron = own(env, 'BACKUP_SCHEDULE');
-  let schedule: SyncSchedule = cron
+  let schedule: SyncSchedule | undefined = cron
     ? { type: 'cron', expression: cron, timezone: own(env, 'BACKUP_TIMEZONE') || undefined }
     : file.schedule;
-  if (schedule.type === 'cron') {
+  if (schedule?.type === 'cron') {
     const problem = validateCron(schedule.expression, schedule.timezone);
     if (problem) {
       errors.push(`backups: schedule: ${problem}; automatic backups are off`);
@@ -209,17 +282,91 @@ export function loadBackupsConfig(raw: unknown, env: NodeJS.ProcessEnv, dataDir:
     }
   }
 
+  const retention: Partial<Retention> = {};
+  const keepLast = envNum(env, 'BACKUP_KEEP_LAST') ?? file.retention?.keepLast;
+  const keepDays = envNum(env, 'BACKUP_KEEP_DAYS') ?? file.retention?.keepDays;
+  const keepPreSync = envNum(env, 'BACKUP_KEEP_PRE_SYNC') ?? file.retention?.keepPreSync;
+  if (keepLast !== undefined) retention.keepLast = keepLast;
+  if (keepDays !== undefined) retention.keepDays = keepDays;
+  if (keepPreSync !== undefined) retention.keepPreSync = keepPreSync;
+
   return {
     destinations,
-    schedule,
-    instances: file.instances,
-    retention: {
-      keepLast: envNum(env, 'BACKUP_KEEP_LAST') ?? file.retention.keepLast,
-      keepDays: envNum(env, 'BACKUP_KEEP_DAYS') ?? file.retention.keepDays,
-      keepPreSync: envNum(env, 'BACKUP_KEEP_PRE_SYNC') ?? file.retention.keepPreSync,
-    },
+    defaultLocal,
+    ...(schedule ? { schedule } : {}),
+    ...(file.instances ? { instances: file.instances } : {}),
+    retention,
     passphrase:
       secretEnv(env, 'BACKUP_PASSPHRASE') ?? secretValue(file.encryption?.passphrase, file.encryption?.passphraseFile) ?? null,
     errors,
   };
+}
+
+// Applies the stored settings and then the defaults to the environment and
+// config file part. The environment wins per destination id and per setting.
+// Stored values it overrides, or that no longer work, only produce warnings:
+// they never stop the app from starting.
+export function resolveBackups(base: BackupsBase, stored?: StoredBackups | null): { config: BackupsConfig; warnings: string[] } {
+  const warnings: string[] = [];
+  const destinations: DestinationConfig[] = [...base.destinations];
+  const destinationSources = new Map<string, BackupSource>(base.destinations.map((d) => [d.id, 'env' as const]));
+  if (base.destinations.length === 0 && base.defaultLocal) {
+    destinations.push(base.defaultLocal);
+    destinationSources.set(base.defaultLocal.id, 'default');
+  }
+  for (const d of stored?.destinations ?? []) {
+    if (destinationSources.has(d.id)) {
+      warnings.push(`Backup destination "${d.id}" is also set in the environment or config file (or is the built-in one), which wins.`);
+      continue;
+    }
+    destinations.push({ ...d });
+    destinationSources.set(d.id, 'app');
+  }
+
+  const pick = <T>(fromEnv: T | undefined, fromApp: T | undefined, fallback: T, label: string): [T, BackupSource] => {
+    if (fromEnv !== undefined) {
+      if (fromApp !== undefined) warnings.push(`The backup ${label} is also set in the environment or config file, which wins.`);
+      return [fromEnv, 'env'];
+    }
+    return fromApp === undefined ? [fallback, 'default'] : [fromApp, 'app'];
+  };
+
+  let storedSchedule = stored?.schedule;
+  if (storedSchedule?.type === 'cron') {
+    const problem = validateCron(storedSchedule.expression, storedSchedule.timezone);
+    if (problem) {
+      warnings.push(`The stored backup schedule doesn't work (${problem}), so automatic backups are off.`);
+      storedSchedule = { type: 'manual' };
+    }
+  }
+  const [schedule, scheduleSrc] = pick<SyncSchedule>(base.schedule, storedSchedule, { type: 'manual' }, 'schedule');
+  const [instances, instancesSrc] = pick<string[]>(base.instances, stored?.instances, [], 'instance selection');
+  const r = stored?.retention ?? {};
+  const [keepLast, keepLastSrc] = pick(base.retention.keepLast, r.keepLast, DEFAULT_RETENTION.keepLast, 'retention (keep last)');
+  const [keepPreSync, keepPreSyncSrc] = pick(base.retention.keepPreSync, r.keepPreSync, DEFAULT_RETENTION.keepPreSync, 'retention (keep before sync)');
+  // No age limit by default.
+  const [keepDays, keepDaysSrc] = pick<number | undefined>(base.retention.keepDays, r.keepDays, undefined, 'retention (keep days)');
+
+  return {
+    config: {
+      destinations,
+      schedule,
+      instances: [...instances],
+      retention: { keepLast, ...(keepDays === undefined ? {} : { keepDays }), keepPreSync },
+      passphrase: base.passphrase,
+      errors: [...base.errors],
+      sources: {
+        destinations: destinationSources,
+        schedule: scheduleSrc,
+        instances: instancesSrc,
+        retention: { keepLast: keepLastSrc, keepDays: keepDaysSrc, keepPreSync: keepPreSyncSrc },
+      },
+    },
+    warnings,
+  };
+}
+
+// The environment and config file alone (no stored settings).
+export function loadBackupsConfig(raw: unknown, env: NodeJS.ProcessEnv, dataDir: string | null): BackupsConfig {
+  return resolveBackups(loadBackupsBase(raw, env, dataDir)).config;
 }

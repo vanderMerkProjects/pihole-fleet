@@ -36,7 +36,14 @@ export interface Destination {
   // All backups, or only those of one instance folder.
   list(instanceSlug?: string): Promise<Listing>;
   remove(name: string): Promise<void>;
+  // Writes, lists and deletes a marker object (never a valid backup name),
+  // to check the settings before they are saved. Throws on failure.
+  probe(): Promise<void>;
 }
+
+// Not a canonical backup name, so listings and retention never see it.
+export const PROBE_NAME = '.pihole-fleet-write-test';
+const PROBE_DATA = Buffer.from('pihole-fleet write test');
 
 const xml = new XMLParser({ removeNSPrefix: true, parseTagValue: false, isArray: (n) => n === 'Contents' || n === 'response' });
 
@@ -144,6 +151,19 @@ export class LocalDestination implements Destination {
   async remove(name: string): Promise<void> {
     await rm(this.path(name), { force: true });
   }
+
+  async probe(): Promise<void> {
+    const marker = join(this.dir, PROBE_NAME);
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- configured backup dir
+    await mkdir(this.dir, { recursive: true, mode: 0o700 });
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- configured backup dir + fixed name
+    await writeFile(marker, PROBE_DATA, { mode: 0o600 });
+    try {
+      await this.list();
+    } finally {
+      await rm(marker, { force: true });
+    }
+  }
 }
 
 // ── S3 and compatible ────────────────────────────────────────────────────────
@@ -244,6 +264,17 @@ export class S3Destination implements Destination {
     if (!parseName(name)) throw new Error('Invalid backup name');
     const res = await this.request('DELETE', this.objectUrl(this.prefix + name));
     if (res.status !== 404) await failIfNotOk(res, `Delete on ${this.id}`);
+  }
+
+  async probe(): Promise<void> {
+    const url = this.objectUrl(this.prefix + PROBE_NAME);
+    await failIfNotOk(await this.request('PUT', url, PROBE_DATA), `Upload to ${this.id}`);
+    try {
+      await this.list();
+    } finally {
+      const res = await this.request('DELETE', url);
+      if (res.status !== 404) await failIfNotOk(res, `Delete on ${this.id}`);
+    }
   }
 }
 
@@ -359,5 +390,18 @@ export class WebDavDestination implements Destination {
     if (!parseName(name)) throw new Error('Invalid backup name');
     const res = await send(this.url(name), { method: 'DELETE', headers: this.headers() }, this.dispatcher);
     if (res.status !== 404) await failIfNotOk(res, `Delete on ${this.id}`);
+  }
+
+  async probe(): Promise<void> {
+    await this.mkcol(this.base);
+    const url = this.url(PROBE_NAME);
+    const put = await send(url, { method: 'PUT', headers: this.headers({ 'Content-Type': 'application/octet-stream' }), body: PROBE_DATA }, this.dispatcher);
+    await failIfNotOk(put, `Upload to ${this.id}`);
+    try {
+      await this.list();
+    } finally {
+      const res = await send(url, { method: 'DELETE', headers: this.headers() }, this.dispatcher);
+      if (res.status !== 404) await failIfNotOk(res, `Delete on ${this.id}`);
+    }
   }
 }

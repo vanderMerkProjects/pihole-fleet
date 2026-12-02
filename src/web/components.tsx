@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
-import type { InstanceResult } from '../shared/types.js';
+import type { InstanceResult, SyncSchedule } from '../shared/types.js';
 import { ApiError } from './api';
 import { useInstances } from './instances';
 
@@ -208,4 +208,83 @@ export function Logo({ size }: { size: number }) {
       <circle cx="21" cy="21" r="3" fill="#bfe8dc" />
     </svg>
   );
+}
+
+// Manual, every N minutes, or a cron expression with an optional time zone.
+export function ScheduleEditor({
+  value,
+  onChange,
+  minMinutes,
+  defaultCron = '*/15 * * * *',
+  disabled = false,
+}: {
+  value: SyncSchedule;
+  onChange: (s: SyncSchedule) => void;
+  minMinutes: number;
+  defaultCron?: string;
+  disabled?: boolean;
+}) {
+  return (
+    <div className="row gap wrap">
+      <select
+        aria-label="Schedule type"
+        value={value.type}
+        disabled={disabled}
+        onChange={(e) => {
+          const t = e.target.value;
+          onChange(
+            t === 'interval'
+              ? { type: 'interval', minutes: Math.max(15, minMinutes) }
+              : t === 'cron'
+                ? { type: 'cron', expression: defaultCron }
+                : { type: 'manual' }
+          );
+        }}
+      >
+        <option value="manual">Manual only</option>
+        <option value="interval">Every N minutes</option>
+        <option value="cron">Cron expression</option>
+      </select>
+      {value.type === 'interval' && (
+        <input
+          aria-label="Minutes"
+          type="number"
+          min={minMinutes}
+          value={value.minutes}
+          disabled={disabled}
+          onChange={(e) => {
+            onChange({ type: 'interval', minutes: Number(e.target.value) || minMinutes });
+          }}
+        />
+      )}
+      {value.type === 'cron' && (
+        <>
+          <input
+            aria-label="Cron expression"
+            className="mono"
+            value={value.expression}
+            disabled={disabled}
+            onChange={(e) => {
+              onChange({ ...value, expression: e.target.value });
+            }}
+          />
+          <input
+            aria-label="Time zone"
+            placeholder="Time zone (e.g. Europe/Amsterdam)"
+            value={value.timezone ?? ''}
+            disabled={disabled}
+            onChange={(e) => {
+              onChange({ ...value, timezone: e.target.value || undefined });
+            }}
+          />
+        </>
+      )}
+    </div>
+  );
+}
+
+export function scheduleText(s: SyncSchedule, manual = 'Manual only'): string {
+  if (s.type === 'manual') return manual;
+  if (s.type === 'interval') return `Every ${String(s.minutes)} min`;
+  return `Cron ${s.expression}${s.timezone ? ` (${s.timezone})` : ''}`;
 }
