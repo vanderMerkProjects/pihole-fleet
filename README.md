@@ -52,7 +52,7 @@ needs to be installed on the Pi-holes.
 docker run --rm -it ghcr.io/vandermerkprojects/pihole-fleet node dist/server/hash-password.js
 
 # 2. Run it
-docker run -d --name pihole-fleet -p 8080:8080 \
+docker run -d --name pihole-fleet -p 8080:8080 --stop-timeout 120 \
   -e PIHOLE_INSTANCES='primary|http://192.168.1.2|app-pw-1,secondary|http://192.168.1.3|app-pw-2' \
   -e ADMIN_PASSWORD_HASH='$argon2id$…' \
   -e SESSION_SECRET="$(openssl rand -hex 32)" \

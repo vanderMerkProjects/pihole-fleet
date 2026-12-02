@@ -18,6 +18,10 @@ export function App() {
   const [me, setMe] = useState<MeResponse | null>(null);
   const [instances, setInstances] = useState<Instance[]>([]);
   const [inventoryError, setInventoryError] = useState<string | null>(null);
+  // Fleet pages only render once the instance list has loaded: without it,
+  // an action with the default selection would mean "all instances" while
+  // the user can't see which those are.
+  const [inventoryLoaded, setInventoryLoaded] = useState(false);
   const navigate = useNavigate();
 
   // The instance list is loaded separately from the session: a failure here
@@ -26,6 +30,7 @@ export function App() {
     try {
       setInstances(await getJson<Instance[]>('/api/instances'));
       setInventoryError(null);
+      setInventoryLoaded(true);
     } catch (e) {
       setInventoryError(e instanceof Error ? e.message : String(e));
     }
@@ -113,6 +118,8 @@ export function App() {
               </button>
             </div>
           )}
+          {!inventoryLoaded && !inventoryError && <div className="muted">Loading instances…</div>}
+          {inventoryLoaded && (
           <Routes>
             <Route path="/" element={<Dashboard />} />
             {/* Keyed by kind so filters and selection reset when switching pages. */}
@@ -126,6 +133,7 @@ export function App() {
             <Route path="/activity" element={<Activity />} />
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>
+          )}
         </main>
       </div>
     </InstancesContext.Provider>

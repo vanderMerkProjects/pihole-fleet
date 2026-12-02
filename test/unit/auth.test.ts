@@ -237,6 +237,14 @@ describe('login limiter', () => {
     expect(await auth.check('10.0.9.9', 'admin', 'right password')).toBe('ok');
   });
 
+  it('stores nothing for addresses whose attempts are throttled', async () => {
+    const { LocalAuth } = await import('../../src/server/auth/local.js');
+    const auth = new LocalAuth('admin', await hash('right password'), 10, 60_000, 1, 1);
+    expect(await auth.check('10.2.0.1', 'admin', 'wrong')).toBe('invalid');
+    for (let i = 2; i < 200; i++) expect(await auth.check(`10.2.0.${i}`, 'admin', 'wrong')).toBe('busy');
+    expect((auth as unknown as { attempts: Map<string, unknown> }).attempts.size).toBe(1);
+  });
+
   it('throttles password checks fleet-wide, reserving before the slow check', async () => {
     const { LocalAuth } = await import('../../src/server/auth/local.js');
     // 3 checks per minute, 2 at a time.
