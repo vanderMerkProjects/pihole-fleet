@@ -15,6 +15,7 @@ import {
   useBusy,
 } from '../components';
 import { useInstances } from '../instances';
+import { latestOnly } from '../latest';
 
 type Kind = 'hosts' | 'cname';
 
@@ -61,16 +62,20 @@ export function DnsRecords() {
   const [busy, setBusy] = useState(false);
   const error = failure?.gen === view.gen ? failure.error : null;
 
-  // Loads the matrix for the *current* view; drops the answer if the view
-  // changed meanwhile.
+  // Loads the matrix for the *current* view. Only the most recent request's
+  // answer is used: an answer for an earlier view, or an older load of the
+  // same view (e.g. one started before a write finished), is dropped.
+  const [startLoad] = useState(latestOnly);
   const load = useCallback(async (target: { kind: Kind; gen: number }) => {
+    const latest = startLoad();
+    const current = () => latest() && viewRef.current.gen === target.gen;
     try {
       const m = await getJson<Matrix<DnsRecordEntry>>(`/api/dns/${target.kind}`);
-      if (viewRef.current.gen === target.gen) setLoaded({ gen: target.gen, matrix: m });
+      if (current()) setLoaded({ gen: target.gen, matrix: m });
     } catch (e) {
-      if (viewRef.current.gen === target.gen) setFailure({ gen: target.gen, error: e });
+      if (current()) setFailure({ gen: target.gen, error: e });
     }
-  }, []);
+  }, [startLoad]);
 
   useEffect(() => {
     setFailure(null);

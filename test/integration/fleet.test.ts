@@ -213,6 +213,25 @@ describe('local DNS (CNAME)', () => {
   });
 });
 
+describe('local DNS (CNAME sync)', () => {
+  it('copies and removes CNAMEs on a target in one write', async () => {
+    const kept = `keep.${T}.lan`;
+    const gone = `gone.${T}.lan`;
+    expectAllOk(await api<Results>('POST', '/api/dns/cname/apply', { records: [`${kept},one.${T}.lan`], instances: [A.name] }));
+    expectAllOk(
+      await api<Results>('POST', '/api/dns/cname/apply', { records: [`${kept},two.${T}.lan`, `${gone},two.${T}.lan`], instances: [B.name] })
+    );
+    // `gone` is missing on the source, so syncing it removes it from B, while
+    // `kept` gets A's target: both in B's single config change.
+    const r = await api<Results>('POST', '/api/dns/cname/sync', { keys: [kept, gone], source: A.name });
+    expectAllOk(r);
+    expect(r.results.find((x) => x.instance === B.name)?.data).toMatchObject({ added: 1, replaced: 1, deleted: 1 });
+    const cfg = await B.getConfigElement<{ dns: { cnameRecords: string[] } }>('dns.cnameRecords');
+    expect(cfg.config.dns.cnameRecords.filter((x) => x.startsWith(`${kept},`))).toEqual([`${kept},one.${T}.lan`]);
+    expect(cfg.config.dns.cnameRecords.some((x) => x.startsWith(`${gone},`))).toBe(false);
+  });
+});
+
 describe('local DNS (dual-stack)', () => {
   it('keeps every wanted line for a name and syncs them together', async () => {
     const host = `dual.${T}.lan`;

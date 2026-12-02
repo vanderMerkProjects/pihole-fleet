@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { NavLink, Navigate, Route, Routes, useNavigate } from 'react-router-dom';
 import type { MeResponse } from '../shared/types.js';
 import { fetchMe, getJson, postJson } from './api';
@@ -38,8 +38,19 @@ export function App() {
     }
   }, []);
 
+  // Who the loaded instance list belongs to. When the session ends or another
+  // user signs in, the old list is dropped, so fleet pages stay hidden until
+  // the new session's list has loaded.
+  const sessionRef = useRef<string | null>(null);
   const refresh = useCallback(async () => {
     const m = await fetchMe();
+    const session = m.authenticated ? `${m.method ?? ''}:${m.user ?? ''}` : null;
+    if (session !== sessionRef.current) {
+      sessionRef.current = session;
+      setInstances([]);
+      setInventoryLoaded(false);
+      setInventoryError(null);
+    }
     setMe(m);
     if (m.authenticated) await loadInventory();
   }, [loadInventory]);
