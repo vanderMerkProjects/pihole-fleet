@@ -7,7 +7,7 @@
 // Pi-hole's small concurrent-session pool (webserver.api.max_sessions).
 // An empty password means the instance has no password set.
 
-import { Agent, type Dispatcher } from 'undici';
+import { Agent, type Dispatcher, fetch as undiciFetch } from 'undici';
 import type { InstanceConfig } from '../config.js';
 import type {
   PiClient,
@@ -91,52 +91,86 @@ export class PiholeClient {
 
   // ── Transport ─────────────────────────────────────────────────────────────
 
-  private async fetch(path: string, init: RequestInit & { timeoutMs?: number }): Promise<Response> {
+  // The timeout covers the whole exchange, including reading the body: the
+  // caller must call `done()` once it has consumed the response. For raw
+  // (streamed) responses the timer keeps running and bounds the stream too.
+  private async fetch(
+    path: string,
+    init: { method: string; headers?: Record<string, string>; body?: string; timeoutMs?: number }
+  ): Promise<{ res: Response; done: () => void; signal: AbortSignal }> {
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), init.timeoutMs ?? this.timeoutMs);
+    timer.unref?.();
+    const done = () => clearTimeout(timer);
     try {
-      return await fetch(`${this.url}/api${path}`, {
-        ...init,
+      // undici's own fetch, so a custom dispatcher (insecureTls) matches the
+      // undici version that runs the request.
+      const res = (await undiciFetch(`${this.url}/api${path}`, {
+        method: init.method,
+        headers: init.headers,
+        body: init.body,
         signal: ctrl.signal,
-        // undici's dispatcher option is accepted by Node's global fetch.
         ...(this.dispatcher ? { dispatcher: this.dispatcher } : {}),
-      } as RequestInit);
+      })) as unknown as Response;
+      return { res, done, signal: ctrl.signal };
     } catch (err) {
-      if (ctrl.signal.aborted) {
-        throw new PiholeApiError(`Timed out talking to ${this.name}`, 0, 'timeout');
-      }
-      const cause = (err as { cause?: { code?: string; message?: string } }).cause;
-      throw new PiholeApiError(
-        `Cannot reach ${this.name}: ${cause?.code ?? cause?.message ?? (err as Error).message}`,
-        0,
-        'unreachable'
-      );
+      done();
+      throw this.transportError(err, ctrl.signal);
+    }
+  }
+
+  private transportError(err: unknown, signal: AbortSignal): PiholeApiError {
+    if (err instanceof PiholeApiError) return err;
+    if (signal.aborted) return new PiholeApiError(`Timed out talking to ${this.name}`, 0, 'timeout');
+    const cause = (err as { cause?: { code?: string; message?: string } }).cause;
+    return new PiholeApiError(
+      `Cannot reach ${this.name}: ${cause?.code ?? cause?.message ?? (err as Error).message}`,
+      0,
+      'unreachable'
+    );
+  }
+
+  // Reads the body as text within the request's timeout.
+  private async readText(r: { res: Response; done: () => void; signal: AbortSignal }): Promise<string> {
+    try {
+      return await r.res.text();
+    } catch (err) {
+      throw this.transportError(err, r.signal);
     } finally {
-      clearTimeout(timer);
+      r.done();
     }
   }
 
   private async login(): Promise<string | null> {
     if (!this.password) return null;
-    const res = await this.fetch('/auth', {
+    const r = await this.fetch('/auth', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ password: this.password }),
     });
-    const data = (await res.json().catch(() => ({}))) as {
+    const text = await this.readText(r);
+    let data: {
       session?: { valid?: boolean; sid?: string | null; message?: string };
       error?: { key?: string; message?: string; hint?: string };
-    };
-    if (!res.ok || !data.session?.valid || !data.session.sid) {
-      const msg = data.error?.message ?? data.session?.message ?? `HTTP ${res.status}`;
-      throw new PiholeApiError(`Login to ${this.name} failed: ${msg}`, res.status || 401, 'auth');
+    } = {};
+    try {
+      data = JSON.parse(text) as typeof data;
+    } catch {
+      /* not JSON */
+    }
+    if (!r.res.ok || !data.session?.valid || !data.session.sid) {
+      const msg = data.error?.message ?? data.session?.message ?? `HTTP ${r.res.status}`;
+      throw new PiholeApiError(`Login to ${this.name} failed: ${msg}`, r.res.status || 401, 'auth');
     }
     return data.session.sid;
   }
 
-  private async session(forceNew = false): Promise<string | null> {
+  // Returns the current session id, logging in if needed. Pass the sid a
+  // request was rejected with to replace it — but only if it is still the
+  // current one, so concurrent 401s share a single re-login.
+  private async session(rejected?: string | null): Promise<string | null> {
     if (!this.password) return null;
-    if (this.sid && !forceNew) return this.sid;
+    if (this.sid && this.sid !== rejected) return this.sid;
     if (!this.loginInFlight) {
       this.loginInFlight = this.login()
         .then((sid) => {
@@ -154,7 +188,12 @@ export class PiholeClient {
     const sid = this.sid;
     this.sid = null;
     if (!sid) return;
-    await this.fetch('/auth', { method: 'DELETE', headers: { 'X-FTL-SID': sid } }).catch(() => {});
+    try {
+      const r = await this.fetch('/auth', { method: 'DELETE', headers: { 'X-FTL-SID': sid } });
+      await this.readText(r).catch(() => '');
+    } catch {
+      /* best effort */
+    }
   }
 
   async request<T>(method: string, path: string, opts: RequestOptions = {}): Promise<T> {
@@ -179,15 +218,16 @@ export class PiholeClient {
           body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
         });
 
-      let res = await send(await this.session());
-      if (res.status === 401 && this.password) {
-        await res.body?.cancel();
-        res = await send(await this.session(true));
+      const sid = await this.session();
+      let r = await send(sid);
+      if (r.res.status === 401 && this.password) {
+        await this.readText(r).catch(() => '');
+        r = await send(await this.session(sid));
       }
-      if (!res.ok) {
-        const text = await res.text();
+      if (!r.res.ok) {
+        const text = await this.readText(r);
         let key: string | undefined;
-        let message = text || `HTTP ${res.status}`;
+        let message = text || `HTTP ${r.res.status}`;
         let hint: string | null | undefined;
         try {
           const j = JSON.parse(text) as { error?: { key?: string; message?: string; hint?: string | null } };
@@ -199,12 +239,12 @@ export class PiholeClient {
         } catch {
           /* not JSON */
         }
-        throw new PiholeApiError(message, res.status, key, hint);
+        throw new PiholeApiError(message, r.res.status, key, hint);
       }
-      if (opts.raw) return res as unknown as T;
-      if (res.status === 204) return undefined as T;
-      const text = await res.text();
-      return (text ? JSON.parse(text) : undefined) as T;
+      if (opts.raw) return r.res as unknown as T;
+      const text = await this.readText(r);
+      if (r.res.status === 204 || !text) return undefined as T;
+      return JSON.parse(text) as T;
     });
   }
 

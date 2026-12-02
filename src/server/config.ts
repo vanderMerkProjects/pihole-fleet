@@ -175,7 +175,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     sessionSecret: secretEnv(env, 'SESSION_SECRET') ?? null,
     sessionTtlHours: Number(env.SESSION_TTL_HOURS ?? 12),
     local: passwordHash
-      ? { username: env.ADMIN_USERNAME ?? 'admin', passwordHash }
+      ? { username: env.ADMIN_USERNAME || 'admin', passwordHash }
       : null,
     oidc:
       oidcIssuer && oidcClientId
@@ -183,11 +183,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
             issuer: oidcIssuer,
             clientId: oidcClientId,
             clientSecret: secretEnv(env, 'OIDC_CLIENT_SECRET') ?? '',
-            scopes: env.OIDC_SCOPES ?? 'openid profile email',
-            label: env.OIDC_LABEL ?? 'Single sign-on',
+            scopes: env.OIDC_SCOPES || 'openid profile email',
+            label: env.OIDC_LABEL || 'Single sign-on',
             allowedEmails: list(env.OIDC_ALLOWED_EMAILS).map((e) => e.toLowerCase()),
             allowedGroups: list(env.OIDC_ALLOWED_GROUPS),
-            groupsClaim: env.OIDC_GROUPS_CLAIM ?? 'groups',
+            groupsClaim: env.OIDC_GROUPS_CLAIM || 'groups',
           }
         : null,
     cfAccess: cfTeam && cfAud ? { teamDomain: normalizeTeamDomain(cfTeam), aud: cfAud } : null,

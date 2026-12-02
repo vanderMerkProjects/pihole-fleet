@@ -53,7 +53,8 @@ export class Auth {
         if (user === existing.u) return existing;
       } else if (existing.m === 'none') {
         if (this.cfg.auth.disabled) return existing;
-      } else {
+      } else if ((existing.m === 'local' && this.local) || (existing.m === 'oidc' && this.oidc)) {
+        // Only honour methods that are still enabled.
         return existing;
       }
     }

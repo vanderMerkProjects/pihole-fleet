@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { DnsRecordEntry, InstanceResult, Matrix } from '../../shared/types.js';
 import { getJson, postJson, type Results } from '../api';
 import { ErrorBox, InstanceErrors, InstancePicker, Modal, ResultsPanel, StatusBadge, useBusy } from '../components';
@@ -27,7 +27,10 @@ export function DnsRecords() {
   const [kind, setKind] = useState<Kind>('hosts');
   const def = DEFS[kind];
   const instances = useInstances();
-  const [matrix, setMatrix] = useState<Matrix<DnsRecordEntry> | null>(null);
+  // Tagged with the kind it was loaded for, so a stale hosts matrix can never
+  // drive actions on the CNAME tab (or vice versa).
+  const [loaded, setLoaded] = useState<{ kind: Kind; matrix: Matrix<DnsRecordEntry> } | null>(null);
+  const matrix = loaded?.kind === kind ? loaded.matrix : null;
   const [onlyDiff, setOnlyDiff] = useState(false);
   const [search, setSearch] = useState('');
   const [adding, setAdding] = useState(false);
@@ -35,8 +38,11 @@ export function DnsRecords() {
   const [results, setResults] = useState<{ title: string; results: InstanceResult[] } | null>(null);
   const { busy, error, run } = useBusy();
 
+  const latest = useRef(0);
   const load = useCallback(async () => {
-    setMatrix(await getJson<Matrix<DnsRecordEntry>>(`/api/dns/${kind}`));
+    const seq = ++latest.current;
+    const m = await getJson<Matrix<DnsRecordEntry>>(`/api/dns/${kind}`);
+    if (seq === latest.current) setLoaded({ kind, matrix: m });
   }, [kind]);
 
   useEffect(() => {

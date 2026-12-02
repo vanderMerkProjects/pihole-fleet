@@ -194,3 +194,22 @@ describe('auth disabled', () => {
     }
   });
 });
+
+describe('cookie purposes', () => {
+  it('never accepts a pending OIDC cookie as a session', async () => {
+    const { SessionManager, OIDC_COOKIE, SESSION_COOKIE } = await import('../../src/server/auth/session.js');
+    const sm = new SessionManager('s'.repeat(40), 3600_000, false);
+    let value = '';
+    const res = {
+      cookie: (_name: string, v: string) => {
+        value = v;
+      },
+    } as unknown as import('express').Response;
+    sm.setTransient(res, OIDC_COOKIE, { state: 's', nonce: 'n', verifier: 'v' }, 60_000);
+    const req = { cookies: { [SESSION_COOKIE]: value } } as unknown as import('express').Request;
+    expect(sm.read(req)).toBeNull();
+    // …and the transient reader still accepts it under its own name.
+    const req2 = { cookies: { [OIDC_COOKIE]: value } } as unknown as import('express').Request;
+    expect(sm.readTransient(req2, OIDC_COOKIE)).toMatchObject({ state: 's' });
+  });
+});

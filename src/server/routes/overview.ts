@@ -22,6 +22,8 @@ import { checkInstances, type Ctx, instancesSchema, parseBody, userOf, wrap } fr
 
 type Raw = Record<string, unknown>;
 
+const TOP_DEPTH = 100;
+
 export function overviewRouter(ctx: Ctx): Router {
   const r = express.Router();
 
@@ -62,6 +64,10 @@ export function overviewRouter(ctx: Ctx): Router {
   r.get('/stats', wrap(async (req, res) => {
     const range = typeof req.query.range === 'string' && req.query.range in RANGES ? req.query.range : '24h';
     const count = Math.min(Math.max(Number(req.query.count ?? 10) || 10, 1), 50);
+    // Each instance only returns its own top list, so a fleet-wide ranking is
+    // built from a deeper slice per instance than what is finally shown.
+    // Entries beyond that depth on one instance can still be missed.
+    const depth = Math.max(TOP_DEPTH, count * 5);
     const span = RANGES[range] ?? null;
     const now = Math.floor(Date.now() / 1000);
     const window = span ? { from: now - span, until: now } : undefined;
@@ -69,9 +75,9 @@ export function overviewRouter(ctx: Ctx): Router {
     const results = await ctx.fleet.runAll(async (c) => {
       const [summary, topDomains, topBlocked, topClients, upstreams, history] = await Promise.all([
         window ? c.getDatabaseSummary(window.from, window.until) : c.getSummary(),
-        c.getTopDomains(count * 2, false, window),
-        c.getTopDomains(count * 2, true, window),
-        c.getTopClients(count * 2, false, window),
+        c.getTopDomains(depth, false, window),
+        c.getTopDomains(depth, true, window),
+        c.getTopClients(depth, false, window),
         c.getUpstreams(window),
         c.getHistory(window),
       ]);
@@ -88,6 +94,7 @@ export function overviewRouter(ctx: Ctx): Router {
     );
     const body: CombinedStats = {
       range,
+      topDepth: depth,
       instances: ctx.fleet.names(),
       errors,
       totals: mergeTotals(summaries),

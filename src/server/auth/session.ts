@@ -19,19 +19,24 @@ export const OIDC_COOKIE = 'pf_oidc';
 export class CookieSigner {
   constructor(private readonly secret: string) {}
 
-  sign(payload: unknown): string {
-    const body = Buffer.from(JSON.stringify(payload)).toString('base64url');
-    const sig = createHmac('sha256', this.secret).update(body).digest('base64url');
-    return `${body}.${sig}`;
+  // `purpose` is mixed into the MAC so a cookie signed for one purpose (e.g. a
+  // pending OIDC login) can never be replayed as another (a session).
+  private mac(purpose: string, body: string): string {
+    return createHmac('sha256', this.secret).update(`${purpose}\n${body}`).digest('base64url');
   }
 
-  verify<T>(value: string | undefined): T | null {
+  sign(purpose: string, payload: unknown): string {
+    const body = Buffer.from(JSON.stringify(payload)).toString('base64url');
+    return `${body}.${this.mac(purpose, body)}`;
+  }
+
+  verify<T>(purpose: string, value: string | undefined): T | null {
     if (!value) return null;
     const dot = value.lastIndexOf('.');
     if (dot < 1) return null;
     const body = value.slice(0, dot);
     const sig = Buffer.from(value.slice(dot + 1));
-    const expected = Buffer.from(createHmac('sha256', this.secret).update(body).digest('base64url'));
+    const expected = Buffer.from(this.mac(purpose, body));
     if (sig.length !== expected.length || !timingSafeEqual(sig, expected)) return null;
     try {
       return JSON.parse(Buffer.from(body, 'base64url').toString()) as T;
@@ -39,6 +44,21 @@ export class CookieSigner {
       return null;
     }
   }
+}
+
+const METHODS: ReadonlySet<string> = new Set(['local', 'oidc', 'cfaccess', 'none']);
+
+function isSession(s: Partial<Session> | null): s is Session {
+  return (
+    !!s &&
+    typeof s.u === 'string' &&
+    s.u.length > 0 &&
+    typeof s.m === 'string' &&
+    METHODS.has(s.m) &&
+    typeof s.csrf === 'string' &&
+    s.csrf.length >= 16 &&
+    typeof s.exp === 'number'
+  );
 }
 
 export function safeEqual(a: string, b: string): boolean {
@@ -63,8 +83,8 @@ export class SessionManager {
   }
 
   read(req: Request): Session | null {
-    const s = this.signer.verify<Session>(req.cookies?.[SESSION_COOKIE]);
-    if (!s || typeof s.exp !== 'number' || s.exp < Date.now()) return null;
+    const s = this.signer.verify<Partial<Session>>('session', req.cookies?.[SESSION_COOKIE]);
+    if (!isSession(s) || s.exp < Date.now()) return null;
     return s;
   }
 
@@ -75,7 +95,7 @@ export class SessionManager {
       exp: Date.now() + this.ttlMs,
       csrf: randomBytes(24).toString('base64url'),
     };
-    res.cookie(SESSION_COOKIE, this.signer.sign(s), {
+    res.cookie(SESSION_COOKIE, this.signer.sign('session', s), {
       httpOnly: true,
       secure: this.secure,
       sameSite: 'lax',
@@ -90,7 +110,7 @@ export class SessionManager {
   }
 
   setTransient(res: Response, name: string, payload: unknown, maxAgeMs: number): void {
-    res.cookie(name, this.signer.sign({ ...((payload as object) ?? {}), exp: Date.now() + maxAgeMs }), {
+    res.cookie(name, this.signer.sign(`transient:${name}`, { ...((payload as object) ?? {}), exp: Date.now() + maxAgeMs }), {
       httpOnly: true,
       secure: this.secure,
       sameSite: 'lax',
@@ -100,8 +120,8 @@ export class SessionManager {
   }
 
   readTransient<T extends { exp: number }>(req: Request, name: string): T | null {
-    const v = this.signer.verify<T>(req.cookies?.[name]);
-    if (!v || v.exp < Date.now()) return null;
+    const v = this.signer.verify<T>(`transient:${name}`, req.cookies?.[name]);
+    if (!v || typeof v.exp !== 'number' || v.exp < Date.now()) return null;
     return v;
   }
 }

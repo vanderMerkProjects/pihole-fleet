@@ -21,11 +21,20 @@ async function handle<T>(res: Response): Promise<T> {
     window.dispatchEvent(new Event('pf:unauthorized'));
   }
   const text = await res.text();
-  const data = text ? (JSON.parse(text) as unknown) : undefined;
-  if (!res.ok) {
-    const d = (data ?? {}) as { error?: string; issues?: string[]; problems?: string[] };
-    throw new ApiError(d.error ?? `HTTP ${res.status}`, res.status, d.issues ?? d.problems);
+  let data: unknown;
+  let parsed = true;
+  try {
+    data = text ? (JSON.parse(text) as unknown) : undefined;
+  } catch {
+    parsed = false;
   }
+  if (!res.ok) {
+    // Proxies may answer with an HTML/plain-text error page.
+    const d = (parsed ? (data ?? {}) : {}) as { error?: string; issues?: string[]; problems?: string[] };
+    const fallback = parsed || !text ? `HTTP ${res.status}` : `HTTP ${res.status}: ${text.slice(0, 200)}`;
+    throw new ApiError(d.error ?? fallback, res.status, d.issues ?? d.problems);
+  }
+  if (!parsed) throw new ApiError('Unexpected response from the server', res.status);
   return data as T;
 }
 

@@ -28,9 +28,12 @@ async function shutdown(signal: string) {
   if (stopping) return;
   stopping = true;
   console.log(`${signal} received, shutting down`);
-  server.close();
-  // Free the Pi-hole API sessions we hold.
-  await Promise.race([fleet.logoutAll(), new Promise((r) => setTimeout(r, 3000))]);
+  // Let in-flight requests (e.g. a rolling settings apply) finish first, then
+  // free the Pi-hole API sessions we hold.
+  const drained = new Promise<void>((resolve) => server.close(() => resolve()));
+  server.closeIdleConnections();
+  await Promise.race([drained, new Promise((r) => setTimeout(r, 90_000))]);
+  await Promise.race([fleet.logoutAll(), new Promise((r) => setTimeout(r, 5000))]);
   process.exit(0);
 }
 process.on('SIGTERM', () => void shutdown('SIGTERM'));

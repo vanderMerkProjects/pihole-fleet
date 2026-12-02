@@ -139,6 +139,28 @@ describe('domains', () => {
     expect(row('shared')?.entries[B.name]?.comment).toBe('one');
   });
 
+  it('enable/disable keeps each instance’s own groups and comment', async () => {
+    const domain = `toggle.${T}.test`;
+    await A.upsertDomain({ domain, type: 'deny', kind: 'exact', comment: 'a-comment', groups: [0], enabled: true });
+    await B.upsertGroup({ name: `${T}-only-b`, comment: null, enabled: true });
+    const bGroup = (await B.getGroups()).find((g) => g.name === `${T}-only-b`)?.id ?? 0;
+    await B.upsertDomain({ domain, type: 'deny', kind: 'exact', comment: 'b-comment', groups: [bGroup], enabled: true });
+    const key = `deny/exact/${domain}`;
+    expectAllOk(await api<Results>('POST', '/api/domains/set-enabled', { keys: [key], enabled: false }));
+    const row = (await api<Matrix<DomainEntry>>('GET', '/api/domains')).rows.find((r) => r.key === key);
+    expect(row?.entries[A.name]).toMatchObject({ enabled: false, comment: 'a-comment', groups: ['Default'] });
+    expect(row?.entries[B.name]).toMatchObject({ enabled: false, comment: 'b-comment', groups: [`${T}-only-b`] });
+  });
+
+  it('refuses a sync whose only target is the source', async () => {
+    const res = await fetch(`${base}/api/domains/sync`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-csrf-token': csrf, cookie },
+      body: JSON.stringify({ keys: [`deny/exact/only-a.${T}.test`], source: A.name, instances: [A.name] }),
+    });
+    expect(res.status).toBe(400);
+  });
+
   it('deletes on all instances', async () => {
     const keys = [`deny/exact/new.${T}.test`];
     expectAllOk(await api<Results>('POST', '/api/domains/delete', { keys }));
@@ -179,6 +201,29 @@ describe('local DNS', () => {
   });
 });
 
+describe('local DNS (dual-stack)', () => {
+  it('keeps every wanted line for a name and syncs them together', async () => {
+    const host = `dual.${T}.lan`;
+    expectAllOk(await api<Results>('POST', '/api/dns/hosts/apply', { records: [`10.0.50.5 ${host}`, `fd00::5 ${host}`], instances: [A.name] }));
+    expectAllOk(await api<Results>('POST', '/api/dns/hosts/apply', { records: [`10.0.50.5 ${host}`, `fd00::9 ${host}`], instances: [B.name] }));
+    let row = (await api<Matrix<DnsRecordEntry>>('GET', '/api/dns/hosts')).rows.find((r) => r.key === host);
+    expect(row?.status).toBe('differs');
+    expectAllOk(await api<Results>('POST', '/api/dns/hosts/sync', { keys: [host], source: A.name }));
+    row = (await api<Matrix<DnsRecordEntry>>('GET', '/api/dns/hosts')).rows.find((r) => r.key === host);
+    expect(row?.status).toBe('same');
+    expect(row?.entries[B.name]?.value).toBe('10.0.50.5 / fd00::5');
+  });
+
+  it('rejects malformed records before touching any instance', async () => {
+    const res = await fetch(`${base}/api/dns/hosts/apply`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-csrf-token': csrf, cookie },
+      body: JSON.stringify({ records: [`not-an-ip nas.${T}.lan`] }),
+    });
+    expect(res.status).toBe(400);
+  });
+});
+
 describe('settings', () => {
   it('redacts secrets and copies a differing value from one instance', async () => {
     await A.patchConfig({ dns: { blockTTL: 7 } });
@@ -197,8 +242,24 @@ describe('settings', () => {
     expect(preview.problems).toEqual([]);
     expect(preview.perInstance[B.name]).toHaveLength(1);
 
+    // A stale preview is refused…
+    const stale = await fetch(`${base}/api/settings/apply`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-csrf-token': csrf, cookie },
+      body: JSON.stringify({
+        changes: [{ path: 'dns.blockTTL', fromInstance: A.name }],
+        instances: [B.name],
+        expected: { [B.name]: [{ path: 'dns.blockTTL', from: 3, to: 99 }] },
+      }),
+    });
+    expect(stale.status).toBe(409);
+    // …the approved one is applied.
     expectAllOk(
-      await api<Results>('POST', '/api/settings/apply', { changes: [{ path: 'dns.blockTTL', fromInstance: A.name }], instances: [B.name] })
+      await api<Results>('POST', '/api/settings/apply', {
+        changes: [{ path: 'dns.blockTTL', fromInstance: A.name }],
+        instances: [B.name],
+        expected: preview.perInstance,
+      })
     );
     const after = await api<SettingsDiff>('GET', '/api/settings');
     expect(after.rows.find((r) => r.path === 'dns.blockTTL')?.differs).toBe(false);

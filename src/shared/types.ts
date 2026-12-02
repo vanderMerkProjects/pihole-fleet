@@ -163,6 +163,8 @@ export interface HistoryPoint {
 
 export interface CombinedStats {
   range: string;
+  // per-instance depth the combined top lists were built from
+  topDepth: number;
   instances: string[];
   errors: Record<string, string>;
   totals: {

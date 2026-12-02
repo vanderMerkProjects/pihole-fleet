@@ -10,7 +10,12 @@ export interface Ctx {
   audit: AuditLog;
 }
 
-export const instancesSchema = z.array(z.string().min(1)).optional();
+// The UI sends [] for "all instances"; normalise that to undefined so the fleet
+// can treat an explicit empty list as "none".
+export const instancesSchema = z
+  .array(z.string().min(1))
+  .optional()
+  .transform((v) => (v && v.length > 0 ? v : undefined));
 
 export function userOf(req: Request): string {
   return req.session?.u ?? 'unknown';

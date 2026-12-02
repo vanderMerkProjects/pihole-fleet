@@ -21,7 +21,18 @@ const changeSchema = z
 const bodySchema = z.object({
   changes: z.array(changeSchema).min(1).max(200),
   instances: instancesSchema,
+  // The preview the user approved: instance → [{path, from, to}]. When given,
+  // apply refuses to run if the current plan differs from it.
+  expected: z.record(z.string(), z.array(z.object({ path: z.string(), from: z.unknown(), to: z.unknown() }))).optional(),
 });
+
+function planKey(perInstance: Record<string, { path: string; from: unknown; to: unknown }[]>): string {
+  const norm = Object.entries(perInstance)
+    .filter(([, list]) => list.length > 0)
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([i, list]) => [i, [...list].sort((x, y) => x.path.localeCompare(y.path)).map((c) => [c.path, c.from, c.to])]);
+  return JSON.stringify(norm);
+}
 
 interface PlannedChange {
   path: string;
@@ -105,7 +116,7 @@ export function settingsRouter(ctx: Ctx): Router {
     if (!body) return;
     const sources = body.changes.map((c) => c.fromInstance).filter((s): s is string => Boolean(s));
     if (!checkInstances(ctx, [...(body.instances ?? []), ...sources], res)) return;
-    const targets = body.instances?.length ? body.instances : ctx.fleet.names();
+    const targets = body.instances ?? ctx.fleet.names();
     res.json(await plan(body.changes, targets));
   }));
 
@@ -114,10 +125,14 @@ export function settingsRouter(ctx: Ctx): Router {
     if (!body) return;
     const sources = body.changes.map((c) => c.fromInstance).filter((s): s is string => Boolean(s));
     if (!checkInstances(ctx, [...(body.instances ?? []), ...sources], res)) return;
-    const targets = body.instances?.length ? body.instances : ctx.fleet.names();
+    const targets = body.instances ?? ctx.fleet.names();
     const p = await plan(body.changes, targets);
     if (p.problems.length) {
       res.status(409).json({ error: 'Some changes cannot be applied', problems: p.problems });
+      return;
+    }
+    if (body.expected && planKey(body.expected) !== planKey(p.perInstance)) {
+      res.status(409).json({ error: 'The settings changed since the preview. Review the changes again.' });
       return;
     }
     const toChange = targets.filter((t) => (p.perInstance[t]?.length ?? 0) > 0);

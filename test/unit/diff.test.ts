@@ -151,3 +151,14 @@ describe('settings', () => {
     expect(patch).toEqual({ dns: { upstreams: ['1.1.1.1'], dnssec: true } });
   });
 });
+
+describe('dns record grouping', () => {
+  it('groups dual-stack lines under one name', async () => {
+    const { groupRecords } = await import('../../src/server/routes/dns.js');
+    const rows = groupRecords([parseHostRecord('fd00::5 nas.lan'), parseHostRecord('10.0.0.5 nas.lan'), parseHostRecord('10.0.0.6 tv.lan')]);
+    expect(rows).toEqual([
+      { key: 'nas.lan', value: '10.0.0.5 / fd00::5', raw: '10.0.0.5 nas.lan\nfd00::5 nas.lan' },
+      { key: 'tv.lan', value: '10.0.0.6', raw: '10.0.0.6 tv.lan' },
+    ]);
+  });
+});

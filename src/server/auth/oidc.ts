@@ -60,7 +60,7 @@ export class OidcAuth {
     });
     let claims: Record<string, unknown> = { ...(tokens.claims() ?? {}) };
     const sub = typeof claims.sub === 'string' ? claims.sub : undefined;
-    if (sub && (claims.email === undefined || claims[this.cfg.groupsClaim] === undefined)) {
+    if (sub && (claims.email === undefined || claims.email_verified === undefined || claims[this.cfg.groupsClaim] === undefined)) {
       try {
         const info = await client.fetchUserInfo(config, tokens.access_token, sub);
         claims = { ...info, ...claims };
@@ -69,9 +69,12 @@ export class OidcAuth {
       }
     }
     const email = typeof claims.email === 'string' ? claims.email.toLowerCase() : undefined;
+    // Only a verified address may satisfy the email allowlist: some providers
+    // let users set an unverified email.
+    const verifiedEmail = claims.email_verified === true || claims.email_verified === 'true' ? email : undefined;
     const rawGroups = claims[this.cfg.groupsClaim];
     const groups = Array.isArray(rawGroups) ? rawGroups.map(String) : typeof rawGroups === 'string' ? [rawGroups] : [];
-    if (!this.isAllowed(email, groups)) {
+    if (!this.isAllowed(verifiedEmail, groups)) {
       throw new Error('This account is not allowed to use this app.');
     }
     const name = email ?? (typeof claims.preferred_username === 'string' ? claims.preferred_username : sub);

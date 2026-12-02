@@ -124,13 +124,9 @@ export function EntriesPage({ kind }: { kind: Kind }) {
   const allVisibleSelected = rows.length > 0 && rows.every((r) => selected.has(r.key));
 
   const setEnabled = async (keys: string[], enabled: boolean) => {
-    const entries = (matrix?.rows ?? [])
-      .filter((r) => keys.includes(r.key))
-      .map(firstEntry)
-      .filter((e): e is Entry => e != null)
-      .map((e) => cleanEntry(kind, { ...e, enabled }));
+    // The server flips only `enabled` on each instance's own entry.
     const go = (targets?: string[]) =>
-      run(() => postJson<Results>(`/api/${kind}/apply`, { entries, instances: targets, createMissingGroups: true })).then((r) =>
+      run(() => postJson<Results>(`/api/${kind}/set-enabled`, { keys, enabled, instances: targets })).then((r) =>
         afterWrite(enabled ? 'Enable' : 'Disable', r, go)
       );
     await go();

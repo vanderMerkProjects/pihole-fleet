@@ -269,7 +269,7 @@ function ApplyPreview({
             className="primary"
             disabled={busy || !plan || total === 0 || plan.problems.length > 0}
             onClick={() =>
-              void run(() => postJson<Results>('/api/settings/apply', { changes, instances: targets })).then((r) => r && onDone(r))
+              void run(() => postJson<Results>('/api/settings/apply', { changes, instances: targets, expected: plan?.perInstance })).then((r) => r && onDone(r))
             }
           >
             {busy && plan ? 'Applying…' : `Apply ${total} change(s)`}

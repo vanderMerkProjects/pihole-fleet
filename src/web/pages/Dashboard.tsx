@@ -158,9 +158,9 @@ export function Dashboard() {
             </table>
           </section>
           <section className="grid-2">
-            <TopList title="Top permitted domains" items={stats.topDomains} />
-            <TopList title="Top blocked domains" items={stats.topBlocked} />
-            <TopList title="Top clients" items={stats.topClients} />
+            <TopList title="Top permitted domains" items={stats.topDomains} depth={stats.topDepth} />
+            <TopList title="Top blocked domains" items={stats.topBlocked} depth={stats.topDepth} />
+            <TopList title="Top clients" items={stats.topClients} depth={stats.topDepth} />
             <TopList title="Upstreams" items={stats.upstreams} />
           </section>
         </>
@@ -179,11 +179,11 @@ function Stat({ label, value, note }: { label: string; value: string; note?: str
   );
 }
 
-function TopList({ title, items }: { title: string; items: CountItem[] }) {
+function TopList({ title, items, depth }: { title: string; items: CountItem[]; depth?: number }) {
   const max = Math.max(1, ...items.map((i) => i.count));
   return (
     <div className="card">
-      <h2>{title}</h2>
+      <h2 title={depth ? `Combined from each instance's top ${depth}` : undefined}>{title}</h2>
       {items.length === 0 && <p className="muted">No data</p>}
       <ol className="toplist">
         {items.map((i) => (

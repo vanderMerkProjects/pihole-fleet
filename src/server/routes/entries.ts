@@ -236,6 +236,33 @@ export function entriesRouter(ctx: Ctx): Router {
       res.json({ results });
     }));
 
+    // Flip only `enabled` on the entries each instance already has, keeping
+    // that instance's own comment and groups. Instances without the entry are
+    // left alone.
+    const enabledSchema = z.object({
+      keys: z.array(z.string().min(1)).min(1).max(5000),
+      enabled: z.boolean(),
+      instances: instancesSchema,
+    });
+    r.post(`/${a.path}/set-enabled`, wrap(async (req, res) => {
+      const body = parseBody(enabledSchema, req, res);
+      if (!body || !checkInstances(ctx, body.instances, res)) return;
+      if (!a.compareFields.includes('enabled' as keyof object)) {
+        res.status(400).json({ error: `${a.label}s have no enabled state` });
+        return;
+      }
+      const keys = new Set(body.keys);
+      const results = await ctx.fleet.runAll(async (c) => {
+        const current = (await a.read(c, await c.getGroups())).filter((e) => keys.has(a.keyOf(e)));
+        const changed = current
+          .filter((e) => (e as { enabled?: boolean }).enabled !== body.enabled)
+          .map((e) => ({ ...e, enabled: body.enabled }));
+        return applyOnInstance(a, c, changed, false);
+      }, body.instances);
+      ctx.audit.record(userOf(req), `${a.path}.${body.enabled ? 'enable' : 'disable'}`, summarize(body.keys), results);
+      res.json({ results });
+    }));
+
     // Make the targets match `source` for the given keys: copy entries the
     // source has, delete those it doesn't.
     const syncSchema = z.object({
@@ -258,7 +285,11 @@ export function entriesRouter(ctx: Ctx): Router {
         return;
       }
       const sourceKeys = new Set(sourceEntries.map(a.keyOf));
-      const targets = (body.instances?.length ? body.instances : ctx.fleet.names()).filter((n) => n !== body.source);
+      const targets = (body.instances ?? ctx.fleet.names()).filter((n) => n !== body.source);
+      if (targets.length === 0) {
+        res.status(400).json({ error: 'No target instances besides the source' });
+        return;
+      }
       const results: InstanceResult[] = await ctx.fleet.runAll(async (c) => {
         const current = await a.read(c, await c.getGroups());
         const currentByKey = new Map(current.map((e) => [a.keyOf(e), e]));

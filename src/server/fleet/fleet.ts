@@ -39,9 +39,10 @@ export class Fleet {
     return c;
   }
 
-  // Resolves the requested target list; undefined/empty means all instances.
+  // Resolves the target list: undefined means all instances, an empty array
+  // means none (callers that filtered the list down to nothing get a no-op).
   targets(names?: string[]): PiholeClient[] {
-    if (!names || names.length === 0) return [...this.clients.values()];
+    if (names === undefined) return [...this.clients.values()];
     return names.map((n) => this.get(n));
   }
 
