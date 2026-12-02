@@ -360,7 +360,7 @@ function OidcSection({ view, onChanged }: { view: AuthSettingsView; onChanged: (
           {entraEmail && (
             <div className="note small">
               This looks like Microsoft Entra ID, which never marks emails verified: with email, nobody on the list can sign
-              in. Choose oid (or preferred_username).
+              in. Choose oid, the account&apos;s immutable object ID.
             </div>
           )}
           <label className="inline">
