@@ -25,6 +25,9 @@ configuration, so treat it like the Pi-hole admin interface itself.
   is switched on only after a successful test sign-in with the new settings, and
   Cloudflare Access only from a request that itself carries a valid Access token
   for them. Changing the password while signed in with it needs the current one.
+- A sign-in change signs out the sessions it affects, except your own: all
+  sessions of a removed method, other password sessions on a password or
+  username change, and other SSO sessions when new SSO settings are switched on.
 - Sessions are kept in memory; the cookie (`HttpOnly`, `SameSite=Lax`,
   `Secure` when `BASE_URL` is https) carries only a signed random id. Logging
   out revokes the session immediately, and a restart signs everyone out. A
