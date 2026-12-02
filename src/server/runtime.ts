@@ -26,6 +26,7 @@ import type {
   LocalLoginInput,
   OidcInput,
   OidcSettingsView,
+  SyncJobView,
 } from '../shared/types.js';
 import { AdminError, type AdminApi } from './admin/api.js';
 import { emptySettings, hasSignIn, type Merged, mergeSettings, SettingsFile, type StoredSettings } from './admin/settings.js';
@@ -666,24 +667,9 @@ export class Runtime implements AdminApi {
     );
   }
 
-  // Refuses to take away a destination that sync jobs back up to: those that
-  // name it, and, when it is the last one, those that must back up first to
-  // all destinations (their runs would stop for want of one).
-  private async refuseIfUsed(id: string): Promise<void> {
-    const sync = this.built ? await this.built.sync.ready : null;
-    const last = this.merged.cfg.backups.destinations.every((d) => d.id === id);
-    const users = (sync?.overview().jobs ?? [])
-      .filter((j) => j.backup.destinations.includes(id) || (last && j.backup.beforeRun === 'always' && j.backup.destinations.length === 0))
-      .map((j) => j.name || j.id);
-    if (users.length) {
-      throw new AdminError(409, `Sync jobs back up to "${id}" before they run: ${users.join(', ')}. Change them first.`);
-    }
-  }
-
   async removeBackupDestination(id: string, session: Session): Promise<void> {
     this.destinationFromEnv(id, 'remove');
     if (!this.storedDestination(id)) throw new AdminError(404, `Unknown backup destination "${id}"`);
-    await this.refuseIfUsed(id);
     await this.changeFleet(
       (next) => {
         const list = next.backups?.destinations ?? [];
@@ -703,7 +689,6 @@ export class Runtime implements AdminApi {
     if (enabled && this.storedDestination(builtIn.id)) {
       throw new AdminError(409, `A destination added here is named "${builtIn.id}". Remove it first.`);
     }
-    if (!enabled) await this.refuseIfUsed(builtIn.id);
     await this.changeFleet(
       (next) => {
         const b: StoredBackups = { destinations: [], ...next.backups };
@@ -760,7 +745,9 @@ export class Runtime implements AdminApi {
   // sync and backups. Only while nothing runs on the fleet: a sync or rolling
   // change in progress would otherwise keep writing through the old fleet.
   // The swap holds the old fleet's lock, so nothing starts on it meanwhile,
-  // and work still waiting for that lock is refused afterwards.
+  // and work still waiting for that lock is refused afterwards. Destinations
+  // that sync jobs need are checked here, against the settings as they are
+  // when the change runs, so two changes can't each take away one.
   private changeFleet(
     change: (next: StoredSettings) => void,
     user: string,
@@ -774,10 +761,12 @@ export class Runtime implements AdminApi {
       const refuse = () => new AdminError(409, 'A sync, backup or rolling change is running. Try again when it has finished.');
       if (old && (old.fleet.busy || running())) throw refuse();
       const swap = async () => {
+        const jobs = old ? (await old.sync.ready).overview().jobs : [];
         const next = structuredClone(this.stored ?? emptySettings());
         change(next);
         const merged = mergeSettings(this.envCfg, next);
         invalid(merged);
+        refuseNeededDestinations(this.merged.cfg.backups.destinations, merged.cfg.backups.destinations, jobs);
         // Backups don't take the fleet lock: the check and the suspend happen
         // in one step, so none can start on the old service from here on.
         if (running()) throw refuse();
@@ -803,6 +792,26 @@ export class Runtime implements AdminApi {
       this.audit.record(user, action, detail, []);
       if (old) void old.fleet.logoutAll();
     });
+  }
+}
+
+// Refuses to take away destinations that sync jobs back up to before they
+// run: those they name, and, when none would be left, all of them for jobs
+// that must back up first (their runs would stop for want of one).
+function refuseNeededDestinations(before: DestinationConfig[], after: DestinationConfig[], jobs: SyncJobView[]): void {
+  const left = new Set(after.map((d) => d.id));
+  const removed = before.map((d) => d.id).filter((id) => !left.has(id));
+  if (removed.length === 0) return;
+  const users = jobs
+    .filter(
+      (j) =>
+        j.backup.destinations.some((id) => removed.includes(id)) ||
+        (left.size === 0 && j.backup.beforeRun === 'always' && j.backup.destinations.length === 0)
+    )
+    .map((j) => j.name || j.id);
+  if (users.length) {
+    const ids = removed.map((id) => `"${id}"`).join(', ');
+    throw new AdminError(409, `Sync jobs back up to ${ids} before they run: ${users.join(', ')}. Change them first.`);
   }
 }
 

@@ -1027,14 +1027,15 @@ describe('Backup settings page', () => {
     });
     expect(created.status).toBe(201);
     await removeJob('nightly');
-    // Not the last one: the job still has the built-in folder.
-    expect((await c.req('/api/admin/backups/destinations/nas', { method: 'DELETE' })).status).toBe(200);
     const setBuiltIn = (enabled: boolean) => c.req('/api/admin/backups/builtin', { method: 'PUT', json: { enabled } });
-    const refused = await setBuiltIn(false);
-    expect(refused.status).toBe(409);
-    expect(await error(refused)).toMatch(/everywhere/);
+    // Each alone would leave one destination; both at once would leave none.
+    const [removed, turnedOff] = await Promise.all([c.req('/api/admin/backups/destinations/nas', { method: 'DELETE' }), setBuiltIn(false)]);
+    expect([removed.status, turnedOff.status].sort()).toEqual([200, 409]);
+    expect(await error(removed.status === 409 ? removed : turnedOff)).toMatch(/everywhere/);
+    expect((await view()).destinations).toHaveLength(1);
     await removeJob('everywhere');
-    expect((await setBuiltIn(false)).status).toBe(200);
+    if (turnedOff.status === 409) expect((await setBuiltIn(false)).status).toBe(200);
     expect((await setBuiltIn(true)).status).toBe(200);
+    expect((await view()).destinations.map((d) => d.id)).toContain('local');
   });
 });
