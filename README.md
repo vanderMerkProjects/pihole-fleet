@@ -37,6 +37,11 @@ needs to be installed on the Pi-holes.
 
   Each instance also gets a status card (blocking, version, gravity age, diagnosis
   messages), and blocking can be toggled on all instances.
+- **Scheduled sync** (replaces tools like nebula-sync): jobs that run one-way from a source, two-way, or as
+  a full Teleporter copy, on an interval, a cron schedule or on demand, with dry runs. Choose which list
+  types and settings to sync with include/exclude patterns, how deletions and conflicts are handled, a
+  deletion limit that stops runaway runs, and whether gravity runs afterwards. See
+  [docs/sync.md](docs/sync.md), including a migration table from nebula-sync.
 - **Tools.**
   - Teleporter backup download per instance.
   - Gravity update on all instances, with streamed output.
@@ -108,6 +113,15 @@ also accept a `_FILE` variant, for example `SESSION_SECRET_FILE` or
 | `SETTINGS_DIFF_IGNORE` | Extra glob patterns to hide from the settings diff (e.g. `dhcp.*`). |
 | `TRUST_PROXY` | Express `trust proxy` (default: off). Set to your reverse proxy's address or CIDR so login rate limiting sees real client IPs. |
 | `PIHOLE_TIMEOUT_MS` | Per-request timeout to the Pi-holes (default 15000). |
+| `DATA_DIR` | Where sync jobs, two-way sync state and run history are stored (the image uses `/data`; mount a volume). Without it, sync jobs can only come from the config file and two-way sync is unavailable. |
+| `PIHOLE_CONCURRENCY` | Parallel API calls per Pi-hole (default 4). |
+| `STATS_TOP_DEPTH` | Entries read per instance to build the combined top lists (default 100). |
+| `HEALTH_TIMEOUT_SECONDS`, `HEALTH_PROBE_NAME` | How long to wait for an instance after a restart (default 60) and the name its DNS check resolves when `dnsAddress` is set (default `pi.hole`). |
+| `LOGIN_MAX_ATTEMPTS`, `LOGIN_WINDOW_MINUTES` | Failed logins allowed per client per window (default 10 per 15 minutes); ten times that across all clients. |
+| `AUDIT_LOG_SIZE`, `SYNC_RUN_HISTORY` | Activity entries kept in memory (default 200) and sync runs kept on disk (default 100). |
+
+Every tunable can also be set in the YAML file's `limits:` block (see `config.example.yml`); environment
+variables win.
 
 If no auth method is configured, the app refuses to start.
 

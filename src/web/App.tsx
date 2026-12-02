@@ -10,6 +10,7 @@ import { DnsRecords } from './pages/DnsRecords';
 import { EntriesPage } from './pages/Entries';
 import { Login } from './pages/Login';
 import { Settings } from './pages/Settings';
+import { Sync } from './pages/Sync';
 import { Tools } from './pages/Tools';
 
 const NO_METHODS: MeResponse = { authenticated: false, methods: { local: false, oidc: null, cfAccess: false } };
@@ -77,6 +78,7 @@ export function App() {
             <NavLink to="/clients">Clients</NavLink>
             <NavLink to="/dns">Local DNS</NavLink>
             <div className="nav-section">System</div>
+            <NavLink to="/sync">Sync jobs</NavLink>
             <NavLink to="/settings">Settings diff</NavLink>
             <NavLink to="/tools">Tools &amp; backups</NavLink>
             <NavLink to="/activity">Activity</NavLink>
@@ -100,6 +102,7 @@ export function App() {
             <Route path="/clients" element={<EntriesPage key="clients" kind="clients" />} />
             <Route path="/dns" element={<DnsRecords />} />
             <Route path="/settings" element={<Settings />} />
+            <Route path="/sync" element={<Sync />} />
             <Route path="/tools" element={<Tools />} />
             <Route path="/activity" element={<Activity />} />
             <Route path="*" element={<Navigate to="/" replace />} />

@@ -1,0 +1,769 @@
+import { useCallback, useEffect, useId, useState } from 'react';
+import { field, own } from '../../shared/safe.js';
+import {
+  SYNC_RESOURCES,
+  type SyncJob,
+  type SyncJobView,
+  type SyncOverview,
+  type SyncResource,
+  type SyncRun,
+  TELEPORTER_GRAVITY_TABLES,
+} from '../../shared/types.js';
+import { getJson, postJson } from '../api';
+import { ErrorBox, InstancePicker, Modal, useBusy } from '../components';
+import { useInstances } from '../instances';
+
+type Draft = Omit<SyncJob, 'id'>;
+
+const RESOURCE_LABELS: Record<SyncResource, string> = {
+  groups: 'Groups',
+  domains: 'Allow / deny domains',
+  lists: 'Adlists',
+  clients: 'Clients',
+  dnsHosts: 'Local DNS records',
+  dnsCnames: 'CNAME records',
+};
+
+const KEY_HINTS: Record<SyncResource, string> = {
+  groups: 'group name, e.g. kids*',
+  domains: 'type/kind/domain, e.g. deny/exact/*.ads.com',
+  lists: 'type/address, e.g. block/https://*',
+  clients: 'client, e.g. 192.168.1.*',
+  dnsHosts: 'host name(s), e.g. *.lan',
+  dnsCnames: 'alias, e.g. *.home.arpa',
+};
+
+const MODE_HELP: Record<Draft['mode'], string> = {
+  'one-way': 'The targets mirror the source. Changes made on a target are overwritten.',
+  'two-way':
+    'Changes made on any instance spread to the others. Needs DATA_DIR (it remembers the last synced state).',
+  teleporter:
+    'Copies a full Teleporter archive from the source to the targets. Replaces the selected parts on the targets.',
+};
+
+function newDraft(firstInstance: string | undefined): Draft {
+  return {
+    name: 'New sync job',
+    enabled: true,
+    mode: 'one-way',
+    source: firstInstance ?? null,
+    instances: [],
+    schedule: { type: 'interval', minutes: 15 },
+    resources: Object.fromEntries(
+      SYNC_RESOURCES.map((r) => [r, { enabled: true, include: [], exclude: [] }])
+    ) as unknown as Draft['resources'],
+    deletions: 'propagate',
+    conflict: 'newest',
+    preference: [],
+    deletionLimit: { maxFraction: 0.5 },
+    settings: { enabled: false, source: null, include: [], exclude: [] },
+    teleporter: {
+      config: false,
+      dhcpLeases: false,
+      gravity: Object.fromEntries(TELEPORTER_GRAVITY_TABLES.map((t) => [t, true])) as unknown as Draft['teleporter']['gravity'],
+    },
+    gravity: 'on-adlist-change',
+    requireAllReachable: true,
+  };
+}
+
+const lines = (v: string) =>
+  v
+    .split(/[\n,]/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+function scheduleText(j: SyncJob): string {
+  const s = j.schedule;
+  if (s.type === 'manual') return 'Manual only';
+  if (s.type === 'interval') return `Every ${s.minutes} min`;
+  return `Cron ${s.expression}${s.timezone ? ` (${s.timezone})` : ''}`;
+}
+
+function when(iso: string | null | undefined): string {
+  return iso ? new Date(iso).toLocaleString() : '—';
+}
+
+const STATUS_CLASS: Record<SyncRun['status'], string> = {
+  ok: 'same',
+  'no-changes': 'same',
+  partial: 'differs',
+  skipped: 'differs',
+  aborted: 'missing',
+  failed: 'missing',
+};
+
+export function Sync() {
+  const instances = useInstances();
+  const [overview, setOverview] = useState<SyncOverview | null>(null);
+  const [editing, setEditing] = useState<{ id: string | null; draft: Draft } | null>(null);
+  const [dryRun, setDryRun] = useState<SyncRun | null>(null);
+  const [history, setHistory] = useState<{ job: SyncJobView; runs: SyncRun[] } | null>(null);
+  const { busy, error, run } = useBusy();
+
+  const load = useCallback(async () => {
+    setOverview(await getJson<SyncOverview>('/api/sync'));
+  }, []);
+
+  useEffect(() => {
+    void run(load);
+  }, [load, run]);
+
+  // Poll quickly while a job runs, slowly otherwise.
+  const anyRunning = overview?.jobs.some((j) => j.running) ?? false;
+  useEffect(() => {
+    const t = setInterval(
+      () => {
+        void load().catch(() => undefined);
+      },
+      anyRunning ? 2000 : 30_000
+    );
+    return () => {
+      clearInterval(t);
+    };
+  }, [anyRunning, load]);
+
+  const start = async (job: SyncJobView, dry: boolean) => {
+    if (dry) {
+      const r = await run(() => postJson<SyncRun>(`/api/sync/jobs/${job.id}/run`, { dryRun: true }));
+      if (r) setDryRun(r);
+    } else {
+      await run(() => postJson(`/api/sync/jobs/${job.id}/run`, { dryRun: false }));
+      await load();
+    }
+  };
+
+  const remove = async (job: SyncJobView) => {
+    if (!window.confirm(`Delete the sync job "${job.name}"?`)) return;
+    await run(() => postJson(`/api/sync/jobs/${job.id}/delete`, {}));
+    await load();
+  };
+
+  const showHistory = async (job: SyncJobView) => {
+    const runs = await run(() => getJson<SyncRun[]>(`/api/sync/runs?job=${encodeURIComponent(job.id)}`));
+    if (runs) setHistory({ job, runs });
+  };
+
+  return (
+    <>
+      <header className="page-head">
+        <h1>Sync jobs</h1>
+        <div className="row gap">
+          <button
+            type="button"
+            className="primary"
+            disabled={!overview?.persistence}
+            title={overview?.persistence ? undefined : 'Set DATA_DIR to create jobs here'}
+            onClick={() => {
+              setEditing({ id: null, draft: newDraft(instances.at(0)?.name) });
+            }}
+          >
+            New job
+          </button>
+          <button type="button" onClick={() => void run(load)} disabled={busy}>
+            Refresh
+          </button>
+        </div>
+      </header>
+      <ErrorBox error={error} />
+      {overview?.persistenceError && <div className="note">{overview.persistenceError}</div>}
+      {overview && overview.configErrors.length > 0 && (
+        <div className="error-box">
+          Config file sync jobs with errors were skipped:
+          <ul>
+            {overview.configErrors.map((e) => (
+              <li key={e}>{e}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {overview?.jobs.length === 0 && (
+        <div className="card muted">
+          No sync jobs yet. A job keeps lists, DNS records and settings in step across instances — one-way from a
+          source, two-way, or as a full Teleporter copy — on a schedule or when you click Run.
+        </div>
+      )}
+
+      <section className="cards jobs">
+        {overview?.jobs.map((job) => (
+          <div key={job.id} className={`card job ${job.enabled ? '' : 'disabled'}`}>
+            <div className="row between">
+              <strong>{job.name}</strong>
+              <span className="tag">{job.mode}</span>
+            </div>
+            <dl>
+              <dt>Instances</dt>
+              <dd>
+                {job.source && job.mode !== 'two-way' ? `${job.source} → ` : ''}
+                {job.instances.length
+                  ? job.instances.join(', ')
+                  : job.mode === 'two-way'
+                    ? 'all instances'
+                    : 'all others'}
+              </dd>
+              <dt>Schedule</dt>
+              <dd>
+                {job.enabled ? scheduleText(job) : 'Disabled'}
+                {job.nextRun && <div className="tiny muted">next {when(job.nextRun)}</div>}
+              </dd>
+              <dt>Last run</dt>
+              <dd>
+                {job.running ? (
+                  <span className="badge differs">running…</span>
+                ) : job.lastRun ? (
+                  <>
+                    <span className={`badge ${STATUS_CLASS[job.lastRun.status]}`}>{job.lastRun.status}</span>{' '}
+                    <span className="tiny muted">{when(job.lastRun.finishedAt)}</span>
+                    {job.lastRun.message && <div className="tiny">{job.lastRun.message}</div>}
+                  </>
+                ) : (
+                  'never'
+                )}
+              </dd>
+            </dl>
+            {job.managedBy === 'config' && <p className="tiny muted">Defined in the config file.</p>}
+            <div className="row gap wrap top-gap">
+              <button type="button" className="primary" disabled={job.running || busy} onClick={() => void start(job, false)}>
+                Run now
+              </button>
+              <button type="button" disabled={job.running || busy} onClick={() => void start(job, true)}>
+                Dry run
+              </button>
+              <button type="button" onClick={() => void showHistory(job)}>
+                History
+              </button>
+              {job.managedBy === 'ui' && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const { id, managedBy: _m, running: _r, nextRun: _n, lastRun: _l, ...draft } = job;
+                      setEditing({ id, draft });
+                    }}
+                  >
+                    Edit
+                  </button>
+                  <button type="button" className="danger" onClick={() => void remove(job)}>
+                    Delete
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
+        ))}
+      </section>
+
+      {editing && (
+        <JobEditor
+          initial={editing.draft}
+          id={editing.id}
+          onClose={() => {
+            setEditing(null);
+          }}
+          onSaved={async () => {
+            setEditing(null);
+            await load();
+          }}
+        />
+      )}
+      {dryRun && (
+        <Modal
+          title={`Dry run: ${dryRun.jobName}`}
+          onClose={() => {
+            setDryRun(null);
+          }}
+        >
+          <RunDetails run={dryRun} />
+        </Modal>
+      )}
+      {history && (
+        <Modal
+          title={`History: ${history.job.name}`}
+          onClose={() => {
+            setHistory(null);
+          }}
+        >
+          {history.runs.length === 0 && <p className="muted">No runs yet.</p>}
+          {history.runs.map((r) => (
+            <details key={r.id} className="run">
+              <summary>
+                <span className={`badge ${STATUS_CLASS[r.status]}`}>{r.status}</span> {when(r.startedAt)}{' '}
+                <span className="muted small">
+                  {r.dryRun ? 'dry run' : r.trigger}
+                  {r.message ? ` — ${r.message}` : ''}
+                </span>
+              </summary>
+              <RunDetails run={r} />
+            </details>
+          ))}
+        </Modal>
+      )}
+    </>
+  );
+}
+
+function RunDetails({ run }: { run: SyncRun }) {
+  return (
+    <div className="form">
+      {run.message && <p>{run.message}</p>}
+      {run.resources.length > 0 && (
+        <table className="compact">
+          <thead>
+            <tr>
+              <th>What</th>
+              <th className="num">Add / update</th>
+              <th className="num">Delete</th>
+              <th className="num">Conflicts</th>
+            </tr>
+          </thead>
+          <tbody>
+            {run.resources.map((r) => (
+              <tr key={r.resource} title={r.samples.join('\n')}>
+                <td>{r.resource === 'settings' ? 'Settings' : RESOURCE_LABELS[r.resource]}</td>
+                <td className="num">{r.upserts}</td>
+                <td className={`num ${r.deletes ? 'warn-text' : ''}`}>{r.deletes}</td>
+                <td className="num">{r.conflicts}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+      {run.resources.some((r) => r.samples.length > 0) && (
+        <ul className="keylist mono small">
+          {run.resources.flatMap((r) => r.samples.map((s) => <li key={`${r.resource}:${s}`}>{s}</li>))}
+        </ul>
+      )}
+      {run.gravity.length > 0 && <p className="small">Gravity updated on {run.gravity.join(', ')}.</p>}
+      {run.errors.length > 0 && (
+        <div className="error-box">
+          {run.errors.map((e, i) => (
+            <div key={`${e.instance ?? ''}-${e.resource ?? ''}-${String(i)}`}>
+              {e.instance && <b>{e.instance}</b>} {e.resource && <span className="tag">{e.resource}</span>} {e.error}
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function JobEditor({
+  initial,
+  id,
+  onClose,
+  onSaved,
+}: {
+  initial: Draft;
+  id: string | null;
+  onClose: () => void;
+  onSaved: () => Promise<void>;
+}) {
+  const instances = useInstances();
+  const [d, setD] = useState<Draft>(initial);
+  const { busy, error, run } = useBusy();
+  const uid = useId();
+  const set = (patch: Partial<Draft>) => {
+    setD((prev) => ({ ...prev, ...patch }));
+  };
+  const setResource = (r: SyncResource, patch: Partial<Draft['resources'][SyncResource]>) => {
+    setD((prev) => ({
+      ...prev,
+      resources: { ...prev.resources, [r]: { ...(own(prev.resources, r) ?? { enabled: false, include: [], exclude: [] }), ...patch } },
+    }));
+  };
+
+  const save = async () => {
+    const saved = await run(() => postJson(id ? `/api/sync/jobs/${id}` : '/api/sync/jobs', d));
+    if (saved) await onSaved();
+  };
+
+  const needsSource = d.mode !== 'two-way';
+  const s = d.schedule;
+
+  return (
+    <Modal title={id ? 'Edit sync job' : 'New sync job'} onClose={onClose}>
+      <div className="form">
+        <label>
+          Name
+          <input
+            value={d.name}
+            onChange={(e) => {
+              set({ name: e.target.value });
+            }}
+          />
+        </label>
+        <label className="inline">
+          <input
+            type="checkbox"
+            checked={d.enabled}
+            onChange={(e) => {
+              set({ enabled: e.target.checked });
+            }}
+          />{' '}
+          Enabled (runs on its schedule)
+        </label>
+
+        <fieldset className="group">
+          <legend>What kind of sync</legend>
+          <label>
+            Mode
+            <select
+              value={d.mode}
+              onChange={(e) => {
+                set({ mode: e.target.value as Draft['mode'] });
+              }}
+            >
+              <option value="one-way">One-way (source → targets)</option>
+              <option value="two-way">Two-way (all instances converge)</option>
+              <option value="teleporter">Teleporter copy (full archive)</option>
+            </select>
+          </label>
+          <p className="muted small">{MODE_HELP[d.mode]}</p>
+          {needsSource && (
+            <label>
+              Source
+              <select
+                value={d.source ?? ''}
+                onChange={(e) => {
+                  set({ source: e.target.value || null });
+                }}
+              >
+                {instances.map((i) => (
+                  <option key={i.name}>{i.name}</option>
+                ))}
+              </select>
+            </label>
+          )}
+          <InstancePicker
+            value={d.instances}
+            onChange={(v) => {
+              set({ instances: v });
+            }}
+            label={d.mode === 'two-way' ? 'Participants' : 'Targets'}
+            exclude={needsSource ? (d.source ?? undefined) : undefined}
+          />
+        </fieldset>
+
+        <fieldset className="group">
+          <legend>When</legend>
+          <div className="row gap wrap">
+            <select
+              aria-label="Schedule type"
+              value={s.type}
+              onChange={(e) => {
+                const t = e.target.value;
+                set({
+                  schedule:
+                    t === 'interval'
+                      ? { type: 'interval', minutes: 15 }
+                      : t === 'cron'
+                        ? { type: 'cron', expression: '*/15 * * * *' }
+                        : { type: 'manual' },
+                });
+              }}
+            >
+              <option value="manual">Manual only</option>
+              <option value="interval">Every N minutes</option>
+              <option value="cron">Cron expression</option>
+            </select>
+            {s.type === 'interval' && (
+              <input
+                aria-label="Minutes"
+                type="number"
+                min={1}
+                value={s.minutes}
+                onChange={(e) => {
+                  set({ schedule: { type: 'interval', minutes: Number(e.target.value) || 1 } });
+                }}
+              />
+            )}
+            {s.type === 'cron' && (
+              <>
+                <input
+                  aria-label="Cron expression"
+                  className="mono"
+                  value={s.expression}
+                  onChange={(e) => {
+                    set({ schedule: { ...s, expression: e.target.value } });
+                  }}
+                />
+                <input
+                  aria-label="Time zone"
+                  placeholder="Time zone (e.g. Europe/Amsterdam)"
+                  value={s.timezone ?? ''}
+                  onChange={(e) => {
+                    set({ schedule: { ...s, timezone: e.target.value || undefined } });
+                  }}
+                />
+              </>
+            )}
+          </div>
+        </fieldset>
+
+        {d.mode !== 'teleporter' && (
+          <fieldset className="group">
+            <legend>What to sync</legend>
+            <p className="muted small">
+              Filters are patterns (<code>*</code>, <code>?</code>) on the entry key; leave Include empty for all.
+            </p>
+            {SYNC_RESOURCES.map((r) => {
+              const f = own(d.resources, r) ?? { enabled: false, include: [], exclude: [] };
+              return (
+                <details key={r} className="resource">
+                  <summary>
+                    <label className="inline">
+                      <input
+                        type="checkbox"
+                        checked={f.enabled}
+                        onChange={(e) => {
+                          setResource(r, { enabled: e.target.checked });
+                        }}
+                      />{' '}
+                      {field(RESOURCE_LABELS, r)}
+                    </label>
+                    {(f.include.length > 0 || f.exclude.length > 0) && <span className="tag">filtered</span>}
+                  </summary>
+                  <div className="row gap wrap">
+                    <label>
+                      Include ({field(KEY_HINTS, r)})
+                      <textarea
+                        rows={2}
+                        className="mono"
+                        value={f.include.join('\n')}
+                        onChange={(e) => {
+                          setResource(r, { include: lines(e.target.value) });
+                        }}
+                      />
+                    </label>
+                    <label>
+                      Exclude
+                      <textarea
+                        rows={2}
+                        className="mono"
+                        value={f.exclude.join('\n')}
+                        onChange={(e) => {
+                          setResource(r, { exclude: lines(e.target.value) });
+                        }}
+                      />
+                    </label>
+                  </div>
+                </details>
+              );
+            })}
+            <label>
+              Deletions
+              <select
+                value={d.deletions}
+                onChange={(e) => {
+                  set({ deletions: e.target.value as Draft['deletions'] });
+                }}
+              >
+                <option value="propagate">Pass deletions on</option>
+                <option value="never">Never delete (only add and update)</option>
+              </select>
+            </label>
+            {d.mode === 'two-way' && (
+              <div className="row gap wrap">
+                <label>
+                  When two instances changed the same entry
+                  <select
+                    value={d.conflict}
+                    onChange={(e) => {
+                      set({ conflict: e.target.value as Draft['conflict'] });
+                    }}
+                  >
+                    <option value="newest">Newest change wins</option>
+                    <option value="prefer">Preferred instance wins</option>
+                  </select>
+                </label>
+                <label>
+                  Preference order (comma-separated; default: instance order)
+                  <input
+                    value={d.preference.join(', ')}
+                    onChange={(e) => {
+                      set({ preference: lines(e.target.value) });
+                    }}
+                  />
+                </label>
+              </div>
+            )}
+          </fieldset>
+        )}
+
+        {d.mode !== 'teleporter' && (
+          <fieldset className="group">
+            <legend>Settings</legend>
+            <label className="inline">
+              <input
+                type="checkbox"
+                checked={d.settings.enabled}
+                onChange={(e) => {
+                  set({ settings: { ...d.settings, enabled: e.target.checked } });
+                }}
+              />{' '}
+              Also copy settings (always one-way; passwords and env-locked settings are never written)
+            </label>
+            {d.settings.enabled && (
+              <>
+                <label>
+                  Settings source{d.mode === 'one-way' ? ' (default: the job source)' : ''}
+                  <select
+                    value={d.settings.source ?? ''}
+                    onChange={(e) => {
+                      set({ settings: { ...d.settings, source: e.target.value || null } });
+                    }}
+                  >
+                    <option value="">{d.mode === 'one-way' ? 'Job source' : 'Choose…'}</option>
+                    {instances.map((i) => (
+                      <option key={i.name}>{i.name}</option>
+                    ))}
+                  </select>
+                </label>
+                <div className="row gap wrap">
+                  <label>
+                    Include settings (e.g. dns.upstreams, dns.*)
+                    <textarea
+                      rows={2}
+                      className="mono"
+                      value={d.settings.include.join('\n')}
+                      onChange={(e) => {
+                        set({ settings: { ...d.settings, include: lines(e.target.value) } });
+                      }}
+                    />
+                  </label>
+                  <label>
+                    Exclude settings
+                    <textarea
+                      rows={2}
+                      className="mono"
+                      value={d.settings.exclude.join('\n')}
+                      onChange={(e) => {
+                        set({ settings: { ...d.settings, exclude: lines(e.target.value) } });
+                      }}
+                    />
+                  </label>
+                </div>
+                <p className="muted small">Instance-specific settings from the settings-diff ignore list are always skipped.</p>
+              </>
+            )}
+          </fieldset>
+        )}
+
+        {d.mode === 'teleporter' && (
+          <fieldset className="group">
+            <legend>What to import</legend>
+            <label className="inline">
+              <input
+                type="checkbox"
+                checked={d.teleporter.config}
+                onChange={(e) => {
+                  set({ teleporter: { ...d.teleporter, config: e.target.checked } });
+                }}
+              />{' '}
+              Configuration (pihole.toml)
+            </label>
+            {d.teleporter.config && (
+              <div className="note small">
+                Importing the configuration copies everything, including the web password, network settings and
+                host-specific values, and can lock this app out of the target. Prefer one-way sync with settings for
+                selected keys.
+              </div>
+            )}
+            <label className="inline">
+              <input
+                type="checkbox"
+                checked={d.teleporter.dhcpLeases}
+                onChange={(e) => {
+                  set({ teleporter: { ...d.teleporter, dhcpLeases: e.target.checked } });
+                }}
+              />{' '}
+              DHCP leases
+            </label>
+            <div className="row gap wrap">
+              {TELEPORTER_GRAVITY_TABLES.map((t) => (
+                <label key={t} className="inline">
+                  <input
+                    type="checkbox"
+                    checked={own(d.teleporter.gravity, t) ?? false}
+                    onChange={(e) => {
+                      set({ teleporter: { ...d.teleporter, gravity: { ...d.teleporter.gravity, [t]: e.target.checked } } });
+                    }}
+                  />{' '}
+                  {t}
+                </label>
+              ))}
+            </div>
+          </fieldset>
+        )}
+
+        <fieldset className="group">
+          <legend>Safety and follow-up</legend>
+          <div className="row gap wrap">
+            <label htmlFor={`${uid}-max`}>Stop if more than</label>
+            <input
+              id={`${uid}-max`}
+              type="number"
+              min={0}
+              placeholder="∞"
+              value={d.deletionLimit.maxCount ?? ''}
+              onChange={(e) => {
+                set({ deletionLimit: { ...d.deletionLimit, maxCount: e.target.value === '' ? undefined : Number(e.target.value) } });
+              }}
+            />
+            <label htmlFor={`${uid}-frac`}>deletions, or more than</label>
+            <input
+              id={`${uid}-frac`}
+              type="number"
+              min={0}
+              max={100}
+              placeholder="∞"
+              value={d.deletionLimit.maxFraction === undefined ? '' : Math.round(d.deletionLimit.maxFraction * 100)}
+              onChange={(e) => {
+                set({
+                  deletionLimit: {
+                    ...d.deletionLimit,
+                    maxFraction: e.target.value === '' ? undefined : Number(e.target.value) / 100,
+                  },
+                });
+              }}
+            />
+            <span>% of an instance&apos;s entries</span>
+          </div>
+          <label>
+            Update gravity afterwards
+            <select
+              value={d.gravity}
+              onChange={(e) => {
+                set({ gravity: e.target.value as Draft['gravity'] });
+              }}
+            >
+              <option value="on-adlist-change">When adlists changed</option>
+              <option value="always">Always</option>
+              <option value="never">Never</option>
+            </select>
+          </label>
+          <label className="inline">
+            <input
+              type="checkbox"
+              checked={d.requireAllReachable}
+              onChange={(e) => {
+                set({ requireAllReachable: e.target.checked });
+              }}
+            />{' '}
+            Skip the run if any instance is unreachable (otherwise sync the reachable ones)
+          </label>
+        </fieldset>
+
+        <ErrorBox error={error} />
+        <div className="row gap end">
+          <button type="button" onClick={onClose}>
+            Cancel
+          </button>
+          <button type="button" className="primary" disabled={busy} onClick={() => void save()}>
+            {busy ? 'Saving…' : 'Save'}
+          </button>
+        </div>
+      </div>
+    </Modal>
+  );
+}
