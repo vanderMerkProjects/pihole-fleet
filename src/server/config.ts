@@ -98,12 +98,14 @@ export function parsePiholeInstances(raw: string): InstanceConfig[] {
   for (const part of raw.split(',')) {
     const trimmed = part.trim();
     if (!trimmed) continue;
-    const [name, url, ...rest] = trimmed.split('|');
-    if (!name?.trim() || !url?.trim()) continue;
+    const parts = trimmed.split('|');
+    const name = (parts.at(0) ?? '').trim();
+    const url = (parts.at(1) ?? '').trim();
+    if (!name || !url) continue;
     out.push({
-      name: name.trim(),
+      name,
       url: normalizeUrl(url),
-      password: rest.join('|').trim(),
+      password: parts.slice(2).join('|').trim(),
       insecureTls: false,
     });
   }

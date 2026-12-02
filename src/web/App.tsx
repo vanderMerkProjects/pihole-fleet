@@ -43,7 +43,7 @@ export function App() {
               me={me}
               onLoggedIn={() => {
                 void refresh().then(() => {
-                  void navigate('/');
+                  navigate('/');
                 });
               }}
             />} />
