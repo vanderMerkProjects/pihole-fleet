@@ -335,6 +335,14 @@ export function validateConfig(cfg: AppConfig, opts: { managed?: boolean } = {})
         'or set AUTH_DISABLED=true to run without login (only behind another auth layer).'
     );
   }
+  // Without login everyone gets in, so a configured sign-in method would
+  // protect nothing: refuse the mix rather than guess which was meant.
+  if (anyMethod && a.disabled) {
+    problems.push(
+      'AUTH_DISABLED=true is set together with a sign-in method (password, SSO or Cloudflare Access), ' +
+        'which would let everyone in without signing in. Remove AUTH_DISABLED or the sign-in settings.'
+    );
+  }
   if ((a.local || a.oidc) && (!a.sessionSecret || a.sessionSecret.length < 32)) {
     problems.push('SESSION_SECRET must be set to at least 32 characters for local or OIDC login.');
   }
