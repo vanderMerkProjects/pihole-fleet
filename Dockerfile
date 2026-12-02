@@ -11,11 +11,14 @@ RUN npm run build
 # Runtime stage installs production deps for the target platform, so native
 # packages (@node-rs/argon2) get the right prebuilt binary.
 FROM node:24-alpine
-ENV NODE_ENV=production PORT=8080
+ENV NODE_ENV=production PORT=8080 DATA_DIR=/data
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --ignore-scripts && npm cache clean --force
 COPY --from=build /app/dist ./dist
+# Sync jobs, two-way sync state and run history live here (mount a volume).
+RUN mkdir -p /data && chown node:node /data
+VOLUME /data
 USER node
 EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \

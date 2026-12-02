@@ -23,7 +23,6 @@ import { checkInstances, type Ctx, instancesSchema, parseBody, userOf, wrap } fr
 
 type Raw = Record<string, unknown>;
 
-const TOP_DEPTH = 100;
 
 const ESC = String.fromCharCode(27);
 
@@ -87,7 +86,7 @@ export function overviewRouter(ctx: Ctx): Router {
     // Each instance only returns its own top list, so a fleet-wide ranking is
     // built from a deeper slice per instance than what is finally shown.
     // Entries beyond that depth on one instance can still be missed.
-    const depth = Math.max(TOP_DEPTH, count * 5);
+    const depth = Math.max(ctx.cfg.limits.statsTopDepth, count * 5);
     const span = own(RANGES, range) ?? null;
     const now = Math.floor(Date.now() / 1000);
     const window = span ? { from: now - span, until: now } : undefined;

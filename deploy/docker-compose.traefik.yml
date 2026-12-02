@@ -23,6 +23,9 @@ services:
     image: ${PF_IMAGE:-ghcr.io/vandermerkprojects/pihole-fleet:latest}
     pull_policy: ${PF_PULL_POLICY:-always}
     restart: unless-stopped
+    volumes:
+      # Sync jobs, two-way sync state and run history.
+      - data:/data
     environment:
       - BASE_URL=${BASE_URL:-}
       - PORT=8080
@@ -63,3 +66,6 @@ networks:
   traefik:
     external: true
     name: ${TRAEFIK_NETWORK:-traefik}
+
+volumes:
+  data:

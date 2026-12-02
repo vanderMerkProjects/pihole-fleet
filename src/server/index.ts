@@ -8,7 +8,7 @@ if (problems.length) {
   process.exit(1);
 }
 
-const { app, fleet } = createApp(cfg);
+const { app, fleet, sync } = createApp(cfg);
 const methods = [
   cfg.auth.local && 'local login',
   cfg.auth.oidc && 'OIDC',
@@ -33,6 +33,7 @@ async function shutdown(signal: string) {
   const drained = new Promise<void>((resolve) => server.close(() => { resolve(); }));
   server.closeIdleConnections();
   await Promise.race([drained, new Promise((r) => setTimeout(r, 90_000))]);
+  sync.stop();
   await Promise.race([fleet.logoutAll(), new Promise((r) => setTimeout(r, 5000))]);
   process.exit(0);
 }

@@ -53,6 +53,7 @@ export function normalizeDomain(d: PiDomain, names: Map<number, string>): Domain
     comment: d.comment || null,
     groups: idsToNames(listOf(d.groups), names),
     enabled: Boolean(d.enabled),
+    modified: d.date_modified,
   };
 }
 
@@ -65,15 +66,16 @@ export function normalizeList(l: PiList, names: Map<number, string>): ListEntry 
     enabled: Boolean(l.enabled),
     number: l.number,
     status: l.status,
+    modified: l.date_modified,
   };
 }
 
 export function normalizeGroup(g: PiGroup): GroupEntry {
-  return { name: g.name, comment: g.comment || null, enabled: Boolean(g.enabled) };
+  return { name: g.name, comment: g.comment || null, enabled: Boolean(g.enabled), modified: g.date_modified };
 }
 
 export function normalizeClient(c: PiClient, names: Map<number, string>): ClientEntry {
-  return { client: c.client, comment: c.comment || null, groups: idsToNames(listOf(c.groups), names) };
+  return { client: c.client, comment: c.comment || null, groups: idsToNames(listOf(c.groups), names), modified: c.date_modified };
 }
 
 export const domainKey = (d: { domain: string; type: string; kind: string }) => `${d.type}/${d.kind}/${d.domain}`;

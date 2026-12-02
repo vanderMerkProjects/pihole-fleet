@@ -114,7 +114,9 @@ describe('planTwoWay', () => {
     const views = [view('a', {}), view('b', { x: '1', y: '2', z: '3' })];
     const p = planTwoWay(views, base(['a', 'b'], { x: '1', y: '2', z: '3' }), prefer('a', 'b'));
     expect(p.deletions).toBe(3);
-    expect(exceedsDeletionLimit(p, views, { maxFraction: 0.5 })).toMatch(/would delete 3 of 3 entries on b/);
+    expect(exceedsDeletionLimit(p, views, { maxFraction: 0.5, fractionFloor: 1 })).toMatch(/would delete 3 of 3 entries on b/);
+    // Below the floor, the fraction doesn't apply.
+    expect(exceedsDeletionLimit(p, views, { maxFraction: 0.5 })).toBeNull();
     expect(exceedsDeletionLimit(p, views, { maxCount: 2 })).toMatch(/would delete 3 entries/);
     expect(exceedsDeletionLimit(p, views, { maxCount: 5, maxFraction: 1 })).toBeNull();
   });

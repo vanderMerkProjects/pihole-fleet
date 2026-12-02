@@ -15,11 +15,22 @@ import { dnsRouter } from './routes/dns.js';
 import { entriesRouter } from './routes/entries.js';
 import { overviewRouter } from './routes/overview.js';
 import { settingsRouter } from './routes/settings.js';
+import { syncRouter } from './routes/sync.js';
+import { SyncModule } from './sync/index.js';
 
-export function createApp(cfg: AppConfig, opts: { cfJwks?: JWTVerifyGetKey } = {}): { app: Express; fleet: Fleet } {
-  const fleet = new Fleet(cfg.instances.map((i) => new PiholeClient(i, { timeoutMs: cfg.requestTimeoutMs })));
-  const ctx: Ctx = { cfg, fleet, audit: new AuditLog() };
+export function createApp(
+  cfg: AppConfig,
+  opts: { cfJwks?: JWTVerifyGetKey } = {}
+): { app: Express; fleet: Fleet; sync: SyncModule } {
+  const fleet = new Fleet(
+    cfg.instances.map(
+      (i) => new PiholeClient(i, { timeoutMs: cfg.requestTimeoutMs, concurrency: cfg.limits.piholeConcurrency })
+    ),
+    { timeoutMs: cfg.limits.healthTimeoutSeconds * 1000, probeName: cfg.limits.healthProbeName }
+  );
+  const ctx: Ctx = { cfg, fleet, audit: new AuditLog(cfg.limits.auditLogSize) };
   const auth = new Auth(cfg, opts);
+  const sync = new SyncModule(cfg, fleet, ctx.audit);
 
   const app = express();
   app.disable('x-powered-by');
@@ -60,6 +71,7 @@ export function createApp(cfg: AppConfig, opts: { cfJwks?: JWTVerifyGetKey } = {
   api.use(entriesRouter(ctx));
   api.use(dnsRouter(ctx));
   api.use(settingsRouter(ctx));
+  api.use(syncRouter(ctx, sync));
   api.use((_req, res) => {
     res.status(404).json({ error: 'Not found' });
   });
@@ -85,5 +97,5 @@ export function createApp(cfg: AppConfig, opts: { cfJwks?: JWTVerifyGetKey } = {
     res.status(500).json({ error: 'Internal error' });
   });
 
-  return { app, fleet };
+  return { app, fleet, sync };
 }

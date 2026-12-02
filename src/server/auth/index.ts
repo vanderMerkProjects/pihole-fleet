@@ -36,7 +36,14 @@ export class Auth {
     // then only carry the CSRF token and are re-issued after a restart.
     const secret = a.sessionSecret ?? randomBytes(32).toString('hex');
     this.sessions = new SessionManager(secret, a.sessionTtlHours * 3600_000, cfg.cookieSecure);
-    this.local = a.local ? new LocalAuth(a.local.username, a.local.passwordHash) : null;
+    this.local = a.local
+      ? new LocalAuth(
+          a.local.username,
+          a.local.passwordHash,
+          cfg.limits.loginMaxAttempts,
+          cfg.limits.loginWindowMinutes * 60_000
+        )
+      : null;
     this.oidc = a.oidc ? new OidcAuth(a.oidc, `${cfg.baseUrl}/auth/oidc/callback`) : null;
     this.cf = a.cfAccess ? new CfAccessVerifier(a.cfAccess.teamDomain, a.cfAccess.aud, opts.cfJwks) : null;
   }

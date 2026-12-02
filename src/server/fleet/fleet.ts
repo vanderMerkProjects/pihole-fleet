@@ -18,11 +18,18 @@ function appSudoHint(err: PiholeApiError): string | undefined {
   return undefined;
 }
 
+export interface HealthOptions {
+  timeoutMs: number;
+  probeName: string;
+}
+
 export class Fleet {
   private readonly clients: Map<string, PiholeClient>;
+  readonly health: HealthOptions;
 
-  constructor(clients: PiholeClient[]) {
+  constructor(clients: PiholeClient[], health: Partial<HealthOptions> = {}) {
     this.clients = new Map(clients.map((c) => [c.name, c]));
+    this.health = { timeoutMs: health.timeoutMs ?? 60_000, probeName: health.probeName ?? 'pi.hole' };
   }
 
   names(): string[] {
@@ -104,7 +111,7 @@ export class Fleet {
       }
       try {
         const data = await fn(c);
-        if (opts.healthCheck) await waitHealthy(c, opts.healthTimeoutMs ?? 60_000);
+        if (opts.healthCheck) await waitHealthy(c, opts.healthTimeoutMs ?? this.health.timeoutMs, 1500, this.health.probeName);
         results.push({ instance: c.name, ok: true, data });
       } catch (err) {
         failed = true;
@@ -121,7 +128,12 @@ export class Fleet {
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-export async function waitHealthy(c: PiholeClient, timeoutMs: number, initialDelayMs = 1500): Promise<void> {
+export async function waitHealthy(
+  c: PiholeClient,
+  timeoutMs: number,
+  initialDelayMs = 1500,
+  probeName = 'pi.hole'
+): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   // Give FTL a moment to begin restarting so we don't probe the old process.
   await sleep(initialDelayMs);
@@ -129,7 +141,7 @@ export async function waitHealthy(c: PiholeClient, timeoutMs: number, initialDel
   while (Date.now() < deadline) {
     try {
       await c.getBlocking();
-      if (c.dnsAddress) await dnsProbe(c.dnsAddress);
+      if (c.dnsAddress) await dnsProbe(c.dnsAddress, probeName);
       return;
     } catch (err) {
       lastErr = err;
@@ -142,10 +154,10 @@ export async function waitHealthy(c: PiholeClient, timeoutMs: number, initialDel
   );
 }
 
-async function dnsProbe(address: string): Promise<void> {
+async function dnsProbe(address: string, name: string): Promise<void> {
   const r = new Resolver({ timeout: 2000, tries: 1 });
   // Accepts "1.2.3.4", "1.2.3.4:5353", "fd00::2" or "[fd00::2]:5353".
   r.setServers([address]);
-  // pi.hole is answered locally by Pi-hole itself.
-  await r.resolve4('pi.hole');
+  // Default pi.hole is answered locally by Pi-hole itself.
+  await r.resolve4(name);
 }

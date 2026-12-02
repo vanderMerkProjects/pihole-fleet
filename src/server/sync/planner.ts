@@ -176,8 +176,11 @@ export function planOneWay(
 export interface DeletionLimit {
   // Abort when a run would delete more than this many entries in total…
   maxCount?: number;
-  // …or more than this fraction (0–1) of the entries an instance holds.
+  // …or more than this fraction (0–1) of the entries an instance holds…
   maxFraction?: number;
+  // …counting the fraction only once at least this many entries would go
+  // (so tidying a three-entry list isn't blocked). Default 10.
+  fractionFloor?: number;
 }
 
 // Returns a reason when the plan exceeds the configured deletion limit.
@@ -188,7 +191,7 @@ export function exceedsDeletionLimit(plan: Plan, views: InstanceView[], limit: D
   if (limit.maxFraction !== undefined) {
     for (const v of views) {
       const del = plan.ops.filter((o) => o.op === 'delete' && o.instance === v.name).length;
-      if (v.entries.size > 0 && del / v.entries.size > limit.maxFraction) {
+      if (del >= (limit.fractionFloor ?? 10) && v.entries.size > 0 && del / v.entries.size > limit.maxFraction) {
         return `would delete ${del} of ${v.entries.size} entries on ${v.name} (limit ${Math.round(limit.maxFraction * 100)}%)`;
       }
     }

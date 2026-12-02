@@ -30,5 +30,10 @@ services:
       - SESSION_TTL_HOURS=${SESSION_TTL_HOURS:-12}
       - SETTINGS_DIFF_IGNORE=${SETTINGS_DIFF_IGNORE:-}
       - TRUST_PROXY=${TRUST_PROXY:-}
-    # volumes:
-    #   - ./config.yml:/config/config.yml:ro   # then CONFIG_FILE=/config/config.yml
+    volumes:
+      # Sync jobs, two-way sync state and run history.
+      - pihole-fleet-data:/data
+      # - ./config.yml:/config/config.yml:ro   # then CONFIG_FILE=/config/config.yml
+
+volumes:
+  pihole-fleet-data:

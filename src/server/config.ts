@@ -16,7 +16,7 @@
 import { readFileSync } from 'node:fs';
 import { parse as parseYaml } from 'yaml';
 import { z } from 'zod';
-import { own } from '../shared/safe.js';
+import { field, own } from '../shared/safe.js';
 
 export interface InstanceConfig {
   name: string;
@@ -46,6 +46,30 @@ export interface AuthConfig {
   cfAccess: { teamDomain: string; aud: string } | null;
 }
 
+// Tunables. Every one can be set by environment variable or in the YAML
+// file's `limits:` block (env wins); defaults suit most setups.
+export interface Limits {
+  piholeConcurrency: number; // PIHOLE_CONCURRENCY — parallel API calls per instance
+  statsTopDepth: number; // STATS_TOP_DEPTH — per-instance depth for combined top lists
+  healthTimeoutSeconds: number; // HEALTH_TIMEOUT_SECONDS — wait for an instance after a restart
+  healthProbeName: string; // HEALTH_PROBE_NAME — name resolved for the DNS health check
+  loginMaxAttempts: number; // LOGIN_MAX_ATTEMPTS — failed logins per client per window
+  loginWindowMinutes: number; // LOGIN_WINDOW_MINUTES
+  auditLogSize: number; // AUDIT_LOG_SIZE — activity entries kept in memory
+  syncRunHistory: number; // SYNC_RUN_HISTORY — sync runs kept on disk
+}
+
+export const DEFAULT_LIMITS: Limits = {
+  piholeConcurrency: 4,
+  statsTopDepth: 100,
+  healthTimeoutSeconds: 60,
+  healthProbeName: 'pi.hole',
+  loginMaxAttempts: 10,
+  loginWindowMinutes: 15,
+  auditLogSize: 200,
+  syncRunHistory: 100,
+};
+
 export interface AppConfig {
   port: number;
   baseUrl: string;
@@ -55,6 +79,12 @@ export interface AppConfig {
   settingsDiff: { ignore: string[] };
   requestTimeoutMs: number;
   auth: AuthConfig;
+  limits: Limits;
+  // Directory for persistent state (sync jobs, sync baselines, run history).
+  // Empty = no persistence: UI-managed and two-way sync jobs are unavailable.
+  dataDir: string | null;
+  // Sync jobs defined in the YAML file (validated by the sync module).
+  syncJobs: unknown[];
 }
 
 // Keys that are expected to differ between instances (network identity, paths,
@@ -90,8 +120,48 @@ const yamlSchema = z
         ignoreDefaults: z.boolean().optional(),
       })
       .optional(),
+    limits: z
+      .object({
+        piholeConcurrency: z.number().int().min(1).max(64).optional(),
+        statsTopDepth: z.number().int().min(10).max(10_000).optional(),
+        healthTimeoutSeconds: z.number().int().min(5).max(3600).optional(),
+        healthProbeName: z.string().min(1).optional(),
+        loginMaxAttempts: z.number().int().min(1).max(10_000).optional(),
+        loginWindowMinutes: z.number().int().min(1).max(1440).optional(),
+        auditLogSize: z.number().int().min(10).max(100_000).optional(),
+        syncRunHistory: z.number().int().min(1).max(100_000).optional(),
+      })
+      .optional(),
+    dataDir: z.string().optional(),
+    sync: z.object({ jobs: z.array(z.unknown()).optional() }).optional(),
   })
   .passthrough();
+
+// Positive integer from the environment within [min, max], else undefined.
+function envInt(env: NodeJS.ProcessEnv, name: string, min: number, max: number): number | undefined {
+  const raw = own(env, name);
+  if (raw === undefined || raw === '') return undefined;
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n < min || n > max) {
+    throw new Error(`${name} must be a whole number between ${min} and ${max} (got "${raw}")`);
+  }
+  return n;
+}
+
+function loadLimits(env: NodeJS.ProcessEnv, file: Partial<Limits> | undefined): Limits {
+  const pick = <K extends keyof Limits>(key: K, fromEnv: Limits[K] | undefined): Limits[K] =>
+    fromEnv ?? (file ? field(file, key) : undefined) ?? field(DEFAULT_LIMITS, key);
+  return {
+    piholeConcurrency: pick('piholeConcurrency', envInt(env, 'PIHOLE_CONCURRENCY', 1, 64)),
+    statsTopDepth: pick('statsTopDepth', envInt(env, 'STATS_TOP_DEPTH', 10, 10_000)),
+    healthTimeoutSeconds: pick('healthTimeoutSeconds', envInt(env, 'HEALTH_TIMEOUT_SECONDS', 5, 3600)),
+    healthProbeName: pick('healthProbeName', own(env, 'HEALTH_PROBE_NAME') || undefined),
+    loginMaxAttempts: pick('loginMaxAttempts', envInt(env, 'LOGIN_MAX_ATTEMPTS', 1, 10_000)),
+    loginWindowMinutes: pick('loginWindowMinutes', envInt(env, 'LOGIN_WINDOW_MINUTES', 1, 1440)),
+    auditLogSize: pick('auditLogSize', envInt(env, 'AUDIT_LOG_SIZE', 10, 100_000)),
+    syncRunHistory: pick('syncRunHistory', envInt(env, 'SYNC_RUN_HISTORY', 1, 100_000)),
+  };
+}
 
 export function parsePiholeInstances(raw: string): InstanceConfig[] {
   const out: InstanceConfig[] = [];
@@ -193,7 +263,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   const auth: AuthConfig = {
     disabled: env.AUTH_DISABLED === 'true',
     sessionSecret: secretEnv(env, 'SESSION_SECRET') ?? null,
-    sessionTtlHours: Number(env.SESSION_TTL_HOURS ?? 12),
+    sessionTtlHours: envInt(env, 'SESSION_TTL_HOURS', 1, 8760) ?? 12,
     local: passwordHash
       ? { username: env.ADMIN_USERNAME || 'admin', passwordHash }
       : null,
@@ -220,8 +290,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     trustProxy: parseTrustProxy(env.TRUST_PROXY),
     instances: [...byName.values()],
     settingsDiff: { ignore },
-    requestTimeoutMs: Number(env.PIHOLE_TIMEOUT_MS ?? 15000),
+    requestTimeoutMs: envInt(env, 'PIHOLE_TIMEOUT_MS', 1000, 600_000) ?? 15000,
     auth,
+    limits: loadLimits(env, fileCfg.limits),
+    dataDir: (env.DATA_DIR ?? fileCfg.dataDir ?? '').trim() || null,
+    syncJobs: fileCfg.sync?.jobs ?? [],
   };
 }
 
