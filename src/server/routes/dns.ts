@@ -127,11 +127,15 @@ export function mergeRecords(
   return { next, added, replaced };
 }
 
-async function applyRecords(c: PiholeClient, kind: Kind, records: DnsRecordEntry[]) {
+// Sets `records` and removes every line of the names in `remove`, in one
+// read and one PATCH: a second read right after the first write could hit the
+// resolver while it restarts.
+async function applyRecords(c: PiholeClient, kind: Kind, records: DnsRecordEntry[], remove: Set<string> = new Set()) {
   const current = await readRecords(c, kind);
-  const { next, added, replaced } = mergeRecords(current, records, kindDef(kind).normalize);
+  const kept = current.filter((r) => !remove.has(r.key));
+  const { next, added, replaced } = mergeRecords(kept, records, kindDef(kind).normalize);
   await writeRecords(c, kind, next, current.map((r) => r.raw));
-  return { added, replaced };
+  return { added, replaced, deleted: current.length - kept.length };
 }
 
 async function deleteKeys(c: PiholeClient, kind: Kind, keys: Set<string>) {
@@ -217,11 +221,7 @@ export function dnsRouter(ctx: Ctx): Router {
         res.status(400).json({ error: 'No target instances besides the source' });
         return;
       }
-      const results = await ctx.fleet.runSequential(async (c) => {
-        const applied = await applyRecords(c, kind, source);
-        const removed = missingKeys.size ? await deleteKeys(c, kind, missingKeys) : { deleted: 0 };
-        return { ...applied, ...removed };
-      }, targets, ROLLING);
+      const results = await ctx.fleet.runSequential((c) => applyRecords(c, kind, source, missingKeys), targets, ROLLING);
       ctx.audit.record(userOf(req), `dns.${kind}.sync`, `from ${body.source}: ${body.keys.slice(0, 3).join(', ')}`, results);
       res.json({ results });
     }));
