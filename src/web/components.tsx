@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import type { InstanceResult } from '../shared/types.js';
 import { ApiError } from './api';
 import { useInstances } from './instances';
@@ -116,6 +116,24 @@ export function InstancePicker({
 }
 
 export function Modal({ title, children, onClose }: { title: string; children: ReactNode; onClose: () => void }) {
+  const dialog = useRef<HTMLDivElement>(null);
+  const close = useRef(onClose);
+  useEffect(() => {
+    close.current = onClose;
+  }, [onClose]);
+  // Escape closes the dialog; focus moves into it on open and back on close.
+  useEffect(() => {
+    const previous = document.activeElement as HTMLElement | null;
+    dialog.current?.focus();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') close.current();
+    };
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('keydown', onKey);
+      previous?.focus?.();
+    };
+  }, []);
   return (
     <div className="modal-backdrop" onMouseDown={onClose}>
       <div
@@ -123,6 +141,8 @@ export function Modal({ title, children, onClose }: { title: string; children: R
         role="dialog"
         aria-modal="true"
         aria-label={title}
+        tabIndex={-1}
+        ref={dialog}
         onMouseDown={(e) => e.stopPropagation()}
       >
         <div className="modal-head">
@@ -140,7 +160,7 @@ export function Modal({ title, children, onClose }: { title: string; children: R
 export function useBusy() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
-  const run = async <T,>(fn: () => Promise<T>): Promise<T | undefined> => {
+  const run = useCallback(async <T,>(fn: () => Promise<T>): Promise<T | undefined> => {
     setBusy(true);
     setError(null);
     try {
@@ -151,7 +171,7 @@ export function useBusy() {
     } finally {
       setBusy(false);
     }
-  };
+  }, []);
   return { busy, error, setError, run };
 }
 

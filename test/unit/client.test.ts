@@ -95,3 +95,21 @@ describe('Fleet.targets', () => {
     expect(fleet.targets(['u']).map((c) => c.name)).toEqual(['u']);
   });
 });
+
+describe('Fleet.runSequential', () => {
+  it('never runs two rolling operations at the same time', async () => {
+    const fleet = new Fleet([make(), new PiholeClient({ name: 'u', url, password: '', insecureTls: false })]);
+    let active = 0;
+    let maxActive = 0;
+    const step = async () => {
+      active++;
+      maxActive = Math.max(maxActive, active);
+      await new Promise((r) => setTimeout(r, 20));
+      active--;
+      return null;
+    };
+    const [a, b] = await Promise.all([fleet.runSequential(step), fleet.runSequential(step)]);
+    expect(maxActive).toBe(1);
+    expect([...(a ?? []), ...(b ?? [])].every((r) => r.ok)).toBe(true);
+  });
+});

@@ -12,9 +12,13 @@ configuration, so treat it like the Pi-hole admin interface itself.
   Cloudflare Access JWT). State-changing requests also need the session's CSRF
   token. The app refuses to start without an auth method unless
   `AUTH_DISABLED=true` is set explicitly.
-- Sessions are HMAC-signed cookies (`HttpOnly`, `SameSite=Lax`, `Secure` when
-  `BASE_URL` is https). A Cloudflare Access session is only honoured while
-  Access keeps sending a valid JWT.
+- Sessions are kept in memory; the cookie (`HttpOnly`, `SameSite=Lax`,
+  `Secure` when `BASE_URL` is https) carries only a signed random id. Logging
+  out revokes the session immediately, and a restart signs everyone out. A
+  Cloudflare Access session is only honoured while Access keeps sending a
+  valid JWT.
+- Failed logins are limited per client and fleet-wide. Proxy headers are not
+  trusted unless `TRUST_PROXY` is set.
 - Every change is logged as a JSON line on stdout (user, action, per-instance
   result).
 

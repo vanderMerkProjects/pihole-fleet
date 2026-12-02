@@ -6,6 +6,9 @@ import { safeEqual } from './session.js';
 
 export class LocalAuth {
   private readonly attempts = new Map<string, { count: number; resetAt: number }>();
+  // Fleet-wide ceiling on failed logins per window, independent of client IP,
+  // so rotating addresses can't brute-force the password.
+  private global = { count: 0, resetAt: 0 };
 
   constructor(
     private readonly username: string,
@@ -22,8 +25,12 @@ export class LocalAuth {
       a = { count: 0, resetAt: now + this.windowMs };
       this.attempts.set(ip, a);
     }
-    if (a.count >= this.maxAttempts) return 'rate_limited';
+    if (this.global.resetAt < now) this.global = { count: 0, resetAt: now + this.windowMs };
+    if (a.count >= this.maxAttempts || this.global.count >= this.maxAttempts * 10) return 'rate_limited';
     a.count++;
+    if (this.attempts.size > 10_000) {
+      for (const [key, v] of this.attempts) if (v.resetAt < now) this.attempts.delete(key);
+    }
 
     let ok: boolean;
     try {
@@ -32,6 +39,7 @@ export class LocalAuth {
       ok = false;
     }
     if (ok) this.attempts.delete(ip);
+    else this.global.count++;
     return ok ? 'ok' : 'invalid';
   }
 }

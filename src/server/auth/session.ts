@@ -82,20 +82,48 @@ export class SessionManager {
     return this.signer;
   }
 
+  // Sessions live in memory; the cookie only carries a signed random id, so
+  // logging out (or restarting the app) revokes them for good.
+  private readonly store = new Map<string, Session>();
+  private static readonly MAX_SESSIONS = 10_000;
+
+  private prune(): void {
+    const now = Date.now();
+    for (const [id, s] of this.store) if (s.exp < now) this.store.delete(id);
+  }
+
+  private idFrom(req: Request): string | null {
+    const v = this.signer.verify<{ id?: unknown }>('session', req.cookies?.[SESSION_COOKIE]);
+    return v && typeof v.id === 'string' ? v.id : null;
+  }
+
   read(req: Request): Session | null {
-    const s = this.signer.verify<Partial<Session>>('session', req.cookies?.[SESSION_COOKIE]);
-    if (!isSession(s) || s.exp < Date.now()) return null;
+    const id = this.idFrom(req);
+    const s = id ? this.store.get(id) : undefined;
+    if (!s || !isSession(s)) return null;
+    if (s.exp < Date.now()) {
+      this.store.delete(id as string);
+      return null;
+    }
     return s;
   }
 
   create(res: Response, user: string, method: AuthMethod): Session {
+    this.prune();
+    if (this.store.size >= SessionManager.MAX_SESSIONS) {
+      // Drop the oldest session rather than grow without bound.
+      const oldest = this.store.keys().next().value;
+      if (oldest !== undefined) this.store.delete(oldest);
+    }
+    const id = randomBytes(24).toString('base64url');
     const s: Session = {
       u: user,
       m: method,
       exp: Date.now() + this.ttlMs,
       csrf: randomBytes(24).toString('base64url'),
     };
-    res.cookie(SESSION_COOKIE, this.signer.sign('session', s), {
+    this.store.set(id, s);
+    res.cookie(SESSION_COOKIE, this.signer.sign('session', { id }), {
       httpOnly: true,
       secure: this.secure,
       sameSite: 'lax',
@@ -105,7 +133,10 @@ export class SessionManager {
     return s;
   }
 
-  clear(res: Response): void {
+  // Revokes the request's session server-side and clears the cookie.
+  clear(req: Request, res: Response): void {
+    const id = this.idFrom(req);
+    if (id) this.store.delete(id);
     res.clearCookie(SESSION_COOKIE, { path: '/' });
   }
 

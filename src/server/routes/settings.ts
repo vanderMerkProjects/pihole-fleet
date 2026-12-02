@@ -7,9 +7,16 @@ import type { InstanceResult, SettingsDiff } from '../../shared/types.js';
 import { buildSettingsRows, flattenDetailedConfig, type FlatConfigItem, isSecretPath, mergeDeep, nestPath } from '../fleet/diff.js';
 import { checkInstances, type Ctx, instancesSchema, parseBody, userOf, wrap } from './context.js';
 
+// Never let a request-supplied path walk into object internals.
+const FORBIDDEN_SEGMENTS = new Set(['__proto__', 'prototype', 'constructor']);
+
 const changeSchema = z
   .object({
-    path: z.string().regex(/^[A-Za-z0-9_]+(\.[A-Za-z0-9_]+)+$/, 'Invalid setting path'),
+    path: z
+      .string()
+      .max(200)
+      .regex(/^[A-Za-z0-9_]+(\.[A-Za-z0-9_]+)+$/, 'Invalid setting path')
+      .refine((p) => !p.split('.').some((seg) => FORBIDDEN_SEGMENTS.has(seg)), 'Invalid setting path'),
     // Either an explicit value, or copy the value from another instance.
     value: z.unknown().optional(),
     fromInstance: z.string().optional(),

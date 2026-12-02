@@ -150,7 +150,7 @@ export class Auth {
         res.status(403).json({ error: 'Invalid CSRF token' });
         return;
       }
-      this.sessions.clear(res);
+      this.sessions.clear(req, res);
       res.json({ ok: true });
     });
 

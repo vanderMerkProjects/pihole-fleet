@@ -211,7 +211,10 @@ function normalizeTeamDomain(v: string): string {
 }
 
 function parseTrustProxy(v: string | undefined): string | boolean | number {
-  if (v === undefined || v === '') return 'loopback, linklocal, uniquelocal';
+  // Default: trust no proxy headers, so X-Forwarded-For can't be spoofed to
+  // dodge the login limiter. Set TRUST_PROXY to your reverse proxy's address
+  // (e.g. "172.18.0.0/16" or "1") to see real client IPs.
+  if (v === undefined || v === '') return false;
   if (v === 'true') return true;
   if (v === 'false') return false;
   if (/^\d+$/.test(v)) return Number(v);

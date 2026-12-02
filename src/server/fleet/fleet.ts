@@ -66,10 +66,25 @@ export class Fleet {
   // answers again (API, and DNS if dnsAddress is configured) before touching
   // the next one, so the fleet never has every resolver restarting at once.
   // Stops at the first failure — remaining instances are reported as skipped.
-  async runSequential<T>(
+  // Rolling operations (settings apply, DNS restart) are serialised across the
+  // whole fleet, so two concurrent requests can never restart different
+  // resolvers at the same time.
+  private rolling: Promise<unknown> = Promise.resolve();
+
+  runSequential<T>(
     fn: (c: PiholeClient) => Promise<T>,
     names?: string[],
     opts: { healthCheck?: boolean; healthTimeoutMs?: number } = {}
+  ): Promise<InstanceResult<T>[]> {
+    const run = this.rolling.then(() => this.runSequentialUnlocked(fn, names, opts));
+    this.rolling = run.catch(() => undefined);
+    return run;
+  }
+
+  private async runSequentialUnlocked<T>(
+    fn: (c: PiholeClient) => Promise<T>,
+    names: string[] | undefined,
+    opts: { healthCheck?: boolean; healthTimeoutMs?: number }
   ): Promise<InstanceResult<T>[]> {
     const targets = this.targets(names);
     const results: InstanceResult<T>[] = [];

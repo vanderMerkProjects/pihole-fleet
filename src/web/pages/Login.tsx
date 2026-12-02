@@ -47,7 +47,6 @@ export function Login({ me, onLoggedIn }: { me: MeResponse; onLoggedIn: () => vo
                 onChange={(e) => setPassword(e.target.value)}
                 autoComplete="current-password"
                 required
-                autoFocus
               />
             </label>
             <ErrorBox error={error} />

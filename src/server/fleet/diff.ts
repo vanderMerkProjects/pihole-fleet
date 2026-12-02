@@ -179,13 +179,34 @@ export function isSecretPath(path: string): boolean {
 
 export const REDACTED = '[redacted]';
 
-export function globToRegExp(glob: string): RegExp {
-  const escaped = glob.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.');
-  return new RegExp(`^${escaped}$`);
+// Wildcard match without regular expressions: `*` matches any run of
+// characters, `?` one character. Linear-time greedy matcher with
+// backtracking to the last star.
+export function globMatch(pattern: string, text: string): boolean {
+  let p = 0;
+  let t = 0;
+  let star = -1;
+  let mark = 0;
+  while (t < text.length) {
+    if (p < pattern.length && (pattern[p] === '?' || pattern[p] === text[t])) {
+      p++;
+      t++;
+    } else if (p < pattern.length && pattern[p] === '*') {
+      star = p++;
+      mark = t;
+    } else if (star !== -1) {
+      p = star + 1;
+      t = ++mark;
+    } else {
+      return false;
+    }
+  }
+  while (pattern[p] === '*') p++;
+  return p === pattern.length;
 }
 
-export function isIgnored(path: string, patterns: RegExp[]): boolean {
-  return patterns.some((p) => p.test(path));
+export function isIgnored(path: string, patterns: string[]): boolean {
+  return patterns.some((p) => globMatch(p, path));
 }
 
 export function buildSettingsRows(
@@ -193,7 +214,7 @@ export function buildSettingsRows(
   flat: Record<string, Map<string, FlatConfigItem>>,
   ignorePatterns: string[]
 ): ConfigRow[] {
-  const ignore = ignorePatterns.map(globToRegExp);
+  const ignore = ignorePatterns;
   const readable = instances.filter((i) => flat[i] !== undefined);
   const paths = new Set<string>();
   for (const i of readable) for (const p of flat[i]?.keys() ?? []) paths.add(p);

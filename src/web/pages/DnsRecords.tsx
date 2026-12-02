@@ -48,8 +48,7 @@ export function DnsRecords() {
   useEffect(() => {
     setResults(null);
     void run(load);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [load]);
+  }, [load, run]);
 
   const rows = useMemo(() => {
     const q = search.trim().toLowerCase();

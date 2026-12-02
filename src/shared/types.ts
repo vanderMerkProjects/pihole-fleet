@@ -184,6 +184,7 @@ export interface CombinedStats {
 }
 
 export interface AuditEntry {
+  id: number;
   time: string;
   user: string;
   action: string;

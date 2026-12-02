@@ -92,8 +92,7 @@ export function EntriesPage({ kind }: { kind: Kind }) {
     setResults(null);
     setOfferGravity(false);
     void run(load);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [load]);
+  }, [load, run]);
 
   const rows = useMemo(() => {
     const q = search.trim().toLowerCase();

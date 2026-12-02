@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import type { AuditEntry } from '../../shared/types.js';
 import { getJson } from '../api';
 import { ErrorBox, useBusy } from '../components';
@@ -6,12 +6,11 @@ import { ErrorBox, useBusy } from '../components';
 export function Activity() {
   const [entries, setEntries] = useState<AuditEntry[] | null>(null);
   const { busy, error, run } = useBusy();
-  const load = () => run(async () => setEntries(await getJson<AuditEntry[]>('/api/audit')));
+  const load = useCallback(() => run(async () => setEntries(await getJson<AuditEntry[]>('/api/audit'))), [run]);
 
   useEffect(() => {
     void load();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [load]);
 
   return (
     <>
@@ -35,8 +34,8 @@ export function Activity() {
             </tr>
           </thead>
           <tbody>
-            {entries?.map((e, idx) => (
-              <tr key={`${e.time}-${idx}`}>
+            {entries?.map((e) => (
+              <tr key={e.id}>
                 <td className="nowrap">{new Date(e.time).toLocaleString()}</td>
                 <td>{e.user}</td>
                 <td className="mono">{e.action}</td>

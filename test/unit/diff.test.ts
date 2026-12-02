@@ -4,7 +4,7 @@ import {
   buildSettingsRows,
   domainKey,
   flattenDetailedConfig,
-  globToRegExp,
+  globMatch,
   isSecretPath,
   mergeDeep,
   namesToIds,
@@ -141,9 +141,12 @@ describe('settings', () => {
   });
 
   it('matches glob ignore patterns', () => {
-    expect(globToRegExp('dns.reply.host.*').test('dns.reply.host.force4')).toBe(true);
-    expect(globToRegExp('dns.reply.host.*').test('dns.replyXhost.force4')).toBe(false);
-    expect(globToRegExp('files.*').test('files.database')).toBe(true);
+    expect(globMatch('dns.reply.host.*', 'dns.reply.host.force4')).toBe(true);
+    expect(globMatch('dns.reply.host.*', 'dns.replyXhost.force4')).toBe(false);
+    expect(globMatch('files.*', 'files.database')).toBe(true);
+    expect(globMatch('*.port', 'webserver.port')).toBe(true);
+    expect(globMatch('dns.?nterface', 'dns.interface')).toBe(true);
+    expect(globMatch('a*a*a*a*b', 'a'.repeat(5000))).toBe(false);
   });
 
   it('nests and merges paths for PATCH bodies', () => {

@@ -126,6 +126,17 @@ describe('local login', () => {
     expect(text).not.toContain('pi-pw');
   });
 
+  it('revokes the session on logout, so the old cookie stops working', async () => {
+    const c = new Client(url);
+    const login = await c.post('/auth/login', { username: 'admin', password: 'correct horse' });
+    const me = (await login.json()) as { csrfToken: string };
+    const oldCookie = c.cookies.get('pf_session') ?? '';
+    expect((await c.req('/api/instances')).status).toBe(200);
+    expect((await c.post('/auth/logout', {}, { 'x-csrf-token': me.csrfToken })).status).toBe(200);
+    c.cookies.set('pf_session', oldCookie); // replay the pre-logout cookie
+    expect((await c.req('/api/instances')).status).toBe(401);
+  });
+
   it('rejects a tampered session cookie', async () => {
     const c = new Client(url);
     await c.post('/auth/login', { username: 'admin', password: 'correct horse' });
@@ -211,5 +222,15 @@ describe('cookie purposes', () => {
     // …and the transient reader still accepts it under its own name.
     const req2 = { cookies: { [OIDC_COOKIE]: value } } as unknown as import('express').Request;
     expect(sm.readTransient(req2, OIDC_COOKIE)).toMatchObject({ state: 's' });
+  });
+});
+
+describe('login limiter', () => {
+  it('caps failed logins across all client addresses', async () => {
+    const { LocalAuth } = await import('../../src/server/auth/local.js');
+    const auth = new LocalAuth('admin', await hash('right password'), 2, 60_000);
+    // 2 per IP, 20 globally: rotate IPs to get past the per-IP limit.
+    for (let i = 0; i < 20; i++) expect(await auth.check(`10.0.0.${i}`, 'admin', 'wrong')).toBe('invalid');
+    expect(await auth.check('10.0.1.1', 'admin', 'right password')).toBe('rate_limited');
   });
 });

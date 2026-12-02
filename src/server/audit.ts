@@ -5,10 +5,12 @@ import type { AuditEntry, InstanceResult } from '../shared/types.js';
 
 export class AuditLog {
   private readonly entries: AuditEntry[] = [];
+  private nextId = 1;
   constructor(private readonly max = 200) {}
 
   record(user: string, action: string, detail: string, results: InstanceResult[]): void {
     const entry: AuditEntry = {
+      id: this.nextId++,
       time: new Date().toISOString(),
       user,
       action,

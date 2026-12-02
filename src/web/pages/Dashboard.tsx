@@ -31,8 +31,7 @@ export function Dashboard() {
     void run(load);
     const t = setInterval(() => void load().catch(() => undefined), 30_000);
     return () => clearInterval(t);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [load]);
+  }, [load, run]);
 
   const setBlocking = async (blocking: boolean, timer: number | null) => {
     const r = await run(() => postJson<Results>('/api/blocking', { blocking, timer }));

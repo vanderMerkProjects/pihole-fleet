@@ -92,7 +92,7 @@ also accept a `_FILE` variant, for example `SESSION_SECRET_FILE` or
 | `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD` | Cloudflare Access JWT verification. |
 | `AUTH_DISABLED=true` | No login, for use only behind another auth layer. Writes still need the CSRF token. |
 | `SETTINGS_DIFF_IGNORE` | Extra glob patterns to hide from the settings diff (e.g. `dhcp.*`). |
-| `TRUST_PROXY` | Express `trust proxy` (default: private networks). |
+| `TRUST_PROXY` | Express `trust proxy` (default: off). Set to your reverse proxy's address or CIDR so login rate limiting sees real client IPs. |
 | `PIHOLE_TIMEOUT_MS` | Per-request timeout to the Pi-holes (default 15000). |
 
 If no auth method is configured, the app refuses to start.
