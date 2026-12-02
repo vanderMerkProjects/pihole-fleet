@@ -2,7 +2,18 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { own } from '../../shared/safe.js';
 import type { InstanceResult, Matrix, MatrixRow } from '../../shared/types.js';
 import { getJson, postJson, postStream, type Results } from '../api';
-import { ErrorBox, InstanceErrors, InstancePicker, Modal, ResultsPanel, StatusBadge, useBusy } from '../components';
+import {
+  ErrorBox,
+  InstanceErrors,
+  InstancePicker,
+  Modal,
+  noneSelected,
+  requestInstances,
+  ResultsPanel,
+  type Selection,
+  StatusBadge,
+  useBusy,
+} from '../components';
 import { useInstances } from '../instances';
 
 type Kind = 'domains' | 'lists' | 'groups' | 'clients';
@@ -375,7 +386,7 @@ function EntryForm({
   const [comment, setComment] = useState(initial?.comment ?? '');
   const [groups, setGroups] = useState((initial?.groups ?? ['Default']).join(', '));
   const [enabled, setEnabled] = useState(initial?.enabled ?? true);
-  const [targets, setTargets] = useState<string[]>([]);
+  const [targets, setTargets] = useState<Selection>(null);
   const [createGroups, setCreateGroups] = useState(true);
   const { busy, error, run } = useBusy();
 
@@ -401,7 +412,7 @@ function EntryForm({
       })
     );
     const r = await run(() =>
-      postJson<Results>(`/api/${kind}/apply`, { entries, instances: targets, createMissingGroups: createGroups })
+      postJson<Results>(`/api/${kind}/apply`, { entries, instances: requestInstances(targets), createMissingGroups: createGroups })
     );
     if (r) await onDone(r);
   };
@@ -474,7 +485,7 @@ function EntryForm({
         <ErrorBox error={error} />
         <div className="row gap end">
           <button type="button" onClick={onClose}>Cancel</button>
-          <button type="button" className="primary" disabled={busy || !items.trim()} onClick={() => void submit()}>
+          <button type="button" className="primary" disabled={busy || !items.trim() || noneSelected(targets)} onClick={() => void submit()}>
             {busy ? 'Applying…' : 'Apply'}
           </button>
         </div>
@@ -499,10 +510,10 @@ function SyncDialog({
   const instances = useInstances();
   const def = defOf(kind);
   const [source, setSource] = useState(instances[0]?.name ?? '');
-  const [targets, setTargets] = useState<string[]>([]);
+  const [targets, setTargets] = useState<Selection>(null);
   const { busy, error, run } = useBusy();
   const rows = matrix.rows.filter((r) => keys.includes(r.key));
-  const targetNames = (targets.length ? targets : instances.map((i) => i.name)).filter((n) => n !== source);
+  const targetNames = (targets ?? instances.map((i) => i.name)).filter((n) => n !== source);
 
   // Preview computed from the matrix: what each target will get.
   const plan = targetNames.map((t) => {
@@ -587,7 +598,7 @@ function DeleteDialog({
   onDone: (r: Results | undefined) => Promise<void>;
 }) {
   const def = defOf(kind);
-  const [targets, setTargets] = useState<string[]>([]);
+  const [targets, setTargets] = useState<Selection>(null);
   const { busy, error, run } = useBusy();
   return (
     <Modal title={`Delete ${keys.length} ${def.noun}(s)`} onClose={onClose}>
@@ -604,9 +615,9 @@ function DeleteDialog({
           <button type="button" onClick={onClose}>Cancel</button>
           <button type="button"
             className="danger"
-            disabled={busy}
+            disabled={busy || noneSelected(targets)}
             onClick={() =>
-              void run(() => postJson<Results>(`/api/${kind}/delete`, { keys, instances: targets })).then((r) => r && onDone(r))
+              void run(() => postJson<Results>(`/api/${kind}/delete`, { keys, instances: requestInstances(targets) })).then((r) => r && onDone(r))
             }
           >
             {busy ? 'Deleting…' : 'Delete'}
@@ -621,7 +632,7 @@ export function GravityRunner({ onClose, autoStart = false }: { onClose: () => v
   const [lines, setLines] = useState<{ seq: number; instance: string; line: string; cls?: string }[]>([]);
   const [running, setRunning] = useState(false);
   const [started, setStarted] = useState(false);
-  const [targets, setTargets] = useState<string[]>([]);
+  const [targets, setTargets] = useState<Selection>(null);
   const { error, run } = useBusy();
 
   const start = useCallback(async () => {
@@ -629,7 +640,7 @@ export function GravityRunner({ onClose, autoStart = false }: { onClose: () => v
     setRunning(true);
     setLines([]);
     await run(() =>
-      postStream('/api/actions/gravity', { instances: targets }, (obj) => {
+      postStream('/api/actions/gravity', { instances: requestInstances(targets) }, (obj) => {
         const o = obj as { instance: string; line?: string; done?: boolean; ok?: boolean; error?: string };
         setLines((prev) => [
           ...prev,
@@ -670,7 +681,7 @@ export function GravityRunner({ onClose, autoStart = false }: { onClose: () => v
           </p>
           <div className="row gap">
             <InstancePicker value={targets} onChange={setTargets} label="Instances" />
-            <button type="button" className="primary" onClick={() => void start()}>
+            <button type="button" className="primary" onClick={() => void start()} disabled={noneSelected(targets)}>
               Run gravity
             </button>
           </div>

@@ -41,7 +41,9 @@ export class Auth {
           a.local.username,
           a.local.passwordHash,
           cfg.limits.loginMaxAttempts,
-          cfg.limits.loginWindowMinutes * 60_000
+          cfg.limits.loginWindowMinutes * 60_000,
+          cfg.limits.loginChecksPerMinute,
+          cfg.limits.loginMaxConcurrent
         )
       : null;
     this.oidc = a.oidc ? new OidcAuth(a.oidc, `${cfg.baseUrl}/auth/oidc/callback`) : null;
@@ -139,7 +141,12 @@ export class Auth {
       }
       const result = await this.local.check(req.ip ?? 'unknown', parsed.data.username, parsed.data.password);
       if (result === 'rate_limited') {
-        res.status(429).json({ error: 'Too many attempts — try again later' });
+        res.status(429).json({ error: 'Too many attempts from this address — try again later' });
+        return;
+      }
+      if (result === 'busy') {
+        res.set('Retry-After', '5');
+        res.status(429).json({ error: 'Too many sign-in attempts right now — try again in a few seconds' });
         return;
       }
       if (result !== 'ok') {

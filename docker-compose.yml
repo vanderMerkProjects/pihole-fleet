@@ -4,11 +4,16 @@ services:
   pihole-fleet:
     image: ghcr.io/vandermerkprojects/pihole-fleet:latest
     restart: unless-stopped
+    # Give a running sync / rolling settings change time to finish on stop.
+    stop_grace_period: 2m
     ports:
-      - "8080:8080"
+      # The app listens on 8080 in the container; change the host side here.
+      - "${PF_PORT:-8080}:8080"
     environment:
       # Public URL of this app (used for SSO redirects and secure cookies).
       - BASE_URL=${BASE_URL:-http://localhost:8080}
+      # true when users reach the app over HTTPS (default: derived from BASE_URL).
+      - COOKIE_SECURE=${COOKIE_SECURE:-}
       # name|url|password, comma-separated. Use Pi-hole app passwords.
       - PIHOLE_INSTANCES=${PIHOLE_INSTANCES:-}
       # Optional YAML config (instances, settings-diff ignore list).
@@ -25,6 +30,7 @@ services:
       - OIDC_ALLOWED_EMAILS=${OIDC_ALLOWED_EMAILS:-}
       - OIDC_ALLOWED_GROUPS=${OIDC_ALLOWED_GROUPS:-}
       - OIDC_GROUPS_CLAIM=${OIDC_GROUPS_CLAIM:-groups}
+      - OIDC_ACCEPT_STRING_EMAIL_VERIFIED=${OIDC_ACCEPT_STRING_EMAIL_VERIFIED:-false}
       - CF_ACCESS_TEAM_DOMAIN=${CF_ACCESS_TEAM_DOMAIN:-}
       - CF_ACCESS_AUD=${CF_ACCESS_AUD:-}
       # ── Optional ──
@@ -36,8 +42,12 @@ services:
       - HEALTH_PROBE_NAME=${HEALTH_PROBE_NAME:-}
       - LOGIN_MAX_ATTEMPTS=${LOGIN_MAX_ATTEMPTS:-}
       - LOGIN_WINDOW_MINUTES=${LOGIN_WINDOW_MINUTES:-}
+      - LOGIN_CHECKS_PER_MINUTE=${LOGIN_CHECKS_PER_MINUTE:-}
+      - LOGIN_MAX_CONCURRENT=${LOGIN_MAX_CONCURRENT:-}
       - AUDIT_LOG_SIZE=${AUDIT_LOG_SIZE:-}
       - SYNC_RUN_HISTORY=${SYNC_RUN_HISTORY:-}
+      # Only behind another layer that authenticates every request.
+      - AUTH_DISABLED=${AUTH_DISABLED:-false}
       - SESSION_TTL_HOURS=${SESSION_TTL_HOURS:-12}
       - SETTINGS_DIFF_IGNORE=${SETTINGS_DIFF_IGNORE:-}
       - TRUST_PROXY=${TRUST_PROXY:-}

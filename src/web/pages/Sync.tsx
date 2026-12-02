@@ -10,7 +10,7 @@ import {
   TELEPORTER_GRAVITY_TABLES,
 } from '../../shared/types.js';
 import { getJson, postJson } from '../api';
-import { ErrorBox, InstancePicker, Modal, useBusy } from '../components';
+import { ErrorBox, InstancePicker, Modal, noneSelected, type Selection, useBusy } from '../components';
 import { useInstances } from '../instances';
 
 type Draft = Omit<SyncJob, 'id'>;
@@ -360,6 +360,9 @@ function JobEditor({
 }) {
   const instances = useInstances();
   const [d, setD] = useState<Draft>(initial);
+  // In a job, `instances: []` means "all"; the picker distinguishes "all"
+  // (null) from "none" ([]), and "none" can't be saved.
+  const [targets, setTargets] = useState<Selection>(initial.instances.length ? initial.instances : null);
   const { busy, error, run } = useBusy();
   const uid = useId();
   const set = (patch: Partial<Draft>) => {
@@ -373,7 +376,8 @@ function JobEditor({
   };
 
   const save = async () => {
-    const saved = await run(() => postJson(id ? `/api/sync/jobs/${id}` : '/api/sync/jobs', d));
+    const body = { ...d, instances: targets ?? [] };
+    const saved = await run(() => postJson(id ? `/api/sync/jobs/${id}` : '/api/sync/jobs', body));
     if (saved) await onSaved();
   };
 
@@ -435,10 +439,8 @@ function JobEditor({
             </label>
           )}
           <InstancePicker
-            value={d.instances}
-            onChange={(v) => {
-              set({ instances: v });
-            }}
+            value={targets}
+            onChange={setTargets}
             label={d.mode === 'two-way' ? 'Participants' : 'Targets'}
             exclude={needsSource ? (d.source ?? undefined) : undefined}
           />
@@ -788,7 +790,7 @@ function JobEditor({
           <button type="button" onClick={onClose}>
             Cancel
           </button>
-          <button type="button" className="primary" disabled={busy} onClick={() => void save()}>
+          <button type="button" className="primary" disabled={busy || noneSelected(targets)} onClick={() => void save()}>
             {busy ? 'Saving…' : 'Save'}
           </button>
         </div>

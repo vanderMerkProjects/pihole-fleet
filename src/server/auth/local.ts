@@ -1,33 +1,59 @@
-// Local admin login: argon2id password hash from ADMIN_PASSWORD_HASH, with a
-// simple per-IP attempt limit.
+// Local admin login: argon2id password hash from ADMIN_PASSWORD_HASH.
+//
+// Brute-force protection without letting strangers lock the admin out:
+//  - per client: at most `maxAttempts` failures per window, then that client
+//    (only) waits for the window to end;
+//  - fleet-wide: password checks are throttled by a token bucket
+//    (`checksPerMinute`) and at most `maxConcurrent` run at once. When the
+//    throttle is full a request is told to retry in a moment — a short,
+//    self-healing delay, not a lockout.
+// Every limit is reserved before the (slow) password check, so concurrent
+// requests can't slip past them.
 
 import { verify } from '@node-rs/argon2';
 import { safeEqual } from './session.js';
 
+export type LoginResult = 'ok' | 'invalid' | 'rate_limited' | 'busy';
+
 export class LocalAuth {
   private readonly attempts = new Map<string, { count: number; resetAt: number }>();
-  // Fleet-wide ceiling on failed logins per window, independent of client IP,
-  // so rotating addresses can't brute-force the password.
-  private global = { count: 0, resetAt: 0 };
+  private tokens: number;
+  private lastRefill = Date.now();
+  private inFlight = 0;
 
   constructor(
     private readonly username: string,
     private readonly passwordHash: string,
     private readonly maxAttempts = 10,
-    private readonly windowMs = 15 * 60_000
-  ) {}
+    private readonly windowMs = 15 * 60_000,
+    private readonly checksPerMinute = 30,
+    private readonly maxConcurrent = 4
+  ) {
+    this.tokens = checksPerMinute;
+  }
 
-  // Returns 'ok', 'invalid' or 'rate_limited'.
-  async check(ip: string, username: string, password: string): Promise<'ok' | 'invalid' | 'rate_limited'> {
+  private takeToken(now: number): boolean {
+    const elapsed = now - this.lastRefill;
+    this.lastRefill = now;
+    this.tokens = Math.min(this.checksPerMinute, this.tokens + (elapsed / 60_000) * this.checksPerMinute);
+    if (this.tokens < 1) return false;
+    this.tokens -= 1;
+    return true;
+  }
+
+  async check(ip: string, username: string, password: string): Promise<LoginResult> {
     const now = Date.now();
     let a = this.attempts.get(ip);
     if (!a || a.resetAt < now) {
       a = { count: 0, resetAt: now + this.windowMs };
       this.attempts.set(ip, a);
     }
-    if (this.global.resetAt < now) this.global = { count: 0, resetAt: now + this.windowMs };
-    if (a.count >= this.maxAttempts || this.global.count >= this.maxAttempts * 10) return 'rate_limited';
+    if (a.count >= this.maxAttempts) return 'rate_limited';
+    if (this.inFlight >= this.maxConcurrent || !this.takeToken(now)) return 'busy';
+
+    // Reserve before the await: the attempt counts even while it's checked.
     a.count++;
+    this.inFlight++;
     if (this.attempts.size > 10_000) {
       for (const [key, v] of this.attempts) if (v.resetAt < now) this.attempts.delete(key);
     }
@@ -37,9 +63,10 @@ export class LocalAuth {
       ok = (await verify(this.passwordHash, password)) && safeEqual(username, this.username);
     } catch {
       ok = false;
+    } finally {
+      this.inFlight--;
     }
     if (ok) this.attempts.delete(ip);
-    else this.global.count++;
     return ok ? 'ok' : 'invalid';
   }
 }

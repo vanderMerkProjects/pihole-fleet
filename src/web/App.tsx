@@ -18,16 +18,30 @@ const NO_METHODS: MeResponse = { authenticated: false, methods: { local: false, 
 export function App() {
   const [me, setMe] = useState<MeResponse | null>(null);
   const [instances, setInstances] = useState<Instance[]>([]);
+  const [inventoryError, setInventoryError] = useState<string | null>(null);
   const navigate = useNavigate();
+
+  // The instance list is loaded separately from the session: a failure here
+  // (e.g. a proxy hiccup) must not look like being signed out.
+  const loadInventory = useCallback(async () => {
+    try {
+      setInstances(await getJson<Instance[]>('/api/instances'));
+      setInventoryError(null);
+    } catch (e) {
+      setInventoryError(e instanceof Error ? e.message : String(e));
+    }
+  }, []);
 
   const refresh = useCallback(async () => {
     const m = await fetchMe();
     setMe(m);
-    if (m.authenticated) setInstances(await getJson<Instance[]>('/api/instances'));
-  }, []);
+    if (m.authenticated) await loadInventory();
+  }, [loadInventory]);
 
   useEffect(() => {
-    refresh().catch(() => { setMe(NO_METHODS); });
+    refresh().catch(() => {
+      setMe(NO_METHODS);
+    });
     const onUnauthorized = () => {
       void refresh();
     };
@@ -93,6 +107,14 @@ export function App() {
           </div>
         </aside>
         <main className="content">
+          {inventoryError && (
+            <div className="error-box row between">
+              <span>Could not load the Pi-hole instances: {inventoryError}</span>
+              <button type="button" onClick={() => void loadInventory()}>
+                Retry
+              </button>
+            </div>
+          )}
           <Routes>
             <Route path="/" element={<Dashboard />} />
             {/* Keyed by kind so filters and selection reset when switching pages. */}

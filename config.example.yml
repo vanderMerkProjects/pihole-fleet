@@ -29,6 +29,8 @@ settingsDiff:
 #   healthProbeName: pi.hole
 #   loginMaxAttempts: 10
 #   loginWindowMinutes: 15
+#   loginChecksPerMinute: 30
+#   loginMaxConcurrent: 4
 #   auditLogSize: 200
 #   syncRunHistory: 100
 

@@ -2,7 +2,18 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { own } from '../../shared/safe.js';
 import type { DnsRecordEntry, InstanceResult, Matrix } from '../../shared/types.js';
 import { getJson, postJson, type Results } from '../api';
-import { ErrorBox, InstanceErrors, InstancePicker, Modal, ResultsPanel, StatusBadge, useBusy } from '../components';
+import {
+  ErrorBox,
+  InstanceErrors,
+  InstancePicker,
+  Modal,
+  noneSelected,
+  requestInstances,
+  ResultsPanel,
+  type Selection,
+  StatusBadge,
+  useBusy,
+} from '../components';
 import { useInstances } from '../instances';
 
 type Kind = 'hosts' | 'cname';
@@ -60,15 +71,23 @@ export function DnsRecords() {
     );
   }, [matrix, onlyDiff, search]);
 
-  const after = async (title: string, r: Results | undefined) => {
-    if (!r) return;
+  // A write belongs to the tab it was started on: if the user switched tabs
+  // meanwhile, its result and reload must not touch the other tab's view
+  // (that tab reloads its own data when it is shown again).
+  const kindRef = useRef(kind);
+  useEffect(() => {
+    kindRef.current = kind;
+  }, [kind]);
+  const after = async (origin: Kind, title: string, r: Results | undefined) => {
+    if (!r || origin !== kindRef.current) return;
     setResults({ title, results: r.results });
-    await load();
+    await run(load);
   };
 
   const remove = async (key: string) => {
     if (!window.confirm(`Delete ${key} from all instances?`)) return;
-    await after('Delete', await run(() => postJson<Results>(`/api/dns/${kind}/delete`, { keys: [key] })));
+    const origin = kind;
+    await after(origin, 'Delete', await run(() => postJson<Results>(`/api/dns/${origin}/delete`, { keys: [key] })));
   };
 
   return (
@@ -146,7 +165,7 @@ export function DnsRecords() {
           </tbody>
         </table>
       </div>
-      {adding && <AddRecords kind={kind} onClose={() => { setAdding(false); }} onDone={async (r) => { setAdding(false); await after('Add records', r); }} />}
+      {adding && <AddRecords kind={kind} onClose={() => { setAdding(false); }} onDone={async (r) => { setAdding(false); await after(kind, 'Add records', r); }} />}
       {syncKeys && (
         <SyncRecords
           kind={kind}
@@ -154,7 +173,7 @@ export function DnsRecords() {
           onClose={() => { setSyncKeys(null); }}
           onDone={async (r) => {
             setSyncKeys(null);
-            await after('Sync', r);
+            await after(kind, 'Sync', r);
           }}
         />
       )}
@@ -165,7 +184,7 @@ export function DnsRecords() {
 function AddRecords({ kind, onClose, onDone }: { kind: Kind; onClose: () => void; onDone: (r: Results | undefined) => Promise<void> }) {
   const def = own(DEFS, kind) ?? DEFS.hosts;
   const [text, setText] = useState('');
-  const [targets, setTargets] = useState<string[]>([]);
+  const [targets, setTargets] = useState<Selection>(null);
   const { busy, error, run } = useBusy();
   const records = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
   return (
@@ -179,8 +198,8 @@ function AddRecords({ kind, onClose, onDone }: { kind: Kind; onClose: () => void
           <button type="button" onClick={onClose}>Cancel</button>
           <button type="button"
             className="primary"
-            disabled={busy || records.length === 0}
-            onClick={() => void run(() => postJson<Results>(`/api/dns/${kind}/apply`, { records, instances: targets })).then((r) => r && onDone(r))}
+            disabled={busy || records.length === 0 || noneSelected(targets)}
+            onClick={() => void run(() => postJson<Results>(`/api/dns/${kind}/apply`, { records, instances: requestInstances(targets) })).then((r) => r && onDone(r))}
           >
             {busy ? 'Applying…' : `Apply ${records.length || ''}`}
           </button>

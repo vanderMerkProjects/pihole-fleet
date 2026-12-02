@@ -35,6 +35,8 @@ export interface OidcConfig {
   allowedEmails: string[];
   allowedGroups: string[];
   groupsClaim: string;
+  // Accept email_verified as the string "true" (some providers, e.g. AWS Cognito).
+  acceptStringEmailVerified: boolean;
 }
 
 export interface AuthConfig {
@@ -55,6 +57,8 @@ export interface Limits {
   healthProbeName: string; // HEALTH_PROBE_NAME — name resolved for the DNS health check
   loginMaxAttempts: number; // LOGIN_MAX_ATTEMPTS — failed logins per client per window
   loginWindowMinutes: number; // LOGIN_WINDOW_MINUTES
+  loginChecksPerMinute: number; // LOGIN_CHECKS_PER_MINUTE — fleet-wide password checks per minute
+  loginMaxConcurrent: number; // LOGIN_MAX_CONCURRENT — password checks running at once
   auditLogSize: number; // AUDIT_LOG_SIZE — activity entries kept in memory
   syncRunHistory: number; // SYNC_RUN_HISTORY — sync runs kept on disk
 }
@@ -66,6 +70,8 @@ export const DEFAULT_LIMITS: Limits = {
   healthProbeName: 'pi.hole',
   loginMaxAttempts: 10,
   loginWindowMinutes: 15,
+  loginChecksPerMinute: 30,
+  loginMaxConcurrent: 4,
   auditLogSize: 200,
   syncRunHistory: 100,
 };
@@ -128,6 +134,8 @@ const yamlSchema = z
         healthProbeName: z.string().min(1).optional(),
         loginMaxAttempts: z.number().int().min(1).max(10_000).optional(),
         loginWindowMinutes: z.number().int().min(1).max(1440).optional(),
+        loginChecksPerMinute: z.number().int().min(1).max(10_000).optional(),
+        loginMaxConcurrent: z.number().int().min(1).max(64).optional(),
         auditLogSize: z.number().int().min(10).max(100_000).optional(),
         syncRunHistory: z.number().int().min(1).max(100_000).optional(),
       })
@@ -158,6 +166,8 @@ function loadLimits(env: NodeJS.ProcessEnv, file: Partial<Limits> | undefined): 
     healthProbeName: pick('healthProbeName', own(env, 'HEALTH_PROBE_NAME') || undefined),
     loginMaxAttempts: pick('loginMaxAttempts', envInt(env, 'LOGIN_MAX_ATTEMPTS', 1, 10_000)),
     loginWindowMinutes: pick('loginWindowMinutes', envInt(env, 'LOGIN_WINDOW_MINUTES', 1, 1440)),
+    loginChecksPerMinute: pick('loginChecksPerMinute', envInt(env, 'LOGIN_CHECKS_PER_MINUTE', 1, 10_000)),
+    loginMaxConcurrent: pick('loginMaxConcurrent', envInt(env, 'LOGIN_MAX_CONCURRENT', 1, 64)),
     auditLogSize: pick('auditLogSize', envInt(env, 'AUDIT_LOG_SIZE', 10, 100_000)),
     syncRunHistory: pick('syncRunHistory', envInt(env, 'SYNC_RUN_HISTORY', 1, 100_000)),
   };
@@ -278,6 +288,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
             allowedEmails: list(env.OIDC_ALLOWED_EMAILS).map((e) => e.toLowerCase()),
             allowedGroups: list(env.OIDC_ALLOWED_GROUPS),
             groupsClaim: env.OIDC_GROUPS_CLAIM || 'groups',
+            acceptStringEmailVerified: env.OIDC_ACCEPT_STRING_EMAIL_VERIFIED === 'true',
           }
         : null,
     cfAccess: cfTeam && cfAud ? { teamDomain: normalizeTeamDomain(cfTeam), aud: cfAud } : null,
