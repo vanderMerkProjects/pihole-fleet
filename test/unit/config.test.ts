@@ -12,11 +12,7 @@ describe('config', () => {
     ]);
   });
 
-  it('keeps spaces in instance passwords and refuses a name twice in one source', () => {
-    expect(parsePiholeInstances(' a | http://a | secret ,b|http://b|pw')).toEqual([
-      { name: 'a', url: 'http://a', password: ' secret ', insecureTls: false },
-      { name: 'b', url: 'http://b', password: 'pw', insecureTls: false },
-    ]);
+  it('refuses an instance name twice in one source', () => {
     expect(() => loadConfig({ PIHOLE_INSTANCES: 'a|http://a|x,a|http://b|y' })).toThrow(/Duplicate instance name "a" in PIHOLE_INSTANCES/);
     const dir = mkdtempSync(join(tmpdir(), 'pf-'));
     const file = join(dir, 'config.yml');

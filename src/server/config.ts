@@ -179,16 +179,18 @@ function loadLimits(env: NodeJS.ProcessEnv, file: Partial<Limits> | undefined): 
 export function parsePiholeInstances(raw: string): InstanceConfig[] {
   const out: InstanceConfig[] = [];
   for (const part of raw.split(',')) {
-    if (!part.trim()) continue;
-    const parts = part.split('|');
+    const trimmed = part.trim();
+    if (!trimmed) continue;
+    const parts = trimmed.split('|');
     const name = (parts.at(0) ?? '').trim();
     const url = (parts.at(1) ?? '').trim();
     if (!name || !url) continue;
     out.push({
       name,
       url: normalizeUrl(url),
-      // Kept as written: spaces can be part of a password.
-      password: parts.slice(2).join('|'),
+      // Trimmed like the other homelab tools that share this format, so the
+      // same value works everywhere. Passwords with edge spaces go in YAML.
+      password: parts.slice(2).join('|').trim(),
       insecureTls: false,
     });
   }
