@@ -214,9 +214,21 @@ export class JobRepository {
     return this.all().find((j) => j.job.id === id);
   }
 
-  private async save(): Promise<void> {
+  // Changes are made one at a time, and a new job list only replaces the
+  // live one once it is stored: a failed save leaves the running jobs as
+  // they were (and as they will be after a restart).
+  private serial: Promise<unknown> = Promise.resolve();
+
+  private change<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.serial.then(fn);
+    this.serial = run.catch(() => undefined);
+    return run;
+  }
+
+  private async save(next: SyncJob[]): Promise<void> {
     if (!this.store) throw new Error('Persistence is not configured (set DATA_DIR)');
-    await this.store.write('sync-jobs', [...this.uiJobs, ...this.unreadable]);
+    await this.store.write('sync-jobs', [...next, ...this.unreadable]);
+    this.uiJobs = next;
   }
 
   async create(input: unknown): Promise<SyncJob> {
@@ -225,30 +237,31 @@ export class JobRepository {
     const job = { id: `job-${randomBytes(5).toString('hex')}`, ...parsed } as SyncJob;
     const problems = referenceProblems(job, this.instances, this.backupDestinations);
     if (problems.length) throw new Error(problems.join('; '));
-    this.uiJobs.push(job);
-    await this.save();
+    await this.change(() => this.save([...this.uiJobs, job]));
     return job;
   }
 
   async update(id: string, input: unknown): Promise<SyncJob> {
-    const existing = this.get(id);
-    if (!existing) throw new Error('Unknown job');
-    if (existing.managedBy === 'config') throw new Error('This job is defined in the config file; change it there');
     const job = { id, ...jobInputSchema.parse(input) } as SyncJob;
     const problems = referenceProblems(job, this.instances, this.backupDestinations);
     if (problems.length) throw new Error(problems.join('; '));
-    this.uiJobs = this.uiJobs.map((j) => (j.id === id ? job : j));
-    this.broken.delete(id);
-    await this.save();
+    await this.change(async () => {
+      const existing = this.get(id);
+      if (!existing) throw new Error('Unknown job');
+      if (existing.managedBy === 'config') throw new Error('This job is defined in the config file; change it there');
+      await this.save(this.uiJobs.map((j) => (j.id === id ? job : j)));
+      this.broken.delete(id);
+    });
     return job;
   }
 
   async remove(id: string): Promise<void> {
-    const existing = this.get(id);
-    if (!existing) return;
-    if (existing.managedBy === 'config') throw new Error('This job is defined in the config file; remove it there');
-    this.uiJobs = this.uiJobs.filter((j) => j.id !== id);
-    this.broken.delete(id);
-    await this.save();
+    await this.change(async () => {
+      const existing = this.get(id);
+      if (!existing) return;
+      if (existing.managedBy === 'config') throw new Error('This job is defined in the config file; remove it there');
+      await this.save(this.uiJobs.filter((j) => j.id !== id));
+      this.broken.delete(id);
+    });
   }
 }

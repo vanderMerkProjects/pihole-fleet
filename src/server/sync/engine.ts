@@ -5,12 +5,11 @@
 // each other or with settings changes and DNS restarts.
 
 import { randomBytes } from 'node:crypto';
-import { Readable } from 'node:stream';
-import type { ReadableStream as NodeReadableStream } from 'node:stream/web';
 import type { AuditLog } from '../audit.js';
 import type { AppConfig } from '../config.js';
 import { isIgnored, isSecretPath } from '../fleet/diff.js';
 import { errorResult, type Fleet } from '../fleet/fleet.js';
+import { GravityFailedError, readGravityOutput } from '../pihole/gravity.js';
 import {
   applySettingsPlanLocked,
   type FlatConfigRead,
@@ -627,15 +626,14 @@ function summarize(rp: ResourcePlan): SyncResourceSummary {
 }
 
 // Runs gravity on one instance and waits for it to finish. The update streams
-// its output; reading it to the end is what tells us it finished.
+// its output; reading it to the end is what tells us it finished, and whether
+// it failed after starting.
 async function runGravity(fleet: Fleet, name: string): Promise<void> {
   const res = await fleet.get(name).runGravity();
-  if (!res.body) return;
-  const stream = Readable.fromWeb(res.body as NodeReadableStream);
   try {
-    for await (const chunk of stream) void chunk;
+    await readGravityOutput(res);
   } catch (err) {
-    stream.destroy();
+    if (err instanceof GravityFailedError) throw new Error(`Gravity update on ${name} failed (see its gravity output)`, { cause: err });
     throw new Error(`Gravity update on ${name} was interrupted: ${err instanceof Error ? err.message : String(err)}`, {
       cause: err,
     });

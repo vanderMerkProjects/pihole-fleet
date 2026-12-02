@@ -1,11 +1,11 @@
 // Status, combined stats, blocking toggle, gravity, restart, teleporter, audit.
 
-import { Readable } from 'node:stream';
 import express, { type Router } from 'express';
 import { z } from 'zod';
 import { own, setOwn } from '../../shared/safe.js';
 import type { CombinedStats, InstanceStatus } from '../../shared/types.js';
 import { errorResult } from '../fleet/fleet.js';
+import { readGravityOutput } from '../pihole/gravity.js';
 import {
   clientKeyOf,
   clientLabelOf,
@@ -23,24 +23,6 @@ import { checkInstances, type Ctx, instancesSchema, parseBody, userOf, wrap } fr
 
 type Raw = Record<string, unknown>;
 
-
-const ESC = String.fromCharCode(27);
-
-// Removes ANSI escape sequences (ESC [ params letter) and carriage returns
-// from gravity output, without a control-character regex.
-export function stripAnsi(line: string): string {
-  let out = '';
-  for (let i = 0; i < line.length; i++) {
-    const ch = line.charAt(i);
-    if (ch === ESC && line.charAt(i + 1) === '[') {
-      i += 2;
-      while (i < line.length && !/[A-Za-z]/.test(line.charAt(i))) i++;
-      continue;
-    }
-    if (ch !== '\r') out += ch;
-  }
-  return out;
-}
 
 export function overviewRouter(ctx: Ctx): Router {
   const r = express.Router();
@@ -172,20 +154,7 @@ export function overviewRouter(ctx: Ctx): Router {
     for (const c of ctx.fleet.targets(body.instances)) {
       write({ instance: c.name, line: `── Updating gravity on ${c.name} ──` });
       try {
-        const resp = await c.runGravity();
-        if (resp.body) {
-          let buf = '';
-          for await (const chunk of Readable.fromWeb(resp.body as import('node:stream/web').ReadableStream)) {
-            buf += Buffer.from(chunk as Uint8Array).toString('utf8');
-            const lines = buf.split(/\r?\n/);
-            buf = lines.pop() ?? '';
-            for (const line of lines) {
-              const clean = stripAnsi(line).trimEnd();
-              if (clean) write({ instance: c.name, line: clean });
-            }
-          }
-          if (buf.trim()) write({ instance: c.name, line: buf.trim() });
-        }
+        await readGravityOutput(await c.runGravity(), (line) => write({ instance: c.name, line }));
         write({ instance: c.name, done: true, ok: true });
         summary.push({ instance: c.name, ok: true });
       } catch (err) {

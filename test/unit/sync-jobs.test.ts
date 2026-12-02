@@ -67,6 +67,30 @@ describe('job validation', () => {
     expect(cfg.configErrors.join(' ')).toMatch(/never runs/);
   });
 
+  it('keeps the live jobs unchanged when a save fails, and applies concurrent saves in order', async () => {
+    const store = await Store.open(mkdtempSync(join(tmpdir(), 'jobs-')));
+    const repo = new JobRepository([], ['a', 'b'], store);
+    const job = await repo.create({ name: 'x', mode: 'one-way', source: 'a', instances: ['b'] });
+    const write = vi.spyOn(store, 'write').mockRejectedValueOnce(new Error('disk full'));
+    await expect(repo.update(job.id, { name: 'x', mode: 'one-way', source: 'b', instances: ['a'] })).rejects.toThrow(/disk full/);
+    expect(repo.get(job.id)?.job.source).toBe('a');
+    write.mockRejectedValueOnce(new Error('disk full'));
+    await expect(repo.create({ name: 'y', mode: 'two-way' })).rejects.toThrow(/disk full/);
+    write.mockRejectedValueOnce(new Error('disk full'));
+    await expect(repo.remove(job.id)).rejects.toThrow(/disk full/);
+    expect(repo.all().map((j) => j.job.id)).toEqual([job.id]);
+    write.mockRestore();
+
+    const [, second] = await Promise.all([
+      repo.update(job.id, { name: 'first', mode: 'two-way' }),
+      repo.update(job.id, { name: 'second', mode: 'two-way' }),
+    ]);
+    expect(repo.get(job.id)?.job.name).toBe(second.name);
+    const reloaded = new JobRepository([], ['a', 'b'], store);
+    await reloaded.load();
+    expect(reloaded.get(job.id)?.job.name).toBe('second');
+  });
+
   it('keeps stored jobs that no longer validate, flagged, and never drops stored records on save', async () => {
     const store = await Store.open(mkdtempSync(join(tmpdir(), 'jobs-')));
     const good = { id: 'job-good', name: 'good', mode: 'two-way', instances: ['a', 'b'] };

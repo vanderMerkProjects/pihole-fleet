@@ -9,10 +9,12 @@ import type {
   BackupResult,
   BackupRun,
   BackupsOverview,
+  InstanceResult,
 } from '../../shared/types.js';
 import type { AuditLog } from '../audit.js';
-import type { Fleet } from '../fleet/fleet.js';
+import { errorResult, type Fleet } from '../fleet/fleet.js';
 import { PiholeApiError } from '../pihole/client.js';
+import { readGravityOutput } from '../pihole/gravity.js';
 import type { BackupsConfig } from './config.js';
 import { decrypt, encrypt } from './crypto.js';
 import { type Destination, LocalDestination, S3Destination, WebDavDestination } from './destinations.js';
@@ -249,13 +251,29 @@ export class BackupService {
   }
 
   // Imports (parts of) a backup into an instance, under the rolling lock and
-  // with a health check afterwards.
+  // with a health check afterwards. A backup holds the adlists but not their
+  // downloaded domains, so restoring adlists also runs gravity.
   async restore(destinationId: string, rawName: string, instance: string, parts: RestoreParts, user: string) {
     const { name, zip } = await this.fetchArchive(destinationId, rawName);
     const arrayBuffer = zip.buffer.slice(zip.byteOffset, zip.byteOffset + zip.byteLength) as ArrayBuffer;
-    const results = await this.fleet.exclusive(() =>
-      this.fleet.runSequentialLocked((c) => c.importTeleporter(arrayBuffer, parts), [instance], { healthCheck: true })
-    );
+    const results = await this.fleet.exclusive(async () => {
+      const imported = await this.fleet.runSequentialLocked((c) => c.importTeleporter(arrayBuffer, parts), [instance], {
+        healthCheck: true,
+      });
+      if (!parts.gravity.adlist) return imported;
+      return Promise.all(
+        imported.map(async (r): Promise<InstanceResult> => {
+          if (!r.ok) return r;
+          try {
+            await readGravityOutput(await this.fleet.get(r.instance).runGravity());
+            return { ...r, data: { gravity: ['updated'] } };
+          } catch (err) {
+            const e = errorResult(r.instance, err);
+            return { instance: r.instance, ok: false, error: `Restored, but the gravity update failed: ${e.ok ? 'unknown error' : e.error}` };
+          }
+        })
+      );
+    });
     this.audit.record(user, 'backup.restore', `${destinationId}:${name} → ${instance}`, results);
     return results;
   }
