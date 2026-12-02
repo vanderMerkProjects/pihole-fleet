@@ -15,6 +15,7 @@ import {
   useBusy,
 } from '../components';
 import { useInstances } from '../instances';
+import { latestOnly } from '../latest';
 
 type Kind = 'domains' | 'lists' | 'groups' | 'clients';
 type Entry = Record<string, unknown> & { comment: string | null; groups?: string[]; enabled?: boolean };
@@ -99,9 +100,14 @@ export function EntriesPage({ kind }: { kind: Kind }) {
   const [offerGravity, setOfferGravity] = useState(false);
   const { busy, error, run } = useBusy();
 
+  // Only the newest load's answer is shown: a refresh still pending when a
+  // write's reload starts must not bring back data from before the write.
+  const [startLoad] = useState(latestOnly);
   const load = useCallback(async () => {
-    setMatrix(await getJson<Matrix<Entry>>(`/api/${kind}`));
-  }, [kind]);
+    const latest = startLoad();
+    const m = await getJson<Matrix<Entry>>(`/api/${kind}`);
+    if (latest()) setMatrix(m);
+  }, [kind, startLoad]);
 
   useEffect(() => {
     setSelected(new Set());

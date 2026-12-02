@@ -2,11 +2,21 @@ import { useCallback, useEffect, useState } from 'react';
 import type { AuditEntry } from '../../shared/types.js';
 import { getJson } from '../api';
 import { ErrorBox, useBusy } from '../components';
+import { latestOnly } from '../latest';
 
 export function Activity() {
   const [entries, setEntries] = useState<AuditEntry[] | null>(null);
   const { busy, error, run } = useBusy();
-  const load = useCallback(() => run(async () => { setEntries(await getJson<AuditEntry[]>('/api/audit')); }), [run]);
+  const [startLoad] = useState(latestOnly);
+  const load = useCallback(
+    () =>
+      run(async () => {
+        const latest = startLoad();
+        const e = await getJson<AuditEntry[]>('/api/audit');
+        if (latest()) setEntries(e);
+      }),
+    [run, startLoad]
+  );
 
   useEffect(() => {
     void load();
