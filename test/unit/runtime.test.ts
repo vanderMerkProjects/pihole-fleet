@@ -225,7 +225,6 @@ describe('Sign-in and Instances pages', () => {
     const res = await c.req('/api/admin/auth/local', { method: 'DELETE' });
     expect(res.status).toBe(400);
     expect(((await res.json()) as { error: string }).error).toMatch(/no way to sign in/);
-    expect((await c.req('/api/admin/auth/nologin', { method: 'PUT', json: { enabled: true } })).status).toBe(400);
   });
 
   it('needs the current password to change it, and keeps the session', async () => {
@@ -326,5 +325,16 @@ describe('Sign-in and Instances pages', () => {
       spy.mockRestore();
       warn.mockRestore();
     }
+  });
+
+  it('switches sign-in off by removing the stored methods in one step, and back on with a password', async () => {
+    expect((await c.req('/api/admin/auth/nologin', { method: 'PUT', json: { enabled: true } })).status).toBe(200);
+    const view = (await (await c.req('/api/admin/auth')).json()) as { local: { source: unknown }; noLogin: { source: unknown } };
+    expect(view).toMatchObject({ local: { source: null }, noLogin: { source: 'app' } });
+    expect(await new Client(app.url).me()).toMatchObject({ authenticated: true, method: 'none' });
+    // Without sign-in there is one anonymous session; the page fetches its token again.
+    expect(await c.me()).toMatchObject({ authenticated: true, method: 'none' });
+    expect((await c.req('/api/admin/auth/local', { method: 'PUT', json: { username: 'admin', password: 'another password' } })).status).toBe(200);
+    expect(await new Client(app.url).me()).toMatchObject({ authenticated: false });
   });
 });

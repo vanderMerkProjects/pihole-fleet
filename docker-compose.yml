@@ -18,7 +18,7 @@ services:
       - PIHOLE_INSTANCES=${PIHOLE_INSTANCES:-}
       # Optional YAML config (instances, settings-diff ignore list).
       - CONFIG_FILE=${CONFIG_FILE:-}
-      # ── Authentication (configure at least one) ──
+      # ── Authentication (or leave empty and set it up in the app) ──
       - SESSION_SECRET=${SESSION_SECRET:-}
       - ADMIN_USERNAME=${ADMIN_USERNAME:-admin}
       - ADMIN_PASSWORD_HASH=${ADMIN_PASSWORD_HASH:-}

@@ -356,14 +356,23 @@ export class Runtime implements AdminApi {
 
   async setNoLogin(enabled: boolean, session: Session): Promise<void> {
     this.fromEnv(this.merged.sources.noLogin, 'No login');
-    const a = this.merged.cfg.auth;
-    if (enabled && (a.local || a.oidc || a.cfAccess)) {
-      throw new AdminError(400, 'Remove the sign-in methods first: "no login" only applies when there are none');
+    const s = this.merged.sources;
+    if (enabled && (s.local === 'env' || s.oidc === 'env' || s.cfAccess === 'env')) {
+      throw new AdminError(409, 'A sign-in method is set in the environment or config file, so sign-in cannot be switched off here');
     }
+    // Switching sign-in off removes the stored methods in the same step:
+    // removing the last one on its own is refused.
+    if (enabled) this.pendingOidc = null;
     await this.changeAuth(
       (auth) => {
-        if (enabled) auth.noLogin = true;
-        else delete auth.noLogin;
+        if (enabled) {
+          delete auth.local;
+          delete auth.oidc;
+          delete auth.cfAccess;
+          auth.noLogin = true;
+        } else {
+          delete auth.noLogin;
+        }
       },
       session.u,
       'signin.nologin',

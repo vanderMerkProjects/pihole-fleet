@@ -51,9 +51,32 @@ needs to be installed on the Pi-holes.
   - Rolling DNS restart.
 - **Activity log** of every change, kept in the UI and written to stdout as JSON.
 - **Login.** Any combination of a local admin account, **OpenID Connect SSO**
-  (Authentik, Authelia, Keycloak, Google, …) and **Cloudflare Access**.
+  (Authentik, Authelia, Keycloak, Google, …) and **Cloudflare Access**, set up on
+  the app's Sign-in page or with environment variables.
 
 ## Quick start
+
+```bash
+docker run -d --name pihole-fleet -p 8080:8080 --stop-timeout 120 \
+  -v pihole-fleet:/data \
+  ghcr.io/vandermerkprojects/pihole-fleet:latest
+
+docker logs pihole-fleet   # shows the one-time setup code
+```
+
+Open http://localhost:8080 and enter the setup code from the log. Choose a password
+(or no sign-in, when another layer such as Cloudflare Access already protects the
+app), then add your Pi-holes on the **Pi-hole instances** page. Single sign-on and
+Cloudflare Access can be added on the **Sign-in** page.
+
+The setup page only appears while nothing is configured: no sign-in method in the
+environment and no stored settings. The settings are stored in
+`/data/app-settings.json` (readable by the owner only), so keep `/data` on a volume.
+
+### Configuring with environment variables
+
+Everything on the Sign-in and Pi-hole instances pages can also be set with
+environment variables, for example to keep the configuration in a Compose file:
 
 ```bash
 # 1. Hash an admin password
@@ -61,14 +84,21 @@ docker run --rm -it ghcr.io/vandermerkprojects/pihole-fleet node dist/server/has
 
 # 2. Run it
 docker run -d --name pihole-fleet -p 8080:8080 --stop-timeout 120 \
+  -v pihole-fleet:/data \
   -e PIHOLE_INSTANCES='primary|http://192.168.1.2|app-pw-1,secondary|http://192.168.1.3|app-pw-2' \
   -e ADMIN_PASSWORD_HASH='$argon2id$…' \
   -e SESSION_SECRET="$(openssl rand -hex 32)" \
   ghcr.io/vandermerkprojects/pihole-fleet:latest
 ```
 
-Open http://localhost:8080. For Compose, see [`docker-compose.yml`](docker-compose.yml)
-and [`.env.example`](.env.example).
+The environment wins: a sign-in method or instance set there is shown read-only in
+the app, per method and per instance name. For Compose, see
+[`docker-compose.yml`](docker-compose.yml) and [`.env.example`](.env.example).
+
+**Locked out?** Set `ADMIN_PASSWORD_HASH` (and `SESSION_SECRET`) in the environment and
+restart: that login works whatever the app has stored. Sign in, fix the Sign-in page,
+then remove the variables again. Deleting `/data/app-settings.json` starts the setup
+again, but also forgets the instances added in the app.
 
 ### Behind Traefik (e.g. Portainer)
 
@@ -86,13 +116,14 @@ as stack environment variables.
 
 ### Pi-hole side
 
-- **Create an app password on each Pi-hole** and use it in `PIHOLE_INSTANCES`: Settings → Web interface / API → *Configure app password*. The main admin password works too.
+- **Create an app password on each Pi-hole** and use it on the Pi-hole instances page or in `PIHOLE_INSTANCES`: Settings → Web interface / API → *Configure app password*. The main admin password works too.
 - **Enable `webserver.api.app_sudo` for settings and backups.** With an app password, Pi-hole allows
   list changes without it, but not settings changes or Teleporter exports (backups, the Tools download,
   Teleporter sync): Settings → All settings → Webserver and API. Without it, the settings page still shows
   the diff, and backups skip that instance with a note.
 - **Use an `http://` LAN URL or a valid certificate.** For a self-signed HTTPS
-  certificate, set `insecureTls: true` for that instance in the YAML config.
+  certificate, tick *Accept a self-signed TLS certificate* for that instance, or set
+  `insecureTls: true` for it in the YAML config.
 
 ## Configuration
 
@@ -107,7 +138,7 @@ also accept a `_FILE` variant, for example `SESSION_SECRET_FILE` or
 | `CONFIG_FILE` | Optional YAML file with `instances` and `settingsDiff.ignore`. |
 | `BASE_URL` | The public URL. Used for the OIDC redirect; an `https://` URL also turns on `Secure` cookies. |
 | `PORT` | The listen port (default `8080`). |
-| `SESSION_SECRET` | Required for local and OIDC login; at least 32 characters. |
+| `SESSION_SECRET` | Required for local and OIDC login set in the environment; at least 32 characters. With `DATA_DIR`, the app otherwise generates one and stores it. |
 | `ADMIN_USERNAME`, `ADMIN_PASSWORD_HASH` | Local login. `ADMIN_PASSWORD_HASH` is an argon2id hash from `hash-password.js`. In Docker Compose files and Portainer stack variables, double every `$` (`$$argon2id$$…`); `hash-password.js` prints that form too. |
 | `OIDC_ISSUER`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET` | OIDC SSO. Register the redirect URI `<BASE_URL>/auth/oidc/callback`. |
 | `OIDC_ALLOWED_EMAILS`, `OIDC_ALLOWED_GROUPS`, `OIDC_GROUPS_CLAIM` | Restrict SSO logins. Emails only match when the provider marks them verified (`email_verified: true`). |
@@ -118,7 +149,7 @@ also accept a `_FILE` variant, for example `SESSION_SECRET_FILE` or
 | `SETTINGS_DIFF_IGNORE` | Extra glob patterns to hide from the settings diff (e.g. `dhcp.*`). |
 | `TRUST_PROXY` | Express `trust proxy` (default: off). Set to your reverse proxy's address or CIDR so login rate limiting sees real client IPs. |
 | `PIHOLE_TIMEOUT_MS` | Per-request timeout to the Pi-holes (default 15000). |
-| `DATA_DIR` | Where sync jobs, two-way sync state and run history are stored (the image uses `/data`; mount a volume). Without it, sync jobs can only come from the config file and two-way sync is unavailable. |
+| `DATA_DIR` | Where the settings made in the app, sync jobs, two-way sync state and run history are stored (the image uses `/data`; mount a volume). Without it, sign-in and instances can only come from the environment, sync jobs only from the config file, and two-way sync is unavailable. |
 | `PIHOLE_CONCURRENCY` | Parallel API calls per Pi-hole (default 4). |
 | `STATS_TOP_DEPTH` | Entries read per instance to build the combined top lists (default 100). |
 | `HEALTH_TIMEOUT_SECONDS`, `HEALTH_PROBE_NAME` | How long to wait for an instance after a restart (default 60) and the name its DNS check resolves when `dnsAddress` is set (default `pi.hole`). |
@@ -129,7 +160,8 @@ also accept a `_FILE` variant, for example `SESSION_SECRET_FILE` or
 Every tunable can also be set in the YAML file's `limits:` block (see `config.example.yml`); environment
 variables win.
 
-If no auth method is configured, the app refuses to start.
+Without any sign-in method and without `DATA_DIR`, the app refuses to start. With
+`DATA_DIR`, it starts the first-run setup instead (see [Quick start](#quick-start)).
 
 ## Development
 
