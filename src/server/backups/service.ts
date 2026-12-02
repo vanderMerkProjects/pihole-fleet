@@ -28,7 +28,12 @@ export class BackupService {
   readonly destinations: Destination[];
   private timer: { stop(): void; next(): Date | null } | null = null;
   private lastRun: BackupRun | null = null;
-  private running = false;
+  private running = 0;
+  // Per destination and instance folder: the last queued upload + retention.
+  // Overlapping backups of one instance (a manual run during a scheduled one)
+  // take turns, so two retention passes can't each remove the other's new
+  // archive and leave none.
+  private readonly folderQueues = new Map<string, Promise<unknown>>();
 
   constructor(
     private readonly cfg: BackupsConfig,
@@ -100,7 +105,7 @@ export class BackupService {
     if (destinations.length === 0) throw new Error('No backup destinations are configured');
     const startedAt = new Date().toISOString();
     const results: BackupResult[] = [];
-    this.running = true;
+    this.running++;
     try {
       for (const instance of instances) {
         let zip: Buffer;
@@ -126,10 +131,12 @@ export class BackupService {
         await Promise.all(
           destinations.map(async (d) => {
             try {
-              await d.put(name, data);
-              results.push({ instance, destination: d.id, ok: true, name });
-              await this.prune(d, instanceSlug(instance), reasonClass(reason), name).catch((err: unknown) => {
-                console.error(`backups: retention on ${d.id} failed: ${err instanceof Error ? err.message : String(err)}`);
+              await this.inFolder(`${d.id}/${instanceSlug(instance)}`, async () => {
+                await d.put(name, data);
+                results.push({ instance, destination: d.id, ok: true, name });
+                await this.prune(d, instanceSlug(instance), reasonClass(reason), name).catch((err: unknown) => {
+                  console.error(`backups: retention on ${d.id} failed: ${err instanceof Error ? err.message : String(err)}`);
+                });
               });
             } catch (err) {
               results.push({ instance, destination: d.id, ok: false, error: err instanceof Error ? err.message : String(err) });
@@ -138,7 +145,7 @@ export class BackupService {
         );
       }
     } finally {
-      this.running = false;
+      this.running--;
     }
     const run: BackupRun = { startedAt, finishedAt: new Date().toISOString(), reason, results };
     if (!reason.startsWith('pre-sync-')) this.lastRun = run;
@@ -158,6 +165,17 @@ export class BackupService {
   // Keeps the newest keepLast (or keepPreSync) backups of one instance and
   // class, and drops those older than keepDays. Skipped if the listing is
   // incomplete, so a partial view never causes deletions.
+  // Runs `op` after every earlier operation queued for the same folder.
+  private inFolder<T>(key: string, op: () => Promise<T>): Promise<T> {
+    const next = (this.folderQueues.get(key) ?? Promise.resolve()).then(op, op);
+    const settled = next.catch(() => undefined);
+    this.folderQueues.set(key, settled);
+    void settled.then(() => {
+      if (this.folderQueues.get(key) === settled) this.folderQueues.delete(key);
+    });
+    return next;
+  }
+
   // `written` is the backup just made: it always counts as the newest, so
   // retention never removes the recovery point it was called for.
   private async prune(d: Destination, slug: string, cls: 'pre-sync' | 'regular', written: string): Promise<void> {
@@ -250,6 +268,6 @@ export class BackupService {
   }
 
   get busy(): boolean {
-    return this.running;
+    return this.running > 0;
   }
 }

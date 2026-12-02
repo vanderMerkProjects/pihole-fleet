@@ -136,6 +136,14 @@ describe('planTwoWay', () => {
     expect(exceedsDeletionLimit(p, views, { maxCount: 5, maxFraction: 1 })).toBeNull();
   });
 
+  it('does not treat an instance with no entries (and no deletions) as a wipe', () => {
+    const views = [view('a', { k: '0' }), view('b', {})];
+    const p = planTwoWay(views, base(['a', 'b'], {}), prefer('a', 'b'));
+    expect(p.deletions).toBe(0);
+    expect(exceedsDeletionLimit(p, views, { fractionFloor: 0 })).toBeNull();
+    expect(exceedsDeletionLimit({ ...p, ops: [] }, views, { fractionFloor: 0, maxFraction: 0 })).toBeNull();
+  });
+
   it('refuses to empty an instance completely unless allowed', () => {
     const src = view('a', {});
     const t = view('b', { x: '1', y: '2', z: '3' });

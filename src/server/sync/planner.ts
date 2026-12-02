@@ -276,7 +276,9 @@ export function exceedsDeletionLimit(plan: Plan, views: InstanceView[], limit: D
   if (!limit.allowWipe) {
     for (const v of views) {
       const del = plan.ops.filter((o) => o.op === 'delete' && o.instance === v.name).length;
-      if (del >= floor && del === v.entries.size) {
+      // Only an actual deletion can be a wipe: an instance that simply has no
+      // entries of this kind (and loses none) is not one.
+      if (del > 0 && del >= floor && del === v.entries.size) {
         return `would delete all ${del} entries on ${v.name} (the source may be empty; allow it with deletionLimit.allowWipe)`;
       }
     }

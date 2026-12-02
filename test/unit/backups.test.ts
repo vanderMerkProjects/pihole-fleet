@@ -140,6 +140,15 @@ describe('backup service (local destination)', () => {
     expect(files.some((f) => f.endsWith('.tmp'))).toBe(false);
   });
 
+  it('leaves a backup when overlapping runs prune at once', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'pf-bk-'));
+    const svc = service(dir, { BACKUP_KEEP_LAST: '1' });
+    const runs = await Promise.all([1, 2, 3, 4].map(() => svc.backup(['a'], 'manual')));
+    for (const run of runs) expect(run.results.every((r) => r.ok)).toBe(true);
+    expect(readdirSync(join(dir, 'a')).filter((f) => f.endsWith('.zip'))).toHaveLength(1);
+    expect(svc.busy).toBe(false);
+  });
+
   it('never prunes the backup it was run for, even when another one looks newer', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'pf-bk-'));
     // An existing backup whose time is later than now (clock skew, or two
