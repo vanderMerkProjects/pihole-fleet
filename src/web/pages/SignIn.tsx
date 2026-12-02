@@ -351,15 +351,16 @@ function OidcSection({ view, onChanged }: { view: AuthSettingsView; onChanged: (
           </div>
           <p className="muted small">
             Only an email the provider marks verified matches. Other claims match as the provider sends them:
-            preferred_username and upn ignoring case, oid and custom claims exactly. For Microsoft Entra ID use
-            preferred_username (single-tenant app) or oid, the account&apos;s immutable object ID (strictest; with the
-            tenant-specific issuer URL, so only accounts of your tenant sign in). Entra never marks emails verified, so
-            don&apos;t rely on email there.
+            preferred_username and upn ignoring case, oid and custom claims exactly. For Microsoft Entra ID use oid,
+            the account&apos;s immutable object ID, with the tenant-specific issuer URL so only accounts of your tenant
+            sign in. preferred_username is easier to read but can be renamed and given to another account, which then
+            matches the old entry: use it only for a single-tenant app whose names you don&apos;t reuse. Entra never
+            marks emails verified, so don&apos;t rely on email there.
           </p>
           {entraEmail && (
             <div className="note small">
               This looks like Microsoft Entra ID, which never marks emails verified: with email, nobody on the list can sign
-              in. Choose preferred_username or oid.
+              in. Choose oid (or preferred_username).
             </div>
           )}
           <label className="inline">

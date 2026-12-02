@@ -173,7 +173,7 @@ export function mergeSettings(envCfg: AppConfig, stored: StoredSettings | null):
   if (oidc && oidc.allowlistClaim === 'email' && oidc.allowedEmails.length > 0 && isEntraIssuer(oidc.issuer)) {
     warnings.push(
       'SSO matches allowed accounts on a verified email, but Microsoft Entra ID never marks emails verified, so nobody on the list can sign in. ' +
-        'Set OIDC_ALLOWLIST_CLAIM (or the claim on the Sign-in page) to preferred_username or oid.'
+        'Set OIDC_ALLOWLIST_CLAIM (or the claim on the Sign-in page) to oid (or preferred_username).'
     );
   }
 
