@@ -128,6 +128,17 @@ describe('backup service (local destination)', () => {
     }
   }, 20_000);
 
+  it('refuses new backups while suspended for a settings change, and for good once stopped', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'pf-bk-'));
+    const svc = service(dir);
+    svc.suspend();
+    await expect(svc.backup(['a'], 'manual')).rejects.toThrow(/being changed/);
+    svc.resume();
+    expect((await svc.backup(['a'], 'manual')).results.every((r) => r.ok)).toBe(true);
+    svc.stop();
+    await expect(svc.backup(['a'], 'manual')).rejects.toThrow(/being changed/);
+  });
+
   it('keeps every backup taken in the same second, also when they run at once', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'pf-bk-'));
     const svc = service(dir, { BACKUP_KEEP_LAST: '10' });

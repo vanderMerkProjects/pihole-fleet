@@ -319,6 +319,9 @@ function DestinationForm({
   const keeps = (set: boolean | undefined) => Boolean(set) && existing?.type === type;
   const s3 = f?.type === 's3' ? f : null;
   const dav = f?.type === 'webdav' ? f : null;
+  // ... and the stored S3 keys only for the same store (as on the server).
+  const sameStore = s3 !== null && origin(s3.endpoint ?? '') === origin(endpoint);
+  const keepsKey = (set: boolean | undefined) => keeps(set) && sameStore;
 
   return (
     <Modal title={existing ? `Edit ${existing.id}` : 'Add backup destination'} onClose={onClose}>
@@ -389,8 +392,8 @@ function DestinationForm({
               <input
                 value={accessKeyId}
                 onChange={(e) => { setAccessKeyId(e.target.value); }}
-                placeholder={keeps(s3?.accessKeyIdSet) ? 'unchanged' : ''}
-                required={!keeps(s3?.accessKeyIdSet)}
+                placeholder={keepsKey(s3?.accessKeyIdSet) ? 'unchanged' : ''}
+                required={!keepsKey(s3?.accessKeyIdSet)}
                 autoComplete="off"
               />
             </label>
@@ -400,8 +403,8 @@ function DestinationForm({
                 type="password"
                 value={secretAccessKey}
                 onChange={(e) => { setSecretAccessKey(e.target.value); }}
-                placeholder={keeps(s3?.secretAccessKeySet) ? 'unchanged' : ''}
-                required={!keeps(s3?.secretAccessKeySet)}
+                placeholder={keepsKey(s3?.secretAccessKeySet) ? 'unchanged' : ''}
+                required={!keepsKey(s3?.secretAccessKeySet)}
                 autoComplete="off"
               />
             </label>
@@ -416,6 +419,9 @@ function DestinationForm({
               />{' '}
               Path-style URLs (most S3-compatible stores)
             </label>
+            {keeps(s3?.secretAccessKeySet) && (
+              <p className="muted small">The stored keys are kept only for the same endpoint.</p>
+            )}
           </>
         )}
         {type === 'webdav' && (
@@ -458,7 +464,7 @@ function DestinationForm({
           </label>
         )}
         <ErrorBox error={error} />
-        {tested && <p className="small">Works: a test file was written, listed and deleted again.</p>}
+        {tested && <p className="small">Works: a test file was written, read back, listed and deleted again.</p>}
         <div className="row gap end">
           <button type="button" onClick={onClose}>
             Cancel
@@ -473,4 +479,14 @@ function DestinationForm({
       </form>
     </Modal>
   );
+}
+
+// The origin of an endpoint URL; '' for none (AWS) or one that isn't valid yet.
+function origin(url: string): string {
+  if (!url.trim()) return '';
+  try {
+    return new URL(url.trim()).origin;
+  } catch {
+    return url.trim();
+  }
 }

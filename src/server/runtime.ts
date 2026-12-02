@@ -562,8 +562,8 @@ export class Runtime implements AdminApi {
   }
 
   // The destination to store for this input. Credentials left out are taken
-  // from `existing` when it is of the same type (a WebDAV password only while
-  // the server and user stay the same, so it is never sent anywhere else).
+  // from `existing` while it is of the same type on the same server (a WebDAV
+  // password also only for the same user), so they never go anywhere else.
   private destinationConfig(input: BackupDestinationInput, existing?: StoredDestination): StoredDestination {
     const id = input.id.trim();
     if (input.type === 'local') {
@@ -572,11 +572,12 @@ export class Runtime implements AdminApi {
       return { id, type: 'local', path };
     }
     if (input.type === 's3') {
-      const prev = existing?.type === 's3' ? existing : undefined;
+      const endpoint = input.endpoint?.trim().replace(/\/+$/, '');
+      // The stored keys only for the same store: they sign every request.
+      const prev = existing?.type === 's3' && sameStore(existing.endpoint, endpoint) ? existing : undefined;
       const accessKeyId = input.accessKeyId?.trim() || prev?.accessKeyId;
       const secretAccessKey = input.secretAccessKey || prev?.secretAccessKey;
       if (!accessKeyId || !secretAccessKey) throw new AdminError(400, 'Enter the access key ID and secret access key');
-      const endpoint = input.endpoint?.trim().replace(/\/+$/, '');
       return {
         id,
         type: 's3',
@@ -663,10 +664,15 @@ export class Runtime implements AdminApi {
     );
   }
 
-  // Refuses to take away a destination that sync jobs back up to.
+  // Refuses to take away a destination that sync jobs back up to: those that
+  // name it, and, when it is the last one, those that must back up first to
+  // all destinations (their runs would stop for want of one).
   private async refuseIfUsed(id: string): Promise<void> {
     const sync = this.built ? await this.built.sync.ready : null;
-    const users = (sync?.overview().jobs ?? []).filter((j) => j.backup.destinations.includes(id)).map((j) => j.name || j.id);
+    const last = this.merged.cfg.backups.destinations.every((d) => d.id === id);
+    const users = (sync?.overview().jobs ?? [])
+      .filter((j) => j.backup.destinations.includes(id) || (last && j.backup.beforeRun === 'always' && j.backup.destinations.length === 0))
+      .map((j) => j.name || j.id);
     if (users.length) {
       throw new AdminError(409, `Sync jobs back up to "${id}" before they run: ${users.join(', ')}. Change them first.`);
     }
@@ -766,12 +772,20 @@ export class Runtime implements AdminApi {
       const refuse = () => new AdminError(409, 'A sync, backup or rolling change is running. Try again when it has finished.');
       if (old && (old.fleet.busy || running())) throw refuse();
       const swap = async () => {
-        if (running()) throw refuse();
         const next = structuredClone(this.stored ?? emptySettings());
         change(next);
         const merged = mergeSettings(this.envCfg, next);
         invalid(merged);
-        await file.write(next);
+        // Backups don't take the fleet lock: the check and the suspend happen
+        // in one step, so none can start on the old service from here on.
+        if (running()) throw refuse();
+        old?.backups.suspend();
+        try {
+          await file.write(next);
+        } catch (err) {
+          old?.backups.resume();
+          throw err;
+        }
         this.stored = next;
         this.merged = merged;
         for (const w of merged.warnings) this.log(`settings: ${w}`);
@@ -824,6 +838,12 @@ function destinationSecrets(d: StoredDestination): string[] {
     return [d.password, Buffer.from(`${d.username ?? ''}:${d.password}`).toString('base64')];
   }
   return [];
+}
+
+// The same S3 endpoint origin, or both on AWS (no endpoint).
+function sameStore(a: string | undefined, b: string | undefined): boolean {
+  if (!a || !b) return !a && !b;
+  return sameOrigin(a, b);
 }
 
 function sameOrigin(a: string, b: string): boolean {

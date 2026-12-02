@@ -37,6 +37,10 @@ export class BackupService {
   private timer: { stop(): void; next(): Date | null } | null = null;
   private lastRun: BackupRun | null = null;
   private running = 0;
+  // Set while new settings are being stored (and for good once stopped): a
+  // backup started then would run next to the rebuilt service, whose folder
+  // queues don't know about it.
+  private suspended = false;
   // Per destination and instance folder: the last queued upload + retention.
   // Overlapping backups of one instance (a manual run during a scheduled one)
   // take turns, so two retention passes can't each remove the other's new
@@ -84,8 +88,19 @@ export class BackupService {
   }
 
   stop(): void {
+    this.suspended = true;
     this.timer?.stop();
     this.timer = null;
+  }
+
+  // Refuses new backups until resume(); runs already going are not touched
+  // (check busy first).
+  suspend(): void {
+    this.suspended = true;
+  }
+
+  resume(): void {
+    this.suspended = false;
   }
 
   private pick(ids?: string[]): Destination[] {
@@ -105,6 +120,7 @@ export class BackupService {
   // One result per instance × destination; an export that the instance
   // refuses is reported once with notPermitted.
   async backup(instances: string[], reason: BackupReason, destinationIds?: string[], user = 'system'): Promise<BackupRun> {
+    if (this.suspended) throw new Error('The backup settings were being changed, so this was not run. Try again.');
     const destinations = this.pick(destinationIds);
     if (destinations.length === 0) throw new Error('No backup destinations are configured');
     const startedAt = new Date().toISOString();

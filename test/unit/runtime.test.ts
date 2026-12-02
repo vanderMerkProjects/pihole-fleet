@@ -9,7 +9,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { mergeSettings, SettingsFile } from '../../src/server/admin/settings.js';
 import { loadConfig } from '../../src/server/config.js';
 import { Runtime, StartupError } from '../../src/server/runtime.js';
-import type { AuthSettingsView, BackupSettingsView, BackupsOverview, InstanceView, MeResponse } from '../../src/shared/types.js';
+import type { AuthSettingsView, BackupSettingsView, BackupsOverview, InstanceView, MeResponse, SyncOverview } from '../../src/shared/types.js';
 
 const CODE = 'ABCD-EFGH-JKMN';
 
@@ -728,10 +728,23 @@ describe('Backup settings page', () => {
   const s3Seen: { method: string; path: string; auth: string }[] = [];
   const davAuth = `Basic ${Buffer.from('me:dav-secret').toString('base64')}`;
   const seen: { origin: string; method: string; path: string; auth: string | undefined }[] = [];
+  const marker = /\/\.pihole-fleet-write-test-[0-9a-f]{12}$/;
 
-  // A WebDAV server that wants me:dav-secret.
-  const davHandler = (origin: string) => (req: import('node:http').IncomingMessage, res: import('node:http').ServerResponse) => {
-    req.resume();
+  // Reads the request body, then answers.
+  const withBody =
+    (handler: (req: import('node:http').IncomingMessage, res: import('node:http').ServerResponse, body: Buffer) => void) =>
+    (req: import('node:http').IncomingMessage, res: import('node:http').ServerResponse) => {
+      const chunks: Buffer[] = [];
+      req.on('data', (chunk: Buffer) => chunks.push(chunk));
+      req.on('end', () => {
+        handler(req, res, Buffer.concat(chunks));
+      });
+    };
+
+  // A WebDAV server that wants me:dav-secret and keeps what is put there.
+  const davHandler = (origin: string) => {
+    const files = new Map<string, Buffer>();
+    return withBody((req, res, body) => {
     seen.push({ origin, method: req.method ?? '', path: req.url ?? '', auth: req.headers.authorization });
     if (req.headers.authorization !== davAuth) {
       res.writeHead(401, { 'content-type': 'text/plain' }).end(`denied for ${req.headers.authorization ?? 'nobody'}`);
@@ -745,7 +758,17 @@ describe('Backup settings page', () => {
       res.writeHead(207, { 'content-type': 'application/xml' }).end('<?xml version="1.0"?><d:multistatus xmlns:d="DAV:"></d:multistatus>');
       return;
     }
+    const path = req.url ?? '';
+    if (req.method === 'PUT') files.set(path, body);
+    if (req.method === 'DELETE') files.delete(path);
+    if (req.method === 'GET') {
+      const file = files.get(path);
+      if (file) res.writeHead(200).end(file);
+      else res.writeHead(404).end();
+      return;
+    }
     res.writeHead(req.method === 'DELETE' ? 204 : 201).end();
+    });
   };
 
   const view = async () => (await (await c.req('/api/admin/backups')).json()) as BackupSettingsView;
@@ -754,16 +777,28 @@ describe('Backup settings page', () => {
   beforeAll(async () => {
     dav = await listen(davHandler('dav'));
     other = await listen(davHandler('other'));
-    // An S3-compatible store (path-style), accepting any signature.
-    s3 = await listen((req, res) => {
-      req.resume();
-      s3Seen.push({ method: req.method ?? '', path: req.url ?? '', auth: req.headers.authorization ?? '' });
-      if (req.method === 'GET') {
-        res.writeHead(200, { 'content-type': 'application/xml' }).end('<ListBucketResult><IsTruncated>false</IsTruncated></ListBucketResult>');
-        return;
-      }
-      res.writeHead(req.method === 'DELETE' ? 204 : 200).end();
-    });
+    // An S3-compatible store (path-style), accepting any signature. Objects
+    // in bucket "writeonly" can be written but not read.
+    const objects = new Map<string, Buffer>();
+    s3 = await listen(
+      withBody((req, res, body) => {
+        const path = (req.url ?? '').split('?')[0] ?? '';
+        s3Seen.push({ method: req.method ?? '', path, auth: req.headers.authorization ?? '' });
+        if (req.method === 'GET' && path.endsWith('/')) {
+          res.writeHead(200, { 'content-type': 'application/xml' }).end('<ListBucketResult><IsTruncated>false</IsTruncated></ListBucketResult>');
+          return;
+        }
+        if (req.method === 'GET') {
+          const object = path.startsWith('/writeonly/') ? undefined : objects.get(path);
+          if (object) res.writeHead(200).end(object);
+          else res.writeHead(403, { 'content-type': 'application/xml' }).end('<Error><Code>AccessDenied</Code></Error>');
+          return;
+        }
+        if (req.method === 'PUT') objects.set(path, body);
+        if (req.method === 'DELETE') objects.delete(path);
+        res.writeHead(req.method === 'DELETE' ? 204 : 200).end();
+      })
+    );
     app = await start({ DATA_DIR: tempDir(), PIHOLE_INSTANCES: `envpi|${fakeUrl}|pi-pw`, BACKUP_KEEP_LAST: '7' });
     c = new Client(app.url);
     await c.req('/setup', { method: 'POST', json: { code: CODE, mode: 'password', username: 'admin', password: 'correct horse' } });
@@ -824,17 +859,19 @@ describe('Backup settings page', () => {
     expect(wrongError).not.toContain('not-it');
     expect(wrongError).not.toContain(Buffer.from('me:not-it').toString('base64'));
     expect((await add({ ...input, password: 'dav-secret' })).status).toBe(200);
-    expect(seen.some((s) => s.method === 'PUT' && s.path.endsWith('/.pihole-fleet-write-test'))).toBe(true);
-    expect(seen.some((s) => s.method === 'DELETE' && s.path.endsWith('/.pihole-fleet-write-test'))).toBe(true);
+    const put = seen.filter((s) => s.method === 'PUT' && marker.test(s.path)).at(-1)?.path;
+    expect(put).toBeDefined();
+    expect(seen.some((s) => s.method === 'GET' && s.path === put)).toBe(true);
+    expect(seen.some((s) => s.method === 'DELETE' && s.path === put)).toBe(true);
 
     const cloud = (await view()).destinations.find((d) => d.id === 'cloud');
     expect(cloud?.fields).toEqual({ type: 'webdav', url: `${dav.url}/pihole`, username: 'me', passwordSet: true, insecureTls: false });
 
     // No password in the edit: the stored one is used.
-    const put = (json: unknown) => c.req('/api/admin/backups/destinations/cloud', { method: 'PUT', json });
-    expect((await put({ ...input, url: `${dav.url}/other-folder` })).status).toBe(200);
+    const edit = (json: unknown) => c.req('/api/admin/backups/destinations/cloud', { method: 'PUT', json });
+    expect((await edit({ ...input, url: `${dav.url}/other-folder` })).status).toBe(200);
     // A failing test with the stored password never shows it, not even as the Basic token the server echoes.
-    const failed = await put({ ...input, url: `${dav.url}/broken` });
+    const failed = await edit({ ...input, url: `${dav.url}/broken` });
     expect(failed.status).toBe(400);
     const failedError = await error(failed);
     expect(failedError).toMatch(/HTTP 500/);
@@ -842,11 +879,11 @@ describe('Backup settings page', () => {
     expect(failedError).not.toContain('dav-secret');
     // Another server never gets the stored password.
     seen.length = 0;
-    expect((await put({ ...input, url: `${other.url}/pihole` })).status).toBe(400);
+    expect((await edit({ ...input, url: `${other.url}/pihole` })).status).toBe(400);
     const toOther = seen.filter((s) => s.origin === 'other');
     expect(toOther.length).toBeGreaterThan(0);
     expect(toOther.every((s) => s.auth !== davAuth)).toBe(true);
-    expect((await put({ ...input, id: 'renamed' })).status).toBe(400);
+    expect((await edit({ ...input, id: 'renamed' })).status).toBe(400);
 
     const bodies = [await (await c.req('/api/admin/backups')).text(), await (await c.req('/api/backups')).text(), await (await c.req('/api/audit')).text()];
     for (const b of bodies) expect(b).not.toContain('dav-secret');
@@ -888,10 +925,13 @@ describe('Backup settings page', () => {
     const add = (json: unknown) => c.req('/api/admin/backups/destinations', { method: 'POST', json });
     expect((await add(input)).status).toBe(400); // no credentials
     expect((await add({ ...input, accessKeyId: 'AKIDTEST', secretAccessKey: 's3-secret-value' })).status).toBe(200);
-    expect(s3Seen.map((r) => [r.method, r.path.split('?')[0]])).toEqual([
-      ['PUT', '/bkt/pf/.pihole-fleet-write-test'],
+    const probe = s3Seen.at(0)?.path ?? '';
+    expect(probe).toMatch(/^\/bkt\/pf\/\.pihole-fleet-write-test-[0-9a-f]{12}$/);
+    expect(s3Seen.map((r) => [r.method, r.path])).toEqual([
+      ['PUT', probe],
+      ['GET', probe],
       ['GET', '/bkt/'],
-      ['DELETE', '/bkt/pf/.pihole-fleet-write-test'],
+      ['DELETE', probe],
     ]);
     expect(s3Seen.every((r) => r.auth.includes('Credential=AKIDTEST/'))).toBe(true);
     const offsite = (await view()).destinations.find((d) => d.id === 'offsite');
@@ -909,8 +949,19 @@ describe('Backup settings page', () => {
     // Secrets left out are kept.
     s3Seen.length = 0;
     expect((await c.req('/api/admin/backups/destinations/offsite', { method: 'PUT', json: { ...input, prefix: 'home' } })).status).toBe(200);
-    expect(s3Seen[0]?.path).toBe('/bkt/home/.pihole-fleet-write-test');
+    expect(s3Seen[0]?.path).toMatch(/^\/bkt\/home\/\.pihole-fleet-write-test-/);
     expect(s3Seen.every((r) => r.auth.includes('Credential=AKIDTEST/'))).toBe(true);
+    // Another store never gets the stored keys: they must be entered again.
+    s3Seen.length = 0;
+    const moved = await c.req('/api/admin/backups/destinations/offsite', { method: 'PUT', json: { ...input, endpoint: other.url } });
+    expect(moved.status).toBe(400);
+    expect(await error(moved)).toMatch(/access key/);
+    expect(seen.some((s) => s.origin === 'other' && (s.auth ?? '').includes('AKIDTEST'))).toBe(false);
+    // A store that takes the test file but won't give it back is no place for backups.
+    const writeOnly = await c.req('/api/admin/backups/destinations/offsite', { method: 'PUT', json: { ...input, bucket: 'writeonly' } });
+    expect(writeOnly.status).toBe(400);
+    expect(await error(writeOnly)).toMatch(/Download from offsite.*403/);
+    expect(s3Seen.some((r) => r.method === 'DELETE' && r.path.startsWith('/writeonly/'))).toBe(true);
     const bodies = [await (await c.req('/api/admin/backups')).text(), await (await c.req('/api/backups')).text(), await (await c.req('/api/audit')).text()];
     for (const b of bodies) {
       expect(b).not.toContain('s3-secret-value');
@@ -931,6 +982,22 @@ describe('Backup settings page', () => {
     expect(v.destinations[0]).toMatchObject({ id: 'local', source: 'default' });
   });
 
+  it('starts no backup while new settings are being stored', async () => {
+    const write = SettingsFile.prototype.write;
+    let during: Response | undefined;
+    const spy = vi.spyOn(SettingsFile.prototype, 'write').mockImplementationOnce(async function (this: SettingsFile, v) {
+      during = await c.req('/api/backups/run', { method: 'POST', json: { destinations: ['local'] } });
+      return write.call(this, v);
+    });
+    try {
+      expect((await c.req('/api/admin/backups/settings', { method: 'PUT', json: { retention: { keepPreSync: 5 } } })).status).toBe(200);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(during?.status).toBe(400);
+    expect(during && (await error(during))).toMatch(/being changed/);
+  });
+
   it('removes a destination only when no sync job backs up to it, and keeps its backups', async () => {
     const job = await c.req('/api/sync/jobs', {
       method: 'POST',
@@ -942,5 +1009,28 @@ describe('Backup settings page', () => {
     expect(await error(refused)).toMatch(/nightly/);
     expect((await c.req('/api/admin/backups/destinations/cloud', { method: 'DELETE' })).status).toBe(200);
     expect((await view()).destinations.map((d) => d.id)).toEqual(['local', 'nas']);
+  });
+
+  it('keeps the last destination while a sync job must back up to all of them first', async () => {
+    const jobs = async () => ((await (await c.req('/api/sync')).json()) as SyncOverview).jobs;
+    const removeJob = async (name: string) => {
+      const job = (await jobs()).find((j) => j.name === name);
+      expect((await c.req(`/api/sync/jobs/${job?.id ?? ''}/delete`, { method: 'POST' })).status).toBe(200);
+    };
+    const created = await c.req('/api/sync/jobs', {
+      method: 'POST',
+      json: { name: 'everywhere', mode: 'two-way', schedule: { type: 'manual' }, backup: { beforeRun: 'always', destinations: [] } },
+    });
+    expect(created.status).toBe(201);
+    await removeJob('nightly');
+    // Not the last one: the job still has the built-in folder.
+    expect((await c.req('/api/admin/backups/destinations/nas', { method: 'DELETE' })).status).toBe(200);
+    const setBuiltIn = (enabled: boolean) => c.req('/api/admin/backups/builtin', { method: 'PUT', json: { enabled } });
+    const refused = await setBuiltIn(false);
+    expect(refused.status).toBe(409);
+    expect(await error(refused)).toMatch(/everywhere/);
+    await removeJob('everywhere');
+    expect((await setBuiltIn(false)).status).toBe(200);
+    expect((await setBuiltIn(true)).status).toBe(200);
   });
 });

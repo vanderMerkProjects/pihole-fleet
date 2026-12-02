@@ -36,14 +36,25 @@ export interface Destination {
   // All backups, or only those of one instance folder.
   list(instanceSlug?: string): Promise<Listing>;
   remove(name: string): Promise<void>;
-  // Writes, lists and deletes a marker object (never a valid backup name),
-  // to check the settings before they are saved. Throws on failure.
+  // Writes, reads back, lists and deletes a marker object (never a valid
+  // backup name), to check the settings before they are saved: a destination
+  // that can't be read back can't be restored from. Throws on failure.
   probe(): Promise<void>;
 }
 
-// Not a canonical backup name, so listings and retention never see it.
-export const PROBE_NAME = '.pihole-fleet-write-test';
+// Not a canonical backup name, so listings and retention never see it. A
+// name of its own per probe, so a probe never touches anything else there
+// and two probes of one destination never remove each other's marker.
+export const PROBE_PREFIX = '.pihole-fleet-write-test-';
 const PROBE_DATA = Buffer.from('pihole-fleet write test');
+
+function probeName(): string {
+  return `${PROBE_PREFIX}${randomBytes(6).toString('hex')}`;
+}
+
+function checkReadBack(data: Buffer, id: string): void {
+  if (!data.equals(PROBE_DATA)) throw new Error(`Reading the test file back from ${id} gave different data`);
+}
 
 const xml = new XMLParser({ removeNSPrefix: true, parseTagValue: false, isArray: (n) => n === 'Contents' || n === 'response' });
 
@@ -155,13 +166,15 @@ export class LocalDestination implements Destination {
   // The folder must exist already: one created here by a typo would live in
   // the container's own file system and be lost with the next image update.
   async probe(): Promise<void> {
-    const marker = join(this.dir, PROBE_NAME);
+    const marker = join(this.dir, probeName());
     // eslint-disable-next-line security/detect-non-literal-fs-filename -- configured backup dir
     const isDir = await stat(this.dir).then((st) => st.isDirectory(), () => false);
     if (!isDir) throw new Error(`${this.dir} is not a folder in the container. Mount your share or disk there first.`);
-    // eslint-disable-next-line security/detect-non-literal-fs-filename -- configured backup dir + fixed name
-    await writeFile(marker, PROBE_DATA, { mode: 0o600 });
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- configured backup dir + generated name
+    await writeFile(marker, PROBE_DATA, { mode: 0o600, flag: 'wx' });
     try {
+      // eslint-disable-next-line security/detect-non-literal-fs-filename -- configured backup dir + generated name
+      checkReadBack(await readFile(marker), this.id);
       await this.list();
     } finally {
       await rm(marker, { force: true });
@@ -270,9 +283,12 @@ export class S3Destination implements Destination {
   }
 
   async probe(): Promise<void> {
-    const url = this.objectUrl(this.prefix + PROBE_NAME);
+    const url = this.objectUrl(this.prefix + probeName());
     await failIfNotOk(await this.request('PUT', url, PROBE_DATA), `Upload to ${this.id}`);
     try {
+      const res = await this.request('GET', url);
+      await failIfNotOk(res, `Download from ${this.id}`);
+      checkReadBack(Buffer.from(await res.arrayBuffer()), this.id);
       await this.list();
     } finally {
       const res = await this.request('DELETE', url);
@@ -397,10 +413,13 @@ export class WebDavDestination implements Destination {
 
   async probe(): Promise<void> {
     await this.mkcol(this.base);
-    const url = this.url(PROBE_NAME);
+    const url = this.url(probeName());
     const put = await send(url, { method: 'PUT', headers: this.headers({ 'Content-Type': 'application/octet-stream' }), body: PROBE_DATA }, this.dispatcher);
     await failIfNotOk(put, `Upload to ${this.id}`);
     try {
+      const res = await send(url, { method: 'GET', headers: this.headers() }, this.dispatcher);
+      await failIfNotOk(res, `Download from ${this.id}`);
+      checkReadBack(Buffer.from(await res.arrayBuffer()), this.id);
       await this.list();
     } finally {
       const res = await send(url, { method: 'DELETE', headers: this.headers() }, this.dispatcher);
