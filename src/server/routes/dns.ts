@@ -6,7 +6,7 @@ import express, { type Router } from 'express';
 import { z } from 'zod';
 import { own } from '../../shared/safe.js';
 import type { DnsRecordEntry } from '../../shared/types.js';
-import { buildMatrix, parseCnameRecord, parseHostRecord } from '../fleet/diff.js';
+import { buildMatrix, nestPath, parseCnameRecord, parseHostRecord } from '../fleet/diff.js';
 import type { PiholeClient } from '../pihole/client.js';
 import { checkInstances, type Ctx, instancesSchema, parseBody, userOf, wrap } from './context.js';
 
@@ -76,43 +76,74 @@ export function groupRecords(records: DnsRecordEntry[]): DnsRecordEntry[] {
   });
 }
 
-// For every name in `records`, makes the instance hold exactly those lines:
-// missing lines are added first, then lines for that name that aren't wanted
-// are removed — so a failed add never leaves a name without its old record.
-async function applyRecords(c: PiholeClient, kind: Kind, records: DnsRecordEntry[]) {
-  const k = kindDef(kind);
-  const current = await readRecords(c, kind);
-  const wanted = new Map<string, Set<string>>();
-  for (const r of records) wanted.set(r.key, (wanted.get(r.key) ?? new Set()).add(k.normalize(r.raw)));
+// Writes the instance's whole record list in one PATCH: a single resolver
+// restart per instance (CNAME changes restart FTL), and a replacement never
+// passes through a state with duplicate names, which Pi-hole rejects.
+async function writeRecords(c: PiholeClient, kind: Kind, next: string[], current: string[]): Promise<boolean> {
+  if (next.length === current.length && next.every((line, i) => line === current.at(i))) return false;
+  await c.patchConfig(nestPath(kindDef(kind).path, next));
+  return true;
+}
+
+// For every name in `records`, makes the instance hold exactly those lines.
+// Other names keep their lines and their order.
+export function mergeRecords(
+  current: DnsRecordEntry[],
+  records: DnsRecordEntry[],
+  normalize: (raw: string) => string
+): { next: string[]; added: number; replaced: number } {
+  const wanted = new Map<string, string[]>();
+  for (const r of records) {
+    const lines = wanted.get(r.key) ?? [];
+    const line = normalize(r.raw);
+    if (!lines.includes(line)) lines.push(line);
+    wanted.set(r.key, lines);
+  }
+  const next: string[] = [];
+  const placed = new Set<string>();
   let added = 0;
   let replaced = 0;
-  for (const [key, lines] of wanted) {
-    const have = current.filter((cur) => cur.key === key);
-    const haveNorm = new Set(have.map((h) => k.normalize(h.raw)));
+  for (const cur of current) {
+    const lines = wanted.get(cur.key);
+    if (!lines) {
+      next.push(cur.raw);
+      continue;
+    }
+    if (placed.has(cur.key)) continue;
+    // First line of a wanted name: put its desired lines here.
+    placed.add(cur.key);
+    const have = current.filter((c) => c.key === cur.key).map((c) => normalize(c.raw));
     for (const line of lines) {
-      if (haveNorm.has(line)) continue;
-      await c.addConfigArrayItem(k.path, line);
-      added++;
+      next.push(line);
+      if (!have.includes(line)) added++;
     }
-    for (const old of have) {
-      if (lines.has(k.normalize(old.raw))) continue;
-      await c.deleteConfigArrayItem(k.path, old.raw);
-      replaced++;
-    }
+    replaced += have.filter((h) => !lines.includes(h)).length;
   }
+  for (const [key, lines] of wanted) {
+    if (placed.has(key)) continue;
+    next.push(...lines);
+    added += lines.length;
+  }
+  return { next, added, replaced };
+}
+
+async function applyRecords(c: PiholeClient, kind: Kind, records: DnsRecordEntry[]) {
+  const current = await readRecords(c, kind);
+  const { next, added, replaced } = mergeRecords(current, records, kindDef(kind).normalize);
+  await writeRecords(c, kind, next, current.map((r) => r.raw));
   return { added, replaced };
 }
 
 async function deleteKeys(c: PiholeClient, kind: Kind, keys: Set<string>) {
-  const k = kindDef(kind);
   const current = await readRecords(c, kind);
-  let deleted = 0;
-  for (const cur of current.filter((r) => keys.has(r.key))) {
-    await c.deleteConfigArrayItem(k.path, cur.raw);
-    deleted++;
-  }
-  return { deleted };
+  const keep = current.filter((r) => !keys.has(r.key));
+  await writeRecords(c, kind, keep.map((r) => r.raw), current.map((r) => r.raw));
+  return { deleted: current.length - keep.length };
 }
+
+// Record changes can restart the resolver (CNAMEs always do), so instances
+// are changed one at a time and each must answer again before the next.
+const ROLLING = { healthCheck: true };
 
 export function dnsRouter(ctx: Ctx): Router {
   const r = express.Router();
@@ -148,7 +179,7 @@ export function dnsRouter(ctx: Ctx): Router {
       const body = parseBody(applySchema, req, res);
       if (!body || !checkInstances(ctx, body.instances, res)) return;
       const records = body.records.map((raw) => k.parse(k.normalize(raw)));
-      const results = await ctx.fleet.runAll((c) => applyRecords(c, kind, records), body.instances);
+      const results = await ctx.fleet.runSequential((c) => applyRecords(c, kind, records), body.instances, ROLLING);
       ctx.audit.record(userOf(req), `dns.${kind}.apply`, body.records.slice(0, 3).join('; '), results);
       res.json({ results });
     }));
@@ -158,7 +189,7 @@ export function dnsRouter(ctx: Ctx): Router {
       const body = parseBody(deleteSchema, req, res);
       if (!body || !checkInstances(ctx, body.instances, res)) return;
       const keys = new Set(body.keys);
-      const results = await ctx.fleet.runAll((c) => deleteKeys(c, kind, keys), body.instances);
+      const results = await ctx.fleet.runSequential((c) => deleteKeys(c, kind, keys), body.instances, ROLLING);
       ctx.audit.record(userOf(req), `dns.${kind}.delete`, body.keys.slice(0, 3).join(', '), results);
       res.json({ results });
     }));
@@ -186,11 +217,11 @@ export function dnsRouter(ctx: Ctx): Router {
         res.status(400).json({ error: 'No target instances besides the source' });
         return;
       }
-      const results = await ctx.fleet.runAll(async (c) => {
+      const results = await ctx.fleet.runSequential(async (c) => {
         const applied = await applyRecords(c, kind, source);
         const removed = missingKeys.size ? await deleteKeys(c, kind, missingKeys) : { deleted: 0 };
         return { ...applied, ...removed };
-      }, targets);
+      }, targets, ROLLING);
       ctx.audit.record(userOf(req), `dns.${kind}.sync`, `from ${body.source}: ${body.keys.slice(0, 3).join(', ')}`, results);
       res.json({ results });
     }));

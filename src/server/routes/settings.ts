@@ -119,11 +119,12 @@ export function settingsRouter(ctx: Ctx): Router {
           problems.push(`${ch.path} does not exist on ${t} (different Pi-hole version?).`);
           continue;
         }
+        // Already the requested value: nothing to do, even if env-locked.
+        if (JSON.stringify(cur.value) === JSON.stringify(value)) continue;
         if (cur.envLocked) {
           problems.push(`${ch.path} on ${t} is set by an environment variable (FTLCONF_…) and can't be changed via the API.`);
           continue;
         }
-        if (JSON.stringify(cur.value) === JSON.stringify(value)) continue;
         planned.get(t)?.push({ path: ch.path, from: cur.value, to: value, restartsDns: cur.restartsDns });
       }
     }

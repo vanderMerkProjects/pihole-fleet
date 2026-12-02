@@ -189,3 +189,26 @@ describe('input helpers', () => {
     expect(({} as Record<string, unknown>).polluted).toBeUndefined();
   });
 });
+
+describe('dns record merge', () => {
+  it('replaces a CNAME in place without a duplicate alias, keeping other records', async () => {
+    const { mergeRecords } = await import('../../src/server/routes/dns.js');
+    const current = ['a.lan,old.lan', 'b.lan,x.lan', 'c.lan,y.lan'].map(parseCnameRecord);
+    const { next, added, replaced } = mergeRecords(current, [parseCnameRecord('b.lan,new.lan,300')], (r) => r.replace(/\s+/g, ''));
+    expect(next).toEqual(['a.lan,old.lan', 'b.lan,new.lan,300', 'c.lan,y.lan']);
+    expect(next.filter((l) => l.startsWith('b.lan,'))).toHaveLength(1);
+    expect({ added, replaced }).toEqual({ added: 1, replaced: 1 });
+  });
+
+  it('keeps every wanted line for a dual-stack host and appends new names', async () => {
+    const { mergeRecords } = await import('../../src/server/routes/dns.js');
+    const norm = (r: string) => r.trim().replace(/\s+/g, ' ');
+    const current = ['10.0.0.5 nas.lan', 'fd00::9 nas.lan', '10.0.0.7 tv.lan'].map(parseHostRecord);
+    const { next } = mergeRecords(
+      current,
+      ['10.0.0.5 nas.lan', 'fd00::5 nas.lan', '10.0.0.8 pi.lan'].map(parseHostRecord),
+      norm
+    );
+    expect(next).toEqual(['10.0.0.5 nas.lan', 'fd00::5 nas.lan', '10.0.0.7 tv.lan', '10.0.0.8 pi.lan']);
+  });
+});

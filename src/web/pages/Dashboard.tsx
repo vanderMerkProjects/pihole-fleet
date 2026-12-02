@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { CombinedStats, CountItem, HistoryPoint, InstanceResult, InstanceStatus } from '../../shared/types.js';
 import { own } from '../../shared/safe.js';
 import { getJson, postJson, type Results } from '../api';
@@ -19,11 +19,16 @@ export function Dashboard() {
   const [perInstance, setPerInstance] = useState(false);
   const { busy, error, run } = useBusy();
 
+  // Each load gets a sequence number; a response from an older load (e.g. a
+  // slow 90-day request after switching to 24 h) is dropped.
+  const latest = useRef(0);
   const load = useCallback(async () => {
+    const seq = ++latest.current;
     const [s, st] = await Promise.all([
       getJson<CombinedStats>(`/api/stats?range=${range}`),
       getJson<InstanceStatus[]>('/api/status'),
     ]);
+    if (seq !== latest.current) return;
     setStats(s);
     setStatus(st);
   }, [range]);
