@@ -1,4 +1,4 @@
-import { mkdtempSync, readdirSync, statSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -13,7 +13,8 @@ import { PiholeApiError } from '../../src/server/pihole/client.js';
 describe('backup names', () => {
   it('round-trips and rejects anything else', () => {
     const name = buildName({ instanceSlug: 'pi-1', time: new Date('2026-12-02T10:11:12.345Z'), reason: 'pre-sync-job-ab12', encrypted: true });
-    expect(name).toBe('pi-1/20261202T101112Z__pre-sync-job-ab12.zip.enc');
+    expect(name).toBe('pi-1/20261202T101112345Z__pre-sync-job-ab12.zip.enc');
+    expect(parseName(name)?.time.toISOString()).toBe('2026-12-02T10:11:12.345Z');
     expect(parseName(name)).toMatchObject({ instanceSlug: 'pi-1', reason: 'pre-sync-job-ab12', encrypted: true });
     for (const bad of ['../etc/passwd', 'pi-1/../../x.zip', 'pi-1/20261202T101112Z__manual.zip/../a', '/abs/x', 'pi-1/x.zip', 'Pi/20261202T101112Z__manual.zip']) {
       expect(canonicalName(bad)).toBeNull();
@@ -22,10 +23,12 @@ describe('backup names', () => {
 
   it('carries a per-attempt id and still reads names without one', () => {
     const name = buildName({ instanceSlug: 'pi-1', time: new Date('2026-12-02T10:11:12Z'), reason: 'manual', encrypted: false, id: '0a1b2c3d' });
-    expect(name).toBe('pi-1/20261202T101112Z-0a1b2c3d__manual.zip');
+    expect(name).toBe('pi-1/20261202T101112000Z-0a1b2c3d__manual.zip');
     expect(parseName(name)).toMatchObject({ id: '0a1b2c3d', reason: 'manual' });
     expect(canonicalName(name)).toBe(name);
+    // Names from earlier versions (whole seconds, no id) keep their exact form.
     expect(canonicalName('pi-1/20261202T101112Z__manual.zip')).toBe('pi-1/20261202T101112Z__manual.zip');
+    expect(canonicalName('pi-1/20261202T10111212Z__manual.zip')).toBeNull();
     expect(canonicalName('pi-1/20261202T101112Z-XYZ__manual.zip')).toBeNull();
     expect(() => buildName({ instanceSlug: 'pi-1', time: new Date(), reason: 'manual', encrypted: false, id: '../x' })).toThrow();
   });
@@ -113,7 +116,7 @@ describe('backup service (local destination)', () => {
     const svc = service(dir, { BACKUP_KEEP_LAST: '2', BACKUP_KEEP_PRE_SYNC: '1' });
     for (let i = 0; i < 3; i++) {
       await svc.backup(['a'], 'manual');
-      await new Promise((r) => setTimeout(r, 1100)); // names have 1 s resolution
+      await new Promise((r) => setTimeout(r, 5)); // names have millisecond resolution
     }
     await svc.backup(['a'], 'pre-sync-job-1');
     await svc.backup(['a'], 'pre-sync-job-1');
@@ -135,6 +138,19 @@ describe('backup service (local destination)', () => {
     const files = readdirSync(join(dir, 'a'));
     expect(files.filter((f) => f.endsWith('.zip'))).toHaveLength(3);
     expect(files.some((f) => f.endsWith('.tmp'))).toBe(false);
+  });
+
+  it('never prunes the backup it was run for, even when another one looks newer', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'pf-bk-'));
+    // An existing backup whose time is later than now (clock skew, or two
+    // backups in the same millisecond): retention must still keep the new one.
+    const future = buildName({ instanceSlug: 'a', time: new Date(Date.now() + 60_000), reason: 'pre-sync-job-1', encrypted: false, id: 'ffffffff' });
+    mkdirSync(join(dir, 'a'), { recursive: true });
+    writeFileSync(join(dir, ...future.split('/')), 'old');
+    const svc = service(dir, { BACKUP_KEEP_PRE_SYNC: '1' });
+    const run = await svc.backup(['a'], 'pre-sync-job-1');
+    const written = run.results.at(0)?.name ?? '';
+    expect(readdirSync(join(dir, 'a'))).toEqual([written.split('/').at(1)]);
   });
 
   it('reports instances that refuse exports, and encrypts when a passphrase is set', async () => {

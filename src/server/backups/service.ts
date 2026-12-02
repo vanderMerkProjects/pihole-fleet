@@ -128,7 +128,7 @@ export class BackupService {
             try {
               await d.put(name, data);
               results.push({ instance, destination: d.id, ok: true, name });
-              await this.prune(d, instanceSlug(instance), reasonClass(reason)).catch((err: unknown) => {
+              await this.prune(d, instanceSlug(instance), reasonClass(reason), name).catch((err: unknown) => {
                 console.error(`backups: retention on ${d.id} failed: ${err instanceof Error ? err.message : String(err)}`);
               });
             } catch (err) {
@@ -158,7 +158,9 @@ export class BackupService {
   // Keeps the newest keepLast (or keepPreSync) backups of one instance and
   // class, and drops those older than keepDays. Skipped if the listing is
   // incomplete, so a partial view never causes deletions.
-  private async prune(d: Destination, slug: string, cls: 'pre-sync' | 'regular'): Promise<void> {
+  // `written` is the backup just made: it always counts as the newest, so
+  // retention never removes the recovery point it was called for.
+  private async prune(d: Destination, slug: string, cls: 'pre-sync' | 'regular', written: string): Promise<void> {
     const listing = await d.list(slug);
     if (!listing.complete) return;
     const keep = cls === 'pre-sync' ? this.cfg.retention.keepPreSync : this.cfg.retention.keepLast;
@@ -166,7 +168,11 @@ export class BackupService {
     const mine = listing.items
       .map((i) => ({ item: i, parsed: parseName(i.name) }))
       .filter((x) => x.parsed && x.parsed.instanceSlug === slug && reasonClass(x.parsed.reason) === cls)
-      .sort((a, b) => (b.parsed?.time.getTime() ?? 0) - (a.parsed?.time.getTime() ?? 0));
+      .sort(
+        (a, b) =>
+          Number(b.item.name === written) - Number(a.item.name === written) ||
+          (b.parsed?.time.getTime() ?? 0) - (a.parsed?.time.getTime() ?? 0)
+      );
     const drop = mine.filter((x, idx) => idx >= keep || (idx > 0 && cutoff !== null && (x.parsed?.time.getTime() ?? 0) < cutoff));
     for (const x of drop) await d.remove(x.item.name);
   }
