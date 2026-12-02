@@ -12,6 +12,21 @@ describe('config', () => {
     ]);
   });
 
+  it('keeps spaces in instance passwords and refuses a name twice in one source', () => {
+    expect(parsePiholeInstances(' a | http://a | secret ,b|http://b|pw')).toEqual([
+      { name: 'a', url: 'http://a', password: ' secret ', insecureTls: false },
+      { name: 'b', url: 'http://b', password: 'pw', insecureTls: false },
+    ]);
+    expect(() => loadConfig({ PIHOLE_INSTANCES: 'a|http://a|x,a|http://b|y' })).toThrow(/Duplicate instance name "a" in PIHOLE_INSTANCES/);
+    const dir = mkdtempSync(join(tmpdir(), 'pf-'));
+    const file = join(dir, 'config.yml');
+    writeFileSync(file, 'instances:\n  - { name: a, url: http://a }\n  - { name: a, url: http://b }\n');
+    expect(() => loadConfig({ CONFIG_FILE: file })).toThrow(/Duplicate instance name "a" in CONFIG_FILE/);
+    // The same name in YAML and the environment is the documented override.
+    writeFileSync(file, 'instances:\n  - { name: a, url: http://a }\n');
+    expect(loadConfig({ CONFIG_FILE: file, PIHOLE_INSTANCES: 'a|http://b|y' }).instances.map((i) => i.url)).toEqual(['http://b']);
+  });
+
   it('merges YAML instances with env (env wins, keeps YAML-only options)', () => {
     const dir = mkdtempSync(join(tmpdir(), 'pf-'));
     const pwFile = join(dir, 'pw');

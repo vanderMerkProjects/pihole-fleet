@@ -290,6 +290,20 @@ describe('login limiter', () => {
     expect(await auth.check('10.1.1.1', 'admin', 'wrong')).toBe('invalid'); // third token
     expect(await auth.check('10.1.1.2', 'admin', 'right password')).toBe('busy'); // bucket empty
   });
+
+  it('does not lock logins out when the clock steps back', async () => {
+    const { LocalAuth } = await import('../../src/server/auth/local.js');
+    const auth = new LocalAuth('admin', await hash('right password'), 100, 60_000, 30, 4);
+    const now = vi.spyOn(Date, 'now');
+    try {
+      now.mockReturnValue(Date.UTC(2026, 0, 1, 12));
+      expect(await auth.check('10.3.0.1', 'admin', 'wrong')).toBe('invalid');
+      now.mockReturnValue(Date.UTC(2026, 0, 1, 11)); // an hour back
+      expect(await auth.check('10.3.0.2', 'admin', 'right password')).toBe('ok');
+    } finally {
+      now.mockRestore();
+    }
+  });
 });
 
 describe('OIDC identity resolution', () => {
@@ -312,7 +326,9 @@ describe('OIDC identity resolution', () => {
       'groups'
     );
     expect(conflicting.verifiedEmail).toBeUndefined();
-    expect(conflicting.name).toBe('allowed@example.com');
+    // An unverified email never names the user.
+    expect(conflicting.name).toBe('s1');
+    expect(resolveIdentity({ sub: 's2', email: 'boss@example.com', preferred_username: 'me' }, {}, 'groups').name).toBe('me');
 
     // Same address verified by userinfo → accepted.
     const same = resolveIdentity(

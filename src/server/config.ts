@@ -179,16 +179,16 @@ function loadLimits(env: NodeJS.ProcessEnv, file: Partial<Limits> | undefined): 
 export function parsePiholeInstances(raw: string): InstanceConfig[] {
   const out: InstanceConfig[] = [];
   for (const part of raw.split(',')) {
-    const trimmed = part.trim();
-    if (!trimmed) continue;
-    const parts = trimmed.split('|');
+    if (!part.trim()) continue;
+    const parts = part.split('|');
     const name = (parts.at(0) ?? '').trim();
     const url = (parts.at(1) ?? '').trim();
     if (!name || !url) continue;
     out.push({
       name,
       url: normalizeUrl(url),
-      password: parts.slice(2).join('|').trim(),
+      // Kept as written: spaces can be part of a password.
+      password: parts.slice(2).join('|'),
       insecureTls: false,
     });
   }
@@ -222,7 +222,19 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     fileCfg = yamlSchema.parse(parseYaml(raw) ?? {});
   }
 
-  // Instances: YAML first, then env entries override/add by name.
+  // Instances: YAML first, then env entries override/add by name. A name
+  // twice in the same source is an error (the later entry would silently
+  // replace the earlier one).
+  const once = (names: string[], source: string) => {
+    const seen = new Set<string>();
+    for (const n of names) {
+      if (seen.has(n)) throw new Error(`Duplicate instance name "${n}" in ${source}.`);
+      seen.add(n);
+    }
+  };
+  const envInstances = parsePiholeInstances(env.PIHOLE_INSTANCES ?? '');
+  once((fileCfg.instances ?? []).map((i) => i.name), 'CONFIG_FILE');
+  once(envInstances.map((i) => i.name), 'PIHOLE_INSTANCES');
   const byName = new Map<string, InstanceConfig>();
   for (const i of fileCfg.instances ?? []) {
     const password = i.passwordFile
@@ -236,7 +248,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       dnsAddress: i.dnsAddress,
     });
   }
-  for (const i of parsePiholeInstances(env.PIHOLE_INSTANCES ?? '')) {
+  for (const i of envInstances) {
     const prev = byName.get(i.name);
     byName.set(i.name, { ...prev, ...i, insecureTls: prev?.insecureTls ?? false });
   }

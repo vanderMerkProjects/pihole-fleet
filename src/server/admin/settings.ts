@@ -128,7 +128,8 @@ export interface Sources {
 export interface Merged {
   cfg: AppConfig;
   sources: Sources;
-  // Stored values that environment configuration overrides.
+  // Stored values that environment configuration overrides, and settings
+  // that work but are probably not what was meant.
   warnings: string[];
 }
 
@@ -158,6 +159,13 @@ export function mergeSettings(envCfg: AppConfig, stored: StoredSettings | null):
     }
     instances.push({ ...i });
     instanceSources.set(i.name, 'app');
+  }
+
+  if (oidc && oidc.allowedEmails.length === 0 && oidc.allowedGroups.length === 0) {
+    warnings.push(
+      'SSO has no allowed emails or groups, so every account the identity provider signs in gets access. ' +
+        'Set OIDC_ALLOWED_EMAILS or OIDC_ALLOWED_GROUPS (or the allowlist on the Sign-in page) unless the provider itself limits who can sign in.'
+    );
   }
 
   return {

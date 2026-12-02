@@ -150,6 +150,14 @@ describe('stored settings', () => {
     expect(m.cfg.instances.map((i) => [i.name, i.url])).toEqual([['a', 'http://a'], ['b', 'http://b']]);
     expect(m.sources.instances.get('a')).toBe('env');
     expect(m.warnings.join(' ')).toMatch(/"a"/);
+    expect(m.warnings.join(' ')).not.toMatch(/allowed emails/);
+  });
+
+  it('warns when SSO lets in every account of the identity provider', () => {
+    const oidc = { issuer: 'https://idp', clientId: 'c', clientSecret: 's', scopes: 'openid', label: '', allowedEmails: [], allowedGroups: [], groupsClaim: 'groups', acceptStringEmailVerified: false };
+    const env = loadConfig({ PORT: '0' });
+    expect(mergeSettings(env, { version: 1, sessionSecret: 'x'.repeat(64), instances: [], auth: { oidc } }).warnings.join(' ')).toMatch(/no allowed emails or groups/);
+    expect(mergeSettings(env, { version: 1, sessionSecret: 'x'.repeat(64), instances: [], auth: { oidc: { ...oidc, allowedGroups: ['admins'] } } }).warnings).toEqual([]);
   });
 
   it('refuses to start on an unreadable settings file instead of reopening setup', async () => {

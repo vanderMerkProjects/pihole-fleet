@@ -33,7 +33,9 @@ export class LocalAuth {
   }
 
   private takeToken(now: number): boolean {
-    const elapsed = now - this.lastRefill;
+    // The wall clock can step back (an NTP correction on a small board):
+    // count that as no time passed, never as a debt that blocks every login.
+    const elapsed = Math.max(0, now - this.lastRefill);
     this.lastRefill = now;
     this.tokens = Math.min(this.checksPerMinute, this.tokens + (elapsed / 60_000) * this.checksPerMinute);
     if (this.tokens < 1) return false;

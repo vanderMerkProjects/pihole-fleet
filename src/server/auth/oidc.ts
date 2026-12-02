@@ -40,11 +40,9 @@ export function resolveIdentity(
     verifiedEmailOf(idClaims, acceptStringVerified) ??
     (sameAccount ? verifiedEmailOf(userinfo, acceptStringVerified) : undefined);
   const groups = groupsOf(idClaims, groupsClaim) ?? groupsOf(userinfo, groupsClaim) ?? [];
-  const name =
-    idEmail ??
-    (sameAccount ? infoEmail : undefined) ??
-    str(idClaims.preferred_username) ??
-    str(idClaims.sub);
+  // The name goes into the session and the audit log, so an email address
+  // is only used once verified: an unverified one could name someone else.
+  const name = verifiedEmail ?? str(idClaims.preferred_username) ?? str(idClaims.sub);
   return { name, verifiedEmail, groups };
 }
 

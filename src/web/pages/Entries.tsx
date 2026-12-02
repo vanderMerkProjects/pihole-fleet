@@ -133,7 +133,8 @@ export function EntriesPage({ kind }: { kind: Kind }) {
     if (!r) return;
     setResults({ title, results: r.results, retry });
     if (kind === 'lists' && r.results.some((x) => x.ok)) setOfferGravity(true);
-    await load();
+    // A failed reload shows its error next to the write's result, which stays.
+    await run(load);
   };
 
   const toggle = (key: string) => {

@@ -55,8 +55,10 @@ export function DnsRecords() {
   const matrix = loaded?.gen === view.gen ? loaded.matrix : null;
   const [onlyDiff, setOnlyDiff] = useState(false);
   const [search, setSearch] = useState('');
-  const [adding, setAdding] = useState(false);
-  const [syncKeys, setSyncKeys] = useState<string[] | null>(null);
+  // A dialog keeps the tab it was opened on: switching tabs behind it never
+  // sends its records to the other kind's endpoint.
+  const [adding, setAdding] = useState<{ kind: Kind; gen: number } | null>(null);
+  const [syncing, setSyncing] = useState<{ origin: { kind: Kind; gen: number }; keys: string[] } | null>(null);
   const [results, setResults] = useState<{ gen: number; title: string; results: InstanceResult[] } | null>(null);
   const [failure, setFailure] = useState<{ gen: number; error: unknown } | null>(null);
   const [busy, setBusy] = useState(false);
@@ -71,7 +73,10 @@ export function DnsRecords() {
     const current = () => latest() && viewRef.current.gen === target.gen;
     try {
       const m = await getJson<Matrix<DnsRecordEntry>>(`/api/dns/${target.kind}`);
-      if (current()) setLoaded({ gen: target.gen, matrix: m });
+      if (current()) {
+        setLoaded({ gen: target.gen, matrix: m });
+        setFailure(null);
+      }
     } catch (e) {
       if (current()) setFailure({ gen: target.gen, error: e });
     }
@@ -126,7 +131,7 @@ export function DnsRecords() {
               </button>
             ))}
           </div>
-          <button type="button" className="primary" onClick={() => { setAdding(true); }}>
+          <button type="button" className="primary" onClick={() => { setAdding(view); }}>
             Add records
           </button>
         </div>
@@ -177,7 +182,7 @@ export function DnsRecords() {
                 </td>
                 <td className="actions">
                   {r.status !== 'same' && (
-                    <button type="button" className="small" onClick={() => { setSyncKeys([r.key]); }}>
+                    <button type="button" className="small" onClick={() => { setSyncing({ origin: view, keys: [r.key] }); }}>
                       Sync
                     </button>
                   )}
@@ -197,15 +202,24 @@ export function DnsRecords() {
           </tbody>
         </table>
       </div>
-      {adding && <AddRecords kind={kind} onClose={() => { setAdding(false); }} onDone={async (r) => { setAdding(false); await after(view, 'Add records', r); }} />}
-      {syncKeys && (
-        <SyncRecords
-          kind={kind}
-          keys={syncKeys}
-          onClose={() => { setSyncKeys(null); }}
+      {adding && (
+        <AddRecords
+          kind={adding.kind}
+          onClose={() => { setAdding(null); }}
           onDone={async (r) => {
-            setSyncKeys(null);
-            await after(view, 'Sync', r);
+            setAdding(null);
+            await after(adding, 'Add records', r);
+          }}
+        />
+      )}
+      {syncing && (
+        <SyncRecords
+          kind={syncing.origin.kind}
+          keys={syncing.keys}
+          onClose={() => { setSyncing(null); }}
+          onDone={async (r) => {
+            setSyncing(null);
+            await after(syncing.origin, 'Sync', r);
           }}
         />
       )}

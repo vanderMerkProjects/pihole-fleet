@@ -50,7 +50,8 @@ export function Dashboard() {
     const r = await run(() => postJson<Results>('/api/blocking', { blocking, timer }));
     if (r) {
       setResults(r.results);
-      await loadRef.current();
+      // A failed reload shows its error; the blocking change itself is done.
+      await run(() => loadRef.current());
     }
   };
 
@@ -59,7 +60,12 @@ export function Dashboard() {
       <header className="page-head">
         <h1>Dashboard</h1>
         <div className="row gap">
-          <select value={range} onChange={(e) => { setRange(e.target.value); }} aria-label="Time range">
+          <select value={range} onChange={(e) => {
+            // The statistics shown belong to the old range: drop them, so a
+            // failed load for the new range never shows them under its name.
+            setStats(null);
+            setRange(e.target.value);
+          }} aria-label="Time range">
             {RANGES.map(([v, l]) => (
               <option key={v} value={v}>
                 {l}

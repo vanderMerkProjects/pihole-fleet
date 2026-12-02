@@ -155,7 +155,8 @@ export function Settings() {
           onDone={async (r) => {
             setPending(null);
             setResults(r.results);
-            await load();
+            // A failed reload shows its error; Apply itself is done.
+            await run(load);
           }}
         />
       )}
