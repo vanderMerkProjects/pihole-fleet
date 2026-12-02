@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { NavLink, Navigate, Route, Routes, useNavigate } from 'react-router-dom';
+import { NavLink, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import type { MeResponse } from '../shared/types.js';
 import { fetchMe, getJson, postJson } from './api';
 import { Logo } from './components';
@@ -11,7 +11,10 @@ import { DnsRecords } from './pages/DnsRecords';
 import { EntriesPage } from './pages/Entries';
 import { Login } from './pages/Login';
 import { Backups } from './pages/Backups';
+import { InstancesAdmin } from './pages/InstancesAdmin';
 import { Settings } from './pages/Settings';
+import { Setup } from './pages/Setup';
+import { SignIn } from './pages/SignIn';
 import { Sync } from './pages/Sync';
 import { Tools } from './pages/Tools';
 
@@ -26,6 +29,7 @@ export function App() {
   // the user can't see which those are.
   const [inventoryLoaded, setInventoryLoaded] = useState(false);
   const navigate = useNavigate();
+  const location = useLocation();
 
   // The instance list is loaded separately from the session: a failure here
   // (e.g. a proxy hiccup) must not look like being signed out.
@@ -77,6 +81,19 @@ export function App() {
 
   if (!me) return <div className="splash">Loading…</div>;
 
+  if (me.setupRequired) {
+    return (
+      <Routes>
+        <Route path="/setup" element={<Setup onDone={() => {
+              void refresh().then(() => {
+                navigate('/');
+              });
+            }} />} />
+        <Route path="*" element={<Navigate to="/setup" replace />} />
+      </Routes>
+    );
+  }
+
   if (!me.authenticated) {
     return (
       <Routes>
@@ -92,6 +109,9 @@ export function App() {
       </Routes>
     );
   }
+
+  // The admin pages work without any instance (that is where they are added).
+  const adminPage = Boolean(me.managed) && ['/instances', '/signin'].includes(location.pathname);
 
   const logout = async () => {
     await postJson('/auth/logout', {});
@@ -123,6 +143,13 @@ export function App() {
             <NavLink to="/settings">Settings diff</NavLink>
             <NavLink to="/tools">Tools &amp; backups</NavLink>
             <NavLink to="/activity">Activity</NavLink>
+            {me.managed && (
+              <>
+                <div className="nav-section">Admin</div>
+                <NavLink to="/instances">Pi-hole instances</NavLink>
+                <NavLink to="/signin">Sign-in</NavLink>
+              </>
+            )}
           </nav>
           <div className="who">
             <span title={`Signed in via ${me.method ?? ''}`}>{me.user}</span>
@@ -143,7 +170,20 @@ export function App() {
             </div>
           )}
           {!inventoryLoaded && !inventoryError && <div className="muted">Loading instances…</div>}
-          {inventoryLoaded && (
+          {inventoryLoaded && instances.length === 0 && !adminPage && (
+            <div className="card">
+              No Pi-hole instances are set up yet.{' '}
+              {me.managed ? <NavLink to="/instances">Add your Pi-holes</NavLink> : 'Add them with PIHOLE_INSTANCES or the config file.'}
+            </div>
+          )}
+          {me.managed && (
+            <Routes>
+              <Route path="/instances" element={<InstancesAdmin onChanged={loadInventory} />} />
+              <Route path="/signin" element={<SignIn me={me} onChanged={refresh} />} />
+              <Route path="*" element={null} />
+            </Routes>
+          )}
+          {inventoryLoaded && instances.length > 0 && !adminPage && (
           <Routes>
             <Route path="/" element={<Dashboard />} />
             {/* Keyed by kind so filters and selection reset when switching pages. */}

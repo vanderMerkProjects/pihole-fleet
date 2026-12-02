@@ -1,0 +1,152 @@
+// API for the Sign-in and Instances pages (under /api, so signed in and
+// CSRF-checked). Responses never contain secrets.
+
+import express, { type NextFunction, type Request, type Response, type Router } from 'express';
+import { z } from 'zod';
+import type { Session } from '../auth/session.js';
+import { parseBody } from '../routes/context.js';
+import { AdminError, type AdminApi } from './api.js';
+
+const CF_HEADER = 'cf-access-jwt-assertion';
+
+const localSchema = z.object({
+  username: z.string().trim().min(1).max(100),
+  password: z.string().min(8, 'Use at least 8 characters').max(1000).optional(),
+  currentPassword: z.string().max(1000).optional(),
+});
+
+const list = z.array(z.string().trim().min(1).max(320)).max(500);
+
+const oidcSchema = z.object({
+  issuer: z.string().trim().url().max(2000),
+  clientId: z.string().trim().min(1).max(500),
+  clientSecret: z.string().min(1).max(4000).optional(),
+  scopes: z.string().trim().min(1).max(500),
+  label: z.string().trim().min(1).max(100),
+  allowedEmails: list,
+  allowedGroups: list,
+  groupsClaim: z.string().trim().min(1).max(200),
+  acceptStringEmailVerified: z.boolean(),
+  allowEveryone: z.boolean(),
+});
+
+const cfSchema = z.object({
+  teamDomain: z.string().trim().min(1).max(300),
+  aud: z.string().trim().min(1).max(300),
+});
+
+const instanceSchema = z.object({
+  name: z
+    .string()
+    .trim()
+    .min(1)
+    .max(64)
+    .regex(/^[^|,]+$/, 'Names cannot contain | or ,'),
+  url: z.string().trim().url().max(2000),
+  password: z.string().max(1000).optional(),
+  insecureTls: z.boolean(),
+  dnsAddress: z.string().trim().max(300).optional(),
+});
+
+type Handler = (req: Request, res: Response, session: Session) => Promise<void>;
+
+function handle(fn: Handler) {
+  return async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      if (!req.session) {
+        res.status(401).json({ error: 'Not signed in' });
+        return;
+      }
+      await fn(req, res, req.session);
+    } catch (err) {
+      if (err instanceof AdminError) {
+        res.status(err.status).json({ error: err.message });
+        return;
+      }
+      next(err);
+    }
+  };
+}
+
+export function adminRouter(admin: AdminApi): Router {
+  const r = express.Router();
+  const ok = (res: Response) => {
+    res.json({ ok: true });
+  };
+
+  r.get('/admin/auth', handle(async (req, res) => {
+    res.json(await admin.authView(req.get(CF_HEADER)));
+  }));
+
+  r.put('/admin/auth/local', handle(async (req, res, s) => {
+    const body = parseBody(localSchema, req, res);
+    if (!body) return;
+    await admin.saveLocal(body, s);
+    ok(res);
+  }));
+  r.delete('/admin/auth/local', handle(async (_req, res, s) => {
+    await admin.removeLocal(s);
+    ok(res);
+  }));
+
+  r.put('/admin/auth/oidc', handle(async (req, res, s) => {
+    const body = parseBody(oidcSchema, req, res);
+    if (!body) return;
+    await admin.saveOidc(body, s);
+    ok(res);
+  }));
+  r.delete('/admin/auth/oidc/pending', handle(async (_req, res) => {
+    admin.cancelOidc();
+    ok(res);
+  }));
+  r.delete('/admin/auth/oidc', handle(async (_req, res, s) => {
+    await admin.removeOidc(s);
+    ok(res);
+  }));
+
+  r.put('/admin/auth/cfaccess', handle(async (req, res, s) => {
+    const body = parseBody(cfSchema, req, res);
+    if (!body) return;
+    await admin.saveCfAccess(body, req.get(CF_HEADER), s);
+    ok(res);
+  }));
+  r.delete('/admin/auth/cfaccess', handle(async (_req, res, s) => {
+    await admin.removeCfAccess(s);
+    ok(res);
+  }));
+
+  r.put('/admin/auth/nologin', handle(async (req, res, s) => {
+    const body = parseBody(z.object({ enabled: z.boolean() }), req, res);
+    if (!body) return;
+    await admin.setNoLogin(body.enabled, s);
+    ok(res);
+  }));
+
+  r.get('/admin/instances', handle(async (_req, res) => {
+    res.json(admin.instances());
+  }));
+  r.post('/admin/instances/test', handle(async (req, res) => {
+    const body = parseBody(instanceSchema, req, res);
+    if (!body) return;
+    await admin.testInstance(body);
+    ok(res);
+  }));
+  r.post('/admin/instances', handle(async (req, res, s) => {
+    const body = parseBody(instanceSchema, req, res);
+    if (!body) return;
+    await admin.addInstance(body, s);
+    ok(res);
+  }));
+  r.put('/admin/instances/:name', handle(async (req, res, s) => {
+    const body = parseBody(instanceSchema, req, res);
+    if (!body) return;
+    await admin.updateInstance(String(req.params.name), body, s);
+    ok(res);
+  }));
+  r.delete('/admin/instances/:name', handle(async (req, res, s) => {
+    await admin.removeInstance(String(req.params.name), s);
+    ok(res);
+  }));
+
+  return r;
+}

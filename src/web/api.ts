@@ -53,6 +53,17 @@ export async function postJson<T>(path: string, body: unknown): Promise<T> {
   );
 }
 
+export async function sendJson<T>(method: 'PUT' | 'DELETE', path: string, body?: unknown): Promise<T> {
+  return handle<T>(
+    await fetch(path, {
+      method,
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    })
+  );
+}
+
 export async function postStream(path: string, body: unknown, onLine: (obj: unknown) => void): Promise<void> {
   const res = await fetch(path, {
     method: 'POST',

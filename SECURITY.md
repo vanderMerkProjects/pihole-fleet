@@ -10,8 +10,24 @@ configuration, so treat it like the Pi-hole admin interface itself.
   redacted in the settings diff and can't be copied between instances.
 - Every `/api` request needs a session (local login, OIDC, or a valid
   Cloudflare Access JWT). State-changing requests also need the session's CSRF
-  token. The app refuses to start without an auth method unless
-  `AUTH_DISABLED=true` is set explicitly.
+  token. Without any sign-in method the app either refuses to start or, with
+  `DATA_DIR`, serves only the first-run setup (below). No sign-in at all has to
+  be chosen explicitly (`AUTH_DISABLED=true` or on the setup page).
+- First-run setup needs a one-time code that is printed in the container log, so
+  whoever reaches the port first can't claim the app. Wrong codes are limited to
+  10 per 10 minutes for all clients together.
+- Settings made in the app (sign-in methods, Pi-hole instances with their
+  passwords, the session secret) are stored in `DATA_DIR/app-settings.json`,
+  readable by the owner only. The pages never send secrets back to the browser,
+  only whether one is set. Settings from the environment or config file win and
+  can't be changed in the app.
+- A sign-in change can't leave the app without a way to sign in. Single sign-on
+  is switched on only after a successful test sign-in with the new settings, and
+  Cloudflare Access only from a request that itself carries a valid Access token
+  for them. Changing the password while signed in with it needs the current one.
+- A sign-in change signs out the sessions it affects, except your own: all
+  sessions of a removed method, other password sessions on a password or
+  username change, and other SSO sessions when new SSO settings are switched on.
 - Sessions are kept in memory; the cookie (`HttpOnly`, `SameSite=Lax`,
   `Secure` when `BASE_URL` is https) carries only a signed random id. Logging
   out revokes the session immediately, and a restart signs everyone out. A
@@ -33,7 +49,9 @@ configuration, so treat it like the Pi-hole admin interface itself.
   admin password. Enable `webserver.api.app_sudo` only if you want to change
   settings from here.
 - Put the app behind HTTPS (reverse proxy) and set `BASE_URL` to the https URL.
-- Restrict OIDC logins with `OIDC_ALLOWED_EMAILS` / `OIDC_ALLOWED_GROUPS`.
+- Restrict OIDC logins with allowed emails or groups (Sign-in page, or
+  `OIDC_ALLOWED_EMAILS` / `OIDC_ALLOWED_GROUPS`).
+- Keep `DATA_DIR` on a volume that only this container can read.
 
 ## Reporting a vulnerability
 

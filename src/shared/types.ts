@@ -205,6 +205,94 @@ export interface MeResponse {
   method?: 'local' | 'oidc' | 'cfaccess' | 'none';
   csrfToken?: string;
   methods: { local: boolean; oidc: { label: string } | null; cfAccess: boolean };
+  // First-run setup is waiting (nothing can be used until it is done).
+  setupRequired?: boolean;
+  // The Sign-in and Instances pages are available (settings can be stored).
+  managed?: boolean;
+}
+
+// ── Settings managed in the app (Sign-in and Instances pages) ─────────────
+// Views never contain secrets, only whether one is set.
+
+// Where a setting comes from: environment/config file (read-only here) or
+// the app's own stored settings. null = not configured.
+export type SettingSource = 'env' | 'app' | null;
+
+export interface OidcSettingsView {
+  issuer: string;
+  clientId: string;
+  clientSecretSet: boolean;
+  scopes: string;
+  label: string;
+  allowedEmails: string[];
+  allowedGroups: string[];
+  groupsClaim: string;
+  acceptStringEmailVerified: boolean;
+}
+
+export interface AuthSettingsView {
+  // Register this as the redirect URI at the identity provider.
+  redirectUri: string;
+  // BASE_URL isn't set, so the redirect URI points at localhost.
+  baseUrlIsDefault: boolean;
+  local: { source: SettingSource; username: string | null };
+  oidc: { source: SettingSource; settings: OidcSettingsView | null; pending: OidcSettingsView | null };
+  cfAccess: { source: SettingSource; teamDomain: string | null; aud: string | null; viaAccessNow: boolean };
+  noLogin: { source: SettingSource };
+}
+
+export interface LocalLoginInput {
+  username: string;
+  // Required when local login is first set up; omit to keep the password.
+  password?: string;
+  // Required to change the password while signed in with it.
+  currentPassword?: string;
+}
+
+export interface OidcInput {
+  issuer: string;
+  clientId: string;
+  // Omit to keep the stored secret.
+  clientSecret?: string;
+  scopes: string;
+  label: string;
+  allowedEmails: string[];
+  allowedGroups: string[];
+  groupsClaim: string;
+  acceptStringEmailVerified: boolean;
+  // Both allowlists empty means anyone the issuer authenticates may sign in:
+  // that has to be chosen explicitly.
+  allowEveryone: boolean;
+}
+
+export interface CfAccessInput {
+  teamDomain: string;
+  aud: string;
+}
+
+export interface InstanceView {
+  name: string;
+  url: string;
+  insecureTls: boolean;
+  dnsAddress: string | null;
+  source: 'env' | 'app';
+  passwordSet: boolean;
+}
+
+export interface InstanceInput {
+  name: string;
+  url: string;
+  // Omit to keep the stored password (updates only).
+  password?: string;
+  insecureTls: boolean;
+  dnsAddress?: string;
+}
+
+export interface SetupInput {
+  code: string;
+  mode: 'password' | 'none';
+  username?: string;
+  password?: string;
 }
 
 // ── Scheduled sync ────────────────────────────────────────────────────────

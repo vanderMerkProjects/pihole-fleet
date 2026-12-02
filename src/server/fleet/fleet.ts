@@ -84,14 +84,36 @@ export class Fleet {
   // whole fleet, so two concurrent requests can never restart different
   // resolvers at the same time.
   private rolling: Promise<unknown> = Promise.resolve();
+  private retired = false;
+
+  // Called when a new instance list replaced this fleet (from inside its own
+  // exclusive section): work still waiting for the lock is refused instead
+  // of running against the old list.
+  retire(): void {
+    this.retired = true;
+  }
 
   // Runs `fn` while holding the fleet-wide rolling lock. Use it when a
   // decision (e.g. checking an approved plan) must stay valid until the
   // writes it guards are done; call runSequentialLocked inside it.
   exclusive<T>(fn: () => Promise<T>): Promise<T> {
-    const run = this.rolling.then(fn);
+    this.held++;
+    const run = this.rolling
+      .then(() => {
+        if (this.retired) throw new Error('The Pi-hole instances were changed, so this was not run. Try again.');
+        return fn();
+      })
+      .finally(() => {
+      this.held--;
+    });
     this.rolling = run.catch(() => undefined);
     return run;
+  }
+
+  // Exclusive operations running or waiting (a sync, a rolling change).
+  private held = 0;
+  get busy(): boolean {
+    return this.held > 0;
   }
 
   runSequential<T>(

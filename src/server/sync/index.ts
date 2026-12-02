@@ -13,6 +13,9 @@ import { SyncService } from './service.js';
 export class SyncModule {
   readonly ready: Promise<SyncService>;
   private service: SyncService | null = null;
+  // stop() may come while the data directory is still being opened (an
+  // instance change replaces the module): it must not start schedules then.
+  private stopped = false;
 
   constructor(cfg: AppConfig, fleet: Fleet, audit: AuditLog, backups: BackupService | null) {
     this.ready = this.init(cfg, fleet, audit, backups);
@@ -35,12 +38,23 @@ export class SyncModule {
     for (const e of repo.configErrors) console.error(`sync: ${e}`);
     const engine = new SyncEngine({ cfg, fleet, store, audit, backups });
     const service = new SyncService(repo, engine, store, cfg.limits.syncRunHistory, persistenceError);
+    if (this.isStopped()) return service;
     await service.start();
     this.service = service;
+    if (this.isStopped()) service.stop();
     return service;
   }
 
+  private isStopped(): boolean {
+    return this.stopped;
+  }
+
   stop(): void {
+    this.stopped = true;
     this.service?.stop();
+  }
+
+  get busy(): boolean {
+    return this.service?.busy ?? false;
   }
 }

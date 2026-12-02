@@ -3,7 +3,7 @@ import type { Server } from 'node:http';
 import { hash } from '@node-rs/argon2';
 import express from 'express';
 import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT } from 'jose';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createApp } from '../../src/server/app.js';
 import { loadConfig } from '../../src/server/config.js';
 
@@ -73,6 +73,39 @@ async function startApp(env: Record<string, string>, opts = {}) {
   const { app } = createApp(cfg, opts);
   return listen(app);
 }
+
+describe('sign-in settings changes', () => {
+  it('creates no session for a password check that finishes after the settings changed', async () => {
+    const cfg = loadConfig({ PIHOLE_INSTANCES: `one|${fakeUrl}|pi-pw`, ADMIN_PASSWORD_HASH: await hash('correct horse'), SESSION_SECRET: 'x'.repeat(40) });
+    const built = createApp(cfg);
+    const { server, url } = await listen(built.app);
+    try {
+      const local = built.auth().local;
+      if (!local) throw new Error('local login expected');
+      const check = local.check.bind(local);
+      let entered!: () => void;
+      let release!: () => void;
+      const inCheck = new Promise<void>((r) => { entered = r; });
+      const gate = new Promise<void>((r) => { release = r; });
+      vi.spyOn(local, 'check').mockImplementation(async (...args: Parameters<typeof local.check>) => {
+        entered();
+        await gate;
+        return check(...args);
+      });
+      const login = new Client(url).post('/auth/login', { username: 'admin', password: 'correct horse' });
+      await inCheck;
+      built.replaceAuth(cfg);
+      release();
+      const res = await login;
+      expect(res.status).toBe(409);
+      expect(res.headers.getSetCookie().some((c) => c.startsWith('pf_session=') && !c.startsWith('pf_session=;'))).toBe(false);
+      // The new configuration signs in normally.
+      expect((await new Client(url).post('/auth/login', { username: 'admin', password: 'correct horse' })).status).toBe(200);
+    } finally {
+      server.close();
+    }
+  });
+});
 
 describe('local login', () => {
   let server: Server;

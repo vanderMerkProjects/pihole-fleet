@@ -139,6 +139,11 @@ export class SessionManager {
     return s;
   }
 
+  // Revokes every session signed in with this method, except `keep`.
+  revokeMethod(method: AuthMethod, keep?: Session | null): void {
+    for (const [id, s] of this.store) if (s.m === method && s !== keep) this.store.delete(id);
+  }
+
   // Revokes the request's session server-side and clears the cookie.
   clear(req: Request, res: Response): void {
     const id = this.idFrom(req);

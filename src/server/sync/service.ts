@@ -94,6 +94,11 @@ export class SyncService {
     }
   }
 
+  // A job is running (instance changes wait until none is).
+  get busy(): boolean {
+    return this.running.size > 0;
+  }
+
   async runJob(id: string, opts: { dryRun: boolean; trigger: 'schedule' | 'manual'; user: string }): Promise<SyncRun> {
     const entry = this.repo.get(id);
     if (!entry) throw new Error('Unknown job');
