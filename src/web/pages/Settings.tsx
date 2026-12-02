@@ -3,6 +3,7 @@ import type { ConfigRow, InstanceResult, SettingsDiff } from '../../shared/types
 import { getJson, postJson, type Results } from '../api';
 import { ErrorBox, InstanceErrors, InstancePicker, Modal, noneSelected, requestInstances, ResultsPanel, type Selection, useBusy } from '../components';
 import { useInstances } from '../instances';
+import { latestOnly } from '../latest';
 
 interface Change {
   path: string;
@@ -29,7 +30,13 @@ export function Settings() {
   const [results, setResults] = useState<InstanceResult[] | null>(null);
   const { busy, error, run } = useBusy();
 
-  const load = useCallback(async () => { setDiff(await getJson<SettingsDiff>('/api/settings')); }, []);
+  // Only the newest load's answer is shown (see Entries).
+  const [startLoad] = useState(latestOnly);
+  const load = useCallback(async () => {
+    const latest = startLoad();
+    const d = await getJson<SettingsDiff>('/api/settings');
+    if (latest()) setDiff(d);
+  }, [startLoad]);
   useEffect(() => {
     void run(load);
   }, [load, run]);

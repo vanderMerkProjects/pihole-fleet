@@ -4,6 +4,7 @@ import type { MeResponse } from '../shared/types.js';
 import { fetchMe, getJson, postJson } from './api';
 import { Logo } from './components';
 import { type Instance, InstancesContext } from './instances';
+import { latestOnly } from './latest';
 import { Activity } from './pages/Activity';
 import { Dashboard } from './pages/Dashboard';
 import { DnsRecords } from './pages/DnsRecords';
@@ -28,15 +29,22 @@ export function App() {
 
   // The instance list is loaded separately from the session: a failure here
   // (e.g. a proxy hiccup) must not look like being signed out.
+  // Only the newest request's answer counts; a session change (below) also
+  // starts a new request generation, so an answer for the old session is
+  // dropped even if it arrives after the new session's request.
+  const [startInventory] = useState(latestOnly);
   const loadInventory = useCallback(async () => {
+    const latest = startInventory();
     try {
-      setInstances(await getJson<Instance[]>('/api/instances'));
+      const list = await getJson<Instance[]>('/api/instances');
+      if (!latest()) return;
+      setInstances(list);
       setInventoryError(null);
       setInventoryLoaded(true);
     } catch (e) {
-      setInventoryError(e instanceof Error ? e.message : String(e));
+      if (latest()) setInventoryError(e instanceof Error ? e.message : String(e));
     }
-  }, []);
+  }, [startInventory]);
 
   // Who the loaded instance list belongs to. When the session ends or another
   // user signs in, the old list is dropped, so fleet pages stay hidden until
@@ -47,13 +55,14 @@ export function App() {
     const session = m.authenticated ? `${m.method ?? ''}:${m.user ?? ''}` : null;
     if (session !== sessionRef.current) {
       sessionRef.current = session;
+      startInventory(); // invalidates requests from the previous session
       setInstances([]);
       setInventoryLoaded(false);
       setInventoryError(null);
     }
     setMe(m);
     if (m.authenticated) await loadInventory();
-  }, [loadInventory]);
+  }, [loadInventory, startInventory]);
 
   useEffect(() => {
     refresh().catch(() => {
