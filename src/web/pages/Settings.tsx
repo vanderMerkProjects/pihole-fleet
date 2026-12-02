@@ -29,7 +29,7 @@ export function Settings() {
   const [results, setResults] = useState<InstanceResult[] | null>(null);
   const { busy, error, run } = useBusy();
 
-  const load = useCallback(async () => setDiff(await getJson<SettingsDiff>('/api/settings')), []);
+  const load = useCallback(async () => { setDiff(await getJson<SettingsDiff>('/api/settings')); }, []);
   useEffect(() => {
     void run(load);
   }, [load, run]);
@@ -53,20 +53,20 @@ export function Settings() {
     <>
       <header className="page-head">
         <h1>Settings diff</h1>
-        <button onClick={() => void run(load)} disabled={busy}>
+        <button type="button" onClick={() => void run(load)} disabled={busy}>
           Refresh
         </button>
       </header>
       <ErrorBox error={error} />
       {diff && <InstanceErrors errors={diff.errors} />}
-      {results && <ResultsPanel title="Apply settings" results={results} onClose={() => setResults(null)} />}
+      {results && <ResultsPanel title="Apply settings" results={results} onClose={() => { setResults(null); }} />}
       <div className="toolbar">
-        <input type="search" placeholder="Filter by setting path" value={search} onChange={(e) => setSearch(e.target.value)} />
+        <input type="search" placeholder="Filter by setting path" value={search} onChange={(e) => { setSearch(e.target.value); }} />
         <label>
-          <input type="checkbox" checked={showAll} onChange={(e) => setShowAll(e.target.checked)} /> Show identical settings
+          <input type="checkbox" checked={showAll} onChange={(e) => { setShowAll(e.target.checked); }} /> Show identical settings
         </label>
         <label>
-          <input type="checkbox" checked={showIgnored} onChange={(e) => setShowIgnored(e.target.checked)} /> Show
+          <input type="checkbox" checked={showIgnored} onChange={(e) => { setShowIgnored(e.target.checked); }} /> Show
           instance-specific settings
         </label>
         <span className="spacer" />
@@ -102,14 +102,13 @@ export function Settings() {
                         <span>{show(r.values[i.name])}</span>
                         {r.envLocked.includes(i.name) && <span className="tag" title="Set by an environment variable">env</span>}
                         {r.differs && !r.secret && r.values[i.name] !== undefined && (
-                          <button
+                          <button type="button"
                             className="small"
                             title={`Copy ${i.name}'s value to the other instances`}
-                            onClick={() =>
-                              setPending({
+                            onClick={() => { setPending({
                                 changes: [{ path: r.path, fromInstance: i.name }],
                                 targets: instances.map((x) => x.name).filter((n) => n !== i.name),
-                              })
+                              }); }
                             }
                           >
                             Use this
@@ -119,7 +118,7 @@ export function Settings() {
                     ))}
                     <td className="actions">
                       {!r.secret && (
-                        <button className="small" onClick={() => setEditing(r)}>
+                        <button type="button" className="small" onClick={() => { setEditing(r); }}>
                           Set…
                         </button>
                       )}
@@ -134,7 +133,7 @@ export function Settings() {
       {editing && (
         <SetValue
           row={editing}
-          onClose={() => setEditing(null)}
+          onClose={() => { setEditing(null); }}
           onNext={(change, targets) => {
             setEditing(null);
             setPending({ changes: [change], targets });
@@ -145,7 +144,7 @@ export function Settings() {
         <ApplyPreview
           changes={pending.changes}
           targets={pending.targets}
-          onClose={() => setPending(null)}
+          onClose={() => { setPending(null); }}
           onDone={async (r) => {
             setPending(null);
             setResults(r.results);
@@ -181,13 +180,13 @@ function SetValue({ row, onClose, onNext }: { row: ConfigRow; onClose: () => voi
         {row.description && <p className="muted small pre">{row.description}</p>}
         <label>
           Value {row.type ? <span className="muted">({row.type})</span> : null}
-          <textarea className="mono" rows={isString ? 2 : 4} value={text} onChange={(e) => setText(e.target.value)} />
+          <textarea className="mono" rows={isString ? 2 : 4} value={text} onChange={(e) => { setText(e.target.value); }} />
         </label>
         {err && <div className="error-box">{err}</div>}
         <InstancePicker value={targets} onChange={setTargets} />
         <div className="row gap end">
-          <button onClick={onClose}>Cancel</button>
-          <button className="primary" onClick={next}>
+          <button type="button" onClick={onClose}>Cancel</button>
+          <button type="button" className="primary" onClick={next}>
             Preview
           </button>
         </div>
@@ -211,9 +210,10 @@ function ApplyPreview({
   const { busy, error, run } = useBusy();
 
   useEffect(() => {
-    void run(async () => setPlan(await postJson<Plan>('/api/settings/preview', { changes, instances: targets })));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+    void run(async () => {
+      setPlan(await postJson<Plan>('/api/settings/preview', { changes, instances: targets }));
+    });
+  }, [changes, targets, run]);
 
   const total = plan ? Object.values(plan.perInstance).reduce((a, c) => a + c.length, 0) : 0;
   const restarts = plan ? Object.values(plan.perInstance).some((c) => c.some((x) => x.restartsDns)) : false;
@@ -263,8 +263,8 @@ function ApplyPreview({
         )}
         <ErrorBox error={error} />
         <div className="row gap end">
-          <button onClick={onClose}>Cancel</button>
-          <button
+          <button type="button" onClick={onClose}>Cancel</button>
+          <button type="button"
             className="primary"
             disabled={busy || !plan || total === 0 || plan.problems.length > 0}
             onClick={() =>

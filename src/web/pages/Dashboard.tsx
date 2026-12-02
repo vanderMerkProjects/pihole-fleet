@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { CombinedStats, CountItem, HistoryPoint, InstanceResult, InstanceStatus } from '../../shared/types.js';
+import { own } from '../../shared/safe.js';
 import { getJson, postJson, type Results } from '../api';
 import { ErrorBox, fmt, InstanceErrors, ResultsPanel, timeAgo, useBusy } from '../components';
 
@@ -30,7 +31,7 @@ export function Dashboard() {
   useEffect(() => {
     void run(load);
     const t = setInterval(() => void load().catch(() => undefined), 30_000);
-    return () => clearInterval(t);
+    return () => { clearInterval(t); };
   }, [load, run]);
 
   const setBlocking = async (blocking: boolean, timer: number | null) => {
@@ -46,20 +47,20 @@ export function Dashboard() {
       <header className="page-head">
         <h1>Dashboard</h1>
         <div className="row gap">
-          <select value={range} onChange={(e) => setRange(e.target.value)} aria-label="Time range">
+          <select value={range} onChange={(e) => { setRange(e.target.value); }} aria-label="Time range">
             {RANGES.map(([v, l]) => (
               <option key={v} value={v}>
                 {l}
               </option>
             ))}
           </select>
-          <button onClick={() => void run(load)} disabled={busy}>
+          <button type="button" onClick={() => void run(load)} disabled={busy}>
             Refresh
           </button>
         </div>
       </header>
       <ErrorBox error={error} />
-      {results && <ResultsPanel title="Blocking" results={results} onClose={() => setResults(null)} />}
+      {results && <ResultsPanel title="Blocking" results={results} onClose={() => { setResults(null); }} />}
 
       <section className="cards">
         {status?.map((s) => (
@@ -99,16 +100,16 @@ export function Dashboard() {
         <div className="card">
           <strong>Blocking on all</strong>
           <div className="row gap wrap top-gap">
-            <button onClick={() => void setBlocking(true, null)} disabled={busy}>
+            <button type="button" onClick={() => void setBlocking(true, null)} disabled={busy}>
               Enable
             </button>
-            <button onClick={() => void setBlocking(false, 300)} disabled={busy}>
+            <button type="button" onClick={() => void setBlocking(false, 300)} disabled={busy}>
               Disable 5 min
             </button>
-            <button onClick={() => void setBlocking(false, 1800)} disabled={busy}>
+            <button type="button" onClick={() => void setBlocking(false, 1800)} disabled={busy}>
               30 min
             </button>
-            <button className="danger" onClick={() => void setBlocking(false, null)} disabled={busy}>
+            <button type="button" className="danger" onClick={() => void setBlocking(false, null)} disabled={busy}>
               Disable
             </button>
           </div>
@@ -130,7 +131,7 @@ export function Dashboard() {
             <div className="row between">
               <h2>Queries over time</h2>
               <label className="small">
-                <input type="checkbox" checked={perInstance} onChange={(e) => setPerInstance(e.target.checked)} /> per
+                <input type="checkbox" checked={perInstance} onChange={(e) => { setPerInstance(e.target.checked); }} /> per
                 instance
               </label>
             </div>
@@ -231,13 +232,13 @@ function HistoryChart({
             return (
               <g key={p.timestamp}>
                 {instances.map((inst, k) => {
-                  const v = p.perInstance[inst]?.total ?? 0;
+                  const v = own(p.perInstance, inst)?.total ?? 0;
                   const top = y(acc + v);
                   const h = y(acc) - top;
                   acc += v;
                   return <rect key={inst} className={SERIES_CLASSES[k % SERIES_CLASSES.length]} x={x} y={top} width={w} height={h} />;
                 })}
-                <title>{`${label(p.timestamp)}\n${instances.map((i) => `${i}: ${p.perInstance[i]?.total ?? 0}`).join('\n')}`}</title>
+                <title>{`${label(p.timestamp)}\n${instances.map((i) => `${i}: ${own(p.perInstance, i)?.total ?? 0}`).join('\n')}`}</title>
               </g>
             );
           }

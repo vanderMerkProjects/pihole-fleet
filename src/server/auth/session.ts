@@ -3,6 +3,7 @@
 
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import type { Request, Response } from 'express';
+import { own } from '../../shared/safe.js';
 
 export type AuthMethod = 'local' | 'oidc' | 'cfaccess' | 'none';
 
@@ -61,6 +62,11 @@ function isSession(s: Partial<Session> | null): s is Session {
   );
 }
 
+function cookieOf(req: Request, name: string): string | undefined {
+  const v = own(req.cookies as Record<string, unknown> | undefined, name);
+  return typeof v === 'string' ? v : undefined;
+}
+
 export function safeEqual(a: string, b: string): boolean {
   const ab = Buffer.from(a);
   const bb = Buffer.from(b);
@@ -93,7 +99,7 @@ export class SessionManager {
   }
 
   private idFrom(req: Request): string | null {
-    const v = this.signer.verify<{ id?: unknown }>('session', req.cookies?.[SESSION_COOKIE]);
+    const v = this.signer.verify<{ id?: unknown }>('session', cookieOf(req, SESSION_COOKIE));
     return v && typeof v.id === 'string' ? v.id : null;
   }
 
@@ -140,8 +146,8 @@ export class SessionManager {
     res.clearCookie(SESSION_COOKIE, { path: '/' });
   }
 
-  setTransient(res: Response, name: string, payload: unknown, maxAgeMs: number): void {
-    res.cookie(name, this.signer.sign(`transient:${name}`, { ...((payload as object) ?? {}), exp: Date.now() + maxAgeMs }), {
+  setTransient(res: Response, name: string, payload: object, maxAgeMs: number): void {
+    res.cookie(name, this.signer.sign(`transient:${name}`, { ...payload, exp: Date.now() + maxAgeMs }), {
       httpOnly: true,
       secure: this.secure,
       sameSite: 'lax',
@@ -151,7 +157,7 @@ export class SessionManager {
   }
 
   readTransient<T extends { exp: number }>(req: Request, name: string): T | null {
-    const v = this.signer.verify<T>(`transient:${name}`, req.cookies?.[name]);
+    const v = this.signer.verify<T>(`transient:${name}`, cookieOf(req, name));
     if (!v || typeof v.exp !== 'number' || v.exp < Date.now()) return null;
     return v;
   }

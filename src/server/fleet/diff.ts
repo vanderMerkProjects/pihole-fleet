@@ -1,6 +1,7 @@
 // Pure comparison logic: builds "presence matrices" (which instance has which
 // entry, and where they differ) and the flattened settings diff.
 
+import { field, own, setOwn } from '../../shared/safe.js';
 import type {
   ClientEntry,
   ConfigRow,
@@ -39,13 +40,18 @@ export function namesToIds(names: string[], groups: PiGroup[]): { ids: number[];
   return { ids, missing };
 }
 
+// Pi-hole may omit empty arrays; treat anything that isn't an array as empty.
+function listOf(v: unknown): number[] {
+  return Array.isArray(v) ? (v as number[]) : [];
+}
+
 export function normalizeDomain(d: PiDomain, names: Map<number, string>): DomainEntry {
   return {
     domain: d.domain,
     type: d.type,
     kind: d.kind,
     comment: d.comment || null,
-    groups: idsToNames(d.groups ?? [], names),
+    groups: idsToNames(listOf(d.groups), names),
     enabled: Boolean(d.enabled),
   };
 }
@@ -55,7 +61,7 @@ export function normalizeList(l: PiList, names: Map<number, string>): ListEntry 
     address: l.address,
     type: l.type,
     comment: l.comment || null,
-    groups: idsToNames(l.groups ?? [], names),
+    groups: idsToNames(listOf(l.groups), names),
     enabled: Boolean(l.enabled),
     number: l.number,
     status: l.status,
@@ -67,7 +73,7 @@ export function normalizeGroup(g: PiGroup): GroupEntry {
 }
 
 export function normalizeClient(c: PiClient, names: Map<number, string>): ClientEntry {
-  return { client: c.client, comment: c.comment || null, groups: idsToNames(c.groups ?? [], names) };
+  return { client: c.client, comment: c.comment || null, groups: idsToNames(listOf(c.groups), names) };
 }
 
 export const domainKey = (d: { domain: string; type: string; kind: string }) => `${d.type}/${d.kind}/${d.domain}`;
@@ -86,28 +92,31 @@ export function buildMatrix<T extends object>(
   keyOf: (e: T) => string,
   compareFields: (keyof T)[]
 ): Matrix<T> {
-  const readable = instances.filter((i) => data[i] !== undefined);
-  const byKey = new Map<string, Record<string, T | null>>();
+  const byInstance = new Map(Object.entries(data));
+  const readable = instances.filter((i) => byInstance.has(i));
+  const byKey = new Map<string, Map<string, T>>();
   for (const inst of readable) {
-    for (const entry of data[inst] ?? []) {
+    for (const entry of byInstance.get(inst) ?? []) {
       const k = keyOf(entry);
       let row = byKey.get(k);
       if (!row) {
-        row = Object.fromEntries(instances.map((i) => [i, null]));
+        row = new Map();
         byKey.set(k, row);
       }
-      row[inst] = entry;
+      row.set(inst, entry);
     }
   }
 
   const rows: MatrixRow<T>[] = [];
-  for (const [key, entries] of byKey) {
-    const present = readable.map((i) => entries[i]).filter((e): e is T => e != null);
+  for (const [key, row] of byKey) {
+    const present = readable.map((i) => row.get(i)).filter((e): e is T => e !== undefined);
+    const first = present.at(0);
     const differingFields = compareFields
-      .filter((f) => present.some((e) => !same(e[f], present[0]?.[f])))
+      .filter((f) => first !== undefined && present.some((e) => !same(field(e, f), field(first, f))))
       .map(String);
     const status =
       present.length < readable.length ? 'missing' : differingFields.length ? 'differs' : 'same';
+    const entries = Object.fromEntries(instances.map((i): [string, T | null] => [i, row.get(i) ?? null]));
     rows.push({ key, entries, status, differingFields });
   }
   rows.sort((a, b) => a.key.localeCompare(b.key));
@@ -188,10 +197,11 @@ export function globMatch(pattern: string, text: string): boolean {
   let star = -1;
   let mark = 0;
   while (t < text.length) {
-    if (p < pattern.length && (pattern[p] === '?' || pattern[p] === text[t])) {
+    const pc = pattern.charAt(p);
+    if (p < pattern.length && (pc === '?' || pc === text.charAt(t))) {
       p++;
       t++;
-    } else if (p < pattern.length && pattern[p] === '*') {
+    } else if (pc === '*') {
       star = p++;
       mark = t;
     } else if (star !== -1) {
@@ -201,7 +211,7 @@ export function globMatch(pattern: string, text: string): boolean {
       return false;
     }
   }
-  while (pattern[p] === '*') p++;
+  while (pattern.charAt(p) === '*') p++;
   return p === pattern.length;
 }
 
@@ -214,31 +224,32 @@ export function buildSettingsRows(
   flat: Record<string, Map<string, FlatConfigItem>>,
   ignorePatterns: string[]
 ): ConfigRow[] {
-  const ignore = ignorePatterns;
-  const readable = instances.filter((i) => flat[i] !== undefined);
+  const byInstance = new Map(Object.entries(flat));
+  const readable = instances.filter((i) => byInstance.has(i));
   const paths = new Set<string>();
-  for (const i of readable) for (const p of flat[i]?.keys() ?? []) paths.add(p);
+  for (const items of byInstance.values()) for (const p of items.keys()) paths.add(p);
 
   const rows: ConfigRow[] = [];
   for (const path of [...paths].sort()) {
     const secret = isSecretPath(path);
-    const items = readable.map((i) => [i, flat[i]?.get(path)] as const);
+    const items = readable.map((i) => [i, byInstance.get(i)?.get(path)] as const);
     const raw = items.map(([, it]) => (it ? JSON.stringify(it.value) : undefined));
-    const differs = raw.some((r) => r !== raw[0]);
-    const values: Record<string, unknown> = {};
-    for (const [i, it] of items) {
-      if (!it) values[i] = undefined;
-      else if (secret) values[i] = it.value === '' || it.value == null ? '' : REDACTED;
-      else values[i] = it.value;
-    }
+    const differs = raw.some((r) => r !== raw.at(0));
+    const values = Object.fromEntries(
+      items.map(([i, it]): [string, unknown] => {
+        if (!it) return [i, undefined];
+        if (secret) return [i, it.value === '' || it.value == null ? '' : REDACTED];
+        return [i, it.value];
+      })
+    );
     const first = items.find(([, it]) => it)?.[1];
     rows.push({
       path,
-      topic: path.split('.')[0] ?? path,
+      topic: path.split('.').at(0) ?? path,
       values,
       differs,
       secret,
-      ignored: isIgnored(path, ignore),
+      ignored: isIgnored(path, ignorePatterns),
       restartsDns: items.some(([, it]) => it?.restartsDns),
       envLocked: items.filter(([, it]) => it?.envLocked).map(([i]) => i),
       type: first?.type,
@@ -248,31 +259,28 @@ export function buildSettingsRows(
   return rows;
 }
 
+const FORBIDDEN_KEYS = new Set(['__proto__', 'prototype', 'constructor']);
+
+function assertSafeKey(k: string): void {
+  if (FORBIDDEN_KEYS.has(k)) throw new Error(`Invalid key: ${k}`);
+}
+
 // "dns.upstreams", value → { dns: { upstreams: value } }
 export function nestPath(path: string, value: unknown): Record<string, unknown> {
   const parts = path.split('.');
-  const root: Record<string, unknown> = {};
-  let node = root;
-  parts.forEach((p, idx) => {
-    if (idx === parts.length - 1) {
-      node[p] = value;
-    } else {
-      const next: Record<string, unknown> = {};
-      node[p] = next;
-      node = next;
-    }
-  });
-  return root;
+  parts.forEach(assertSafeKey);
+  return parts.reduceRight<unknown>((inner, key) => Object.fromEntries([[key, inner]]), value) as Record<string, unknown>;
 }
+
+const isPlainObject = (v: unknown): v is Record<string, unknown> =>
+  typeof v === 'object' && v !== null && !Array.isArray(v);
 
 export function mergeDeep(target: Record<string, unknown>, src: Record<string, unknown>): Record<string, unknown> {
   for (const [k, v] of Object.entries(src)) {
-    const t = target[k];
-    if (v && typeof v === 'object' && !Array.isArray(v) && t && typeof t === 'object' && !Array.isArray(t)) {
-      mergeDeep(t as Record<string, unknown>, v as Record<string, unknown>);
-    } else {
-      target[k] = v;
-    }
+    assertSafeKey(k);
+    const t = own(target, k);
+    if (isPlainObject(v) && isPlainObject(t)) mergeDeep(t, v);
+    else setOwn(target, k, v);
   }
   return target;
 }

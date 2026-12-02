@@ -16,6 +16,7 @@
 import { readFileSync } from 'node:fs';
 import { parse as parseYaml } from 'yaml';
 import { z } from 'zod';
+import { own } from '../shared/safe.js';
 
 export interface InstanceConfig {
   name: string;
@@ -120,19 +121,27 @@ function list(v: string | undefined): string[] {
     .filter(Boolean);
 }
 
+// Reads a file whose path the operator configured (CONFIG_FILE, *_FILE
+// secrets, passwordFile). These paths come from the deployment, never from
+// requests, and must allow arbitrary mounts such as /run/secrets.
+function readOperatorFile(path: string): string {
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- operator-configured path, see above
+  return readFileSync(path, 'utf8');
+}
+
 // Reads VAR, or the contents of the file named by VAR_FILE (Docker secrets).
 function secretEnv(env: NodeJS.ProcessEnv, name: string): string | undefined {
-  const direct = env[name];
+  const direct = own(env, name);
   if (direct) return direct;
-  const file = env[`${name}_FILE`];
-  if (file) return readFileSync(file, 'utf8').trim();
+  const file = own(env, `${name}_FILE`);
+  if (file) return readOperatorFile(file).trim();
   return undefined;
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   let fileCfg: z.infer<typeof yamlSchema> = {};
   if (env.CONFIG_FILE) {
-    const raw = readFileSync(env.CONFIG_FILE, 'utf8');
+    const raw = readOperatorFile(env.CONFIG_FILE);
     fileCfg = yamlSchema.parse(parseYaml(raw) ?? {});
   }
 
@@ -140,7 +149,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   const byName = new Map<string, InstanceConfig>();
   for (const i of fileCfg.instances ?? []) {
     const password = i.passwordFile
-      ? readFileSync(i.passwordFile, 'utf8').trim()
+      ? readOperatorFile(i.passwordFile).trim()
       : (i.password ?? '');
     byName.set(i.name, {
       name: i.name,

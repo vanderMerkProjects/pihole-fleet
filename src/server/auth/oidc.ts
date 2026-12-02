@@ -4,6 +4,9 @@
 import * as client from 'openid-client';
 import type { OidcConfig } from '../config.js';
 
+// The account authenticated, but isn't on the allowlist.
+export class OidcDeniedError extends Error {}
+
 export interface OidcStart {
   url: string;
   state: string;
@@ -75,7 +78,7 @@ export class OidcAuth {
     const rawGroups = claims[this.cfg.groupsClaim];
     const groups = Array.isArray(rawGroups) ? rawGroups.map(String) : typeof rawGroups === 'string' ? [rawGroups] : [];
     if (!this.isAllowed(verifiedEmail, groups)) {
-      throw new Error('This account is not allowed to use this app.');
+      throw new OidcDeniedError('This account is not allowed to use this app.');
     }
     const name = email ?? (typeof claims.preferred_username === 'string' ? claims.preferred_username : sub);
     if (!name) throw new Error('The identity provider returned no usable user identity.');

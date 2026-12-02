@@ -3,6 +3,7 @@
 import { Readable } from 'node:stream';
 import express, { type Router } from 'express';
 import { z } from 'zod';
+import { own, setOwn } from '../../shared/safe.js';
 import type { CombinedStats, InstanceStatus } from '../../shared/types.js';
 import { errorResult } from '../fleet/fleet.js';
 import {
@@ -23,6 +24,24 @@ import { checkInstances, type Ctx, instancesSchema, parseBody, userOf, wrap } fr
 type Raw = Record<string, unknown>;
 
 const TOP_DEPTH = 100;
+
+const ESC = String.fromCharCode(27);
+
+// Removes ANSI escape sequences (ESC [ params letter) and carriage returns
+// from gravity output, without a control-character regex.
+export function stripAnsi(line: string): string {
+  let out = '';
+  for (let i = 0; i < line.length; i++) {
+    const ch = line.charAt(i);
+    if (ch === ESC && line.charAt(i + 1) === '[') {
+      i += 2;
+      while (i < line.length && !/[A-Za-z]/.test(line.charAt(i))) i++;
+      continue;
+    }
+    if (ch !== '\r') out += ch;
+  }
+  return out;
+}
 
 export function overviewRouter(ctx: Ctx): Router {
   const r = express.Router();
@@ -62,13 +81,14 @@ export function overviewRouter(ctx: Ctx): Router {
   }));
 
   r.get('/stats', wrap(async (req, res) => {
-    const range = typeof req.query.range === 'string' && req.query.range in RANGES ? req.query.range : '24h';
+    const requested = typeof req.query.range === 'string' ? req.query.range : '24h';
+    const range = Object.hasOwn(RANGES, requested) ? requested : '24h';
     const count = Math.min(Math.max(Number(req.query.count ?? 10) || 10, 1), 50);
     // Each instance only returns its own top list, so a fleet-wide ranking is
     // built from a deeper slice per instance than what is finally shown.
     // Entries beyond that depth on one instance can still be missed.
     const depth = Math.max(TOP_DEPTH, count * 5);
-    const span = RANGES[range] ?? null;
+    const span = own(RANGES, range) ?? null;
     const now = Math.floor(Date.now() / 1000);
     const window = span ? { from: now - span, until: now } : undefined;
 
@@ -84,13 +104,17 @@ export function overviewRouter(ctx: Ctx): Router {
       return { summary, topDomains, topBlocked, topClients, upstreams, history };
     });
 
-    const ok = results.filter((x) => x.ok);
-    const errors = Object.fromEntries(results.filter((x) => !x.ok).map((x) => [x.instance, x.ok ? '' : x.error]));
-    const pick = (field: 'summary' | 'topDomains' | 'topBlocked' | 'topClients' | 'upstreams' | 'history') =>
-      Object.fromEntries(ok.map((x) => [x.instance, (x.ok ? x.data[field] : {}) as Raw]));
+    type Data = { summary: Raw; topDomains: Raw; topBlocked: Raw; topClients: Raw; upstreams: Raw; history: Raw };
+    const ok: [string, Data][] = [];
+    const errors: Record<string, string> = {};
+    for (const x of results) {
+      if (x.ok) ok.push([x.instance, x.data]);
+      else setOwn(errors, x.instance, x.error);
+    }
+    const pick = (select: (d: Data) => Raw) => Object.fromEntries(ok.map(([i, d]) => [i, select(d)]));
 
     const summaries: Record<string, NormalizedSummary> = Object.fromEntries(
-      Object.entries(pick('summary')).map(([i, s]) => [i, normalizeSummary(s)])
+      Object.entries(pick((d) => d.summary)).map(([i, s]) => [i, normalizeSummary(s)])
     );
     const body: CombinedStats = {
       range,
@@ -98,11 +122,11 @@ export function overviewRouter(ctx: Ctx): Router {
       instances: ctx.fleet.names(),
       errors,
       totals: mergeTotals(summaries),
-      topDomains: mergeCounts(pick('topDomains'), 'domains', domainKeyOf, domainKeyOf, count),
-      topBlocked: mergeCounts(pick('topBlocked'), 'domains', domainKeyOf, domainKeyOf, count),
-      topClients: mergeCounts(pick('topClients'), 'clients', clientKeyOf, clientLabelOf, count),
-      upstreams: mergeCounts(pick('upstreams'), 'upstreams', upstreamKeyOf, upstreamLabelOf, 20),
-      history: mergeHistory(pick('history')),
+      topDomains: mergeCounts(pick((d) => d.topDomains), 'domains', domainKeyOf, domainKeyOf, count),
+      topBlocked: mergeCounts(pick((d) => d.topBlocked), 'domains', domainKeyOf, domainKeyOf, count),
+      topClients: mergeCounts(pick((d) => d.topClients), 'clients', clientKeyOf, clientLabelOf, count),
+      upstreams: mergeCounts(pick((d) => d.upstreams), 'upstreams', upstreamKeyOf, upstreamLabelOf, 20),
+      history: mergeHistory(pick((d) => d.history)),
     };
     res.json(body);
   }));
@@ -157,9 +181,7 @@ export function overviewRouter(ctx: Ctx): Router {
             const lines = buf.split(/\r?\n/);
             buf = lines.pop() ?? '';
             for (const line of lines) {
-              // Strip ANSI colour codes / spinner control characters.
-              // eslint-disable-next-line no-control-regex -- matching ANSI escapes is the point
-              const clean = line.replace(/\x1b\[[0-9;]*[A-Za-z]/g, '').replace(/[\r]/g, '').trimEnd();
+              const clean = stripAnsi(line).trimEnd();
               if (clean) write({ instance: c.name, line: clean });
             }
           }

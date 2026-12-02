@@ -1,5 +1,6 @@
 // Merges per-instance statistics into combined numbers.
 
+import { own, setOwn } from '../../shared/safe.js';
 import type { CombinedStats, CountItem, HistoryPoint } from '../../shared/types.js';
 
 type Raw = Record<string, unknown>;
@@ -71,7 +72,7 @@ export function mergeCounts(
 ): CountItem[] {
   const merged = new Map<string, CountItem>();
   for (const [inst, data] of Object.entries(perInstance)) {
-    for (const item of arr(data[listField])) {
+    for (const item of arr(own(data, listField))) {
       const key = keyOf(item);
       let m = merged.get(key);
       if (!m) {
@@ -80,7 +81,7 @@ export function mergeCounts(
       }
       const count = num(item.count);
       m.count += count;
-      m.perInstance[inst] = (m.perInstance[inst] ?? 0) + count;
+      setOwn(m.perInstance, inst, (own(m.perInstance, inst) ?? 0) + count);
       // Prefer a real name over a bare IP when one instance knows it.
       const label = labelOf(item);
       if (label !== key && m.label === key) m.label = label;
@@ -114,7 +115,7 @@ export function mergeHistory(perInstance: Record<string, Raw>): HistoryPoint[] {
       h.blocked += num(p.blocked);
       h.cached += num(p.cached);
       h.forwarded += num(p.forwarded);
-      h.perInstance[inst] = { total: num(p.total), blocked: num(p.blocked) };
+      setOwn(h.perInstance, inst, { total: num(p.total), blocked: num(p.blocked) });
     }
   }
   return [...byTs.values()].sort((a, b) => a.timestamp - b.timestamp);

@@ -24,7 +24,7 @@ export function Tools() {
         <h1>Tools &amp; backups</h1>
       </header>
       <ErrorBox error={error} />
-      {results && <ResultsPanel title="Restart DNS" results={results} onClose={() => setResults(null)} />}
+      {results && <ResultsPanel title="Restart DNS" results={results} onClose={() => { setResults(null); }} />}
 
       <section className="card">
         <h2>Teleporter backups</h2>
@@ -41,9 +41,9 @@ export function Tools() {
       <section className="card">
         <h2>Gravity</h2>
         {gravity ? (
-          <GravityRunner onClose={() => setGravity(false)} />
+          <GravityRunner onClose={() => { setGravity(false); }} />
         ) : (
-          <button onClick={() => setGravity(true)}>Update gravity…</button>
+          <button type="button" onClick={() => { setGravity(true); }}>Update gravity…</button>
         )}
       </section>
 
@@ -52,7 +52,7 @@ export function Tools() {
         <p className="muted small">Instances restart one at a time; the next waits until the previous answers again.</p>
         <div className="row gap">
           <InstancePicker value={targets} onChange={setTargets} label="Instances" />
-          <button className="danger" onClick={() => void restart()} disabled={busy}>
+          <button type="button" className="danger" onClick={() => void restart()} disabled={busy}>
             {busy ? 'Restarting…' : 'Restart'}
           </button>
         </div>

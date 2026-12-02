@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { own } from '../../shared/safe.js';
 import type { InstanceResult, Matrix, MatrixRow } from '../../shared/types.js';
 import { getJson, postJson, postStream, type Results } from '../api';
 import { ErrorBox, InstanceErrors, InstancePicker, Modal, ResultsPanel, StatusBadge, useBusy } from '../components';
@@ -64,12 +65,16 @@ const DEFS: Record<Kind, KindDef> = {
   },
 };
 
+function defOf(kind: Kind): KindDef {
+  return own(DEFS, kind) ?? DEFS.domains;
+}
+
 function firstEntry(row: MatrixRow<Entry>): Entry | null {
   return Object.values(row.entries).find((e): e is Entry => e != null) ?? null;
 }
 
 export function EntriesPage({ kind }: { kind: Kind }) {
-  const def = DEFS[kind];
+  const def = defOf(kind);
   const instances = useInstances();
   const [matrix, setMatrix] = useState<Matrix<Entry> | null>(null);
   const [onlyDiff, setOnlyDiff] = useState(false);
@@ -124,10 +129,12 @@ export function EntriesPage({ kind }: { kind: Kind }) {
 
   const setEnabled = async (keys: string[], enabled: boolean) => {
     // The server flips only `enabled` on each instance's own entry.
-    const go = (targets?: string[]) =>
-      run(() => postJson<Results>(`/api/${kind}/set-enabled`, { keys, enabled, instances: targets })).then((r) =>
-        afterWrite(enabled ? 'Enable' : 'Disable', r, go)
-      );
+    const go = async (targets?: string[]): Promise<void> => {
+      const r = await run(() => postJson<Results>(`/api/${kind}/set-enabled`, { keys, enabled, instances: targets }));
+      await afterWrite(enabled ? 'Enable' : 'Disable', r, (retry) => {
+        void go(retry);
+      });
+    };
     await go();
   };
 
@@ -136,10 +143,10 @@ export function EntriesPage({ kind }: { kind: Kind }) {
       <header className="page-head">
         <h1>{def.title}</h1>
         <div className="row gap">
-          <button className="primary" onClick={() => setEditing('new')}>
+          <button type="button" className="primary" onClick={() => { setEditing('new'); }}>
             Add {def.noun}
           </button>
-          <button onClick={() => void run(load)} disabled={busy}>
+          <button type="button" onClick={() => void run(load)} disabled={busy}>
             Refresh
           </button>
         </div>
@@ -151,20 +158,20 @@ export function EntriesPage({ kind }: { kind: Kind }) {
           title={results.title}
           results={results.results}
           onRetryFailed={results.retry}
-          onClose={() => setResults(null)}
+          onClose={() => { setResults(null); }}
         />
       )}
-      {offerGravity && <GravityRunner onClose={() => setOfferGravity(false)} />}
+      {offerGravity && <GravityRunner onClose={() => { setOfferGravity(false); }} />}
 
       <div className="toolbar">
         <input
           type="search"
           placeholder={`Search ${def.noun}s or comments`}
           value={search}
-          onChange={(e) => setSearch(e.target.value)}
+          onChange={(e) => { setSearch(e.target.value); }}
         />
         {def.typeOptions && (
-          <select value={typeFilter} onChange={(e) => setTypeFilter(e.target.value)} aria-label="Type">
+          <select value={typeFilter} onChange={(e) => { setTypeFilter(e.target.value); }} aria-label="Type">
             <option value="">All types</option>
             {def.typeOptions.map((t) => (
               <option key={t} value={t}>
@@ -174,21 +181,21 @@ export function EntriesPage({ kind }: { kind: Kind }) {
           </select>
         )}
         <label>
-          <input type="checkbox" checked={onlyDiff} onChange={(e) => setOnlyDiff(e.target.checked)} /> Only differences (
+          <input type="checkbox" checked={onlyDiff} onChange={(e) => { setOnlyDiff(e.target.checked); }} /> Only differences (
           {diffCount})
         </label>
         <span className="spacer" />
         {selected.size > 0 && (
           <div className="row gap">
             <span className="muted">{selected.size} selected</span>
-            <button onClick={() => setSyncKeys([...selected])}>Sync…</button>
+            <button type="button" onClick={() => { setSyncKeys([...selected]); }}>Sync…</button>
             {def.hasEnabled && (
               <>
-                <button onClick={() => void setEnabled([...selected], true)}>Enable</button>
-                <button onClick={() => void setEnabled([...selected], false)}>Disable</button>
+                <button type="button" onClick={() => void setEnabled([...selected], true)}>Enable</button>
+                <button type="button" onClick={() => void setEnabled([...selected], false)}>Disable</button>
               </>
             )}
-            <button className="danger" onClick={() => setDeleteKeys([...selected])}>
+            <button type="button" className="danger" onClick={() => { setDeleteKeys([...selected]); }}>
               Delete…
             </button>
           </div>
@@ -204,7 +211,7 @@ export function EntriesPage({ kind }: { kind: Kind }) {
                   type="checkbox"
                   aria-label="Select all"
                   checked={allVisibleSelected}
-                  onChange={() => setSelected(allVisibleSelected ? new Set() : new Set(rows.map((r) => r.key)))}
+                  onChange={() => { setSelected(allVisibleSelected ? new Set() : new Set(rows.map((r) => r.key))); }}
                 />
               </th>
               <th>{def.primary}</th>
@@ -226,7 +233,7 @@ export function EntriesPage({ kind }: { kind: Kind }) {
               return (
                 <tr key={r.key} className={r.status}>
                   <td className="check">
-                    <input type="checkbox" checked={selected.has(r.key)} onChange={() => toggle(r.key)} aria-label={`Select ${r.key}`} />
+                    <input type="checkbox" checked={selected.has(r.key)} onChange={() => { toggle(r.key); }} aria-label={`Select ${r.key}`} />
                   </td>
                   <td className="mono wrap-any">{String(e?.[def.primary] ?? r.key)}</td>
                   {def.typeField && (
@@ -239,7 +246,7 @@ export function EntriesPage({ kind }: { kind: Kind }) {
                   {def.hasGroups && <td className="small">{(e?.groups ?? []).join(', ')}</td>}
                   {instances.map((i) => (
                     <td key={i.name} className="inst">
-                      <Cell entry={r.entries[i.name] ?? null} row={r} def={def} />
+                      <Cell entry={own(r.entries, i.name) ?? null} row={r} def={def} />
                     </td>
                   ))}
                   <td>
@@ -248,11 +255,16 @@ export function EntriesPage({ kind }: { kind: Kind }) {
                   </td>
                   <td className="actions">
                     {r.status !== 'same' && (
-                      <button className="small" onClick={() => setSyncKeys([r.key])}>
+                      <button type="button" className="small" onClick={() => { setSyncKeys([r.key]); }}>
                         Sync
                       </button>
                     )}
-                    <button className="small" onClick={() => e && setEditing(e)}>
+                    <button type="button"
+                      className="small"
+                      onClick={() => {
+                        if (e) setEditing(e);
+                      }}
+                    >
                       Edit
                     </button>
                   </td>
@@ -274,7 +286,7 @@ export function EntriesPage({ kind }: { kind: Kind }) {
         <EntryForm
           kind={kind}
           initial={editing === 'new' ? null : editing}
-          onClose={() => setEditing(null)}
+          onClose={() => { setEditing(null); }}
           onDone={async (r) => {
             setEditing(null);
             await afterWrite(editing === 'new' ? `Add ${def.noun}` : `Update ${def.noun}`, r);
@@ -286,7 +298,7 @@ export function EntriesPage({ kind }: { kind: Kind }) {
           kind={kind}
           keys={syncKeys}
           matrix={matrix}
-          onClose={() => setSyncKeys(null)}
+          onClose={() => { setSyncKeys(null); }}
           onDone={async (r) => {
             setSyncKeys(null);
             setSelected(new Set());
@@ -298,7 +310,7 @@ export function EntriesPage({ kind }: { kind: Kind }) {
         <DeleteDialog
           kind={kind}
           keys={deleteKeys}
-          onClose={() => setDeleteKeys(null)}
+          onClose={() => { setDeleteKeys(null); }}
           onDone={async (r) => {
             setDeleteKeys(null);
             setSelected(new Set());
@@ -329,7 +341,7 @@ function Cell({ entry, row, def }: { entry: Entry | null; row: MatrixRow<Entry>;
 }
 
 function cleanEntry(kind: Kind, e: Entry): Entry {
-  const pick = (keys: string[]) => Object.fromEntries(keys.map((k) => [k, e[k]])) as Entry;
+  const pick = (keys: string[]) => Object.fromEntries(keys.map((k) => [k, own(e, k)])) as Entry;
   switch (kind) {
     case 'domains':
       return pick(['domain', 'type', 'kind', 'comment', 'groups', 'enabled']);
@@ -353,9 +365,12 @@ function EntryForm({
   onClose: () => void;
   onDone: (r: Results | undefined) => Promise<void>;
 }) {
-  const def = DEFS[kind];
-  const [items, setItems] = useState(initial ? String(initial[def.primary] ?? '') : '');
-  const [type, setType] = useState(String(initial?.[def.typeField ?? ''] ?? def.typeOptions?.[0] ?? ''));
+  const def = defOf(kind);
+  const [items, setItems] = useState(initial ? String(own(initial, def.primary) ?? '') : '');
+  const itemsId = useId();
+  const [type, setType] = useState(
+    String((initial && def.typeField ? own(initial, def.typeField) : undefined) ?? def.typeOptions?.at(0) ?? '')
+  );
   const [regex, setRegex] = useState(initial?.kind === 'regex');
   const [comment, setComment] = useState(initial?.comment ?? '');
   const [groups, setGroups] = useState((initial?.groups ?? ['Default']).join(', '));
@@ -394,19 +409,33 @@ function EntryForm({
   return (
     <Modal title={initial ? `Edit ${def.noun}` : `Add ${def.noun}${def.multiAdd ? 's' : ''}`} onClose={onClose}>
       <div className="form">
-        <label>
-          {def.primary.charAt(0).toUpperCase() + def.primary.slice(1)}
-          {initial || !def.multiAdd ? (
-            <input value={items} onChange={(e) => setItems(e.target.value)} disabled={Boolean(initial)} placeholder={def.placeholder} />
-          ) : (
-            <textarea rows={5} value={items} onChange={(e) => setItems(e.target.value)} placeholder={def.placeholder} />
-          )}
-        </label>
+        <label htmlFor={itemsId}>{def.primary.charAt(0).toUpperCase() + def.primary.slice(1)}</label>
+        {initial || !def.multiAdd ? (
+          <input
+            id={itemsId}
+            value={items}
+            onChange={(e) => {
+              setItems(e.target.value);
+            }}
+            disabled={Boolean(initial)}
+            placeholder={def.placeholder}
+          />
+        ) : (
+          <textarea
+            id={itemsId}
+            rows={5}
+            value={items}
+            onChange={(e) => {
+              setItems(e.target.value);
+            }}
+            placeholder={def.placeholder}
+          />
+        )}
         {def.typeOptions && (
           <div className="row gap">
             <label>
               Type
-              <select value={type} onChange={(e) => setType(e.target.value)} disabled={Boolean(initial)}>
+              <select value={type} onChange={(e) => { setType(e.target.value); }} disabled={Boolean(initial)}>
                 {def.typeOptions.map((t) => (
                   <option key={t}>{t}</option>
                 ))}
@@ -414,7 +443,7 @@ function EntryForm({
             </label>
             {def.kindField && (
               <label className="inline">
-                <input type="checkbox" checked={regex} onChange={(e) => setRegex(e.target.checked)} disabled={Boolean(initial)} />{' '}
+                <input type="checkbox" checked={regex} onChange={(e) => { setRegex(e.target.checked); }} disabled={Boolean(initial)} />{' '}
                 Regular expression
               </label>
             )}
@@ -422,30 +451,30 @@ function EntryForm({
         )}
         <label>
           Comment
-          <input value={comment} onChange={(e) => setComment(e.target.value)} />
+          <input value={comment} onChange={(e) => { setComment(e.target.value); }} />
         </label>
         {def.hasGroups && (
           <>
             <label>
               Groups (comma-separated names)
-              <input value={groups} onChange={(e) => setGroups(e.target.value)} />
+              <input value={groups} onChange={(e) => { setGroups(e.target.value); }} />
             </label>
             <label className="inline">
-              <input type="checkbox" checked={createGroups} onChange={(e) => setCreateGroups(e.target.checked)} /> Create
+              <input type="checkbox" checked={createGroups} onChange={(e) => { setCreateGroups(e.target.checked); }} /> Create
               groups that don't exist on an instance
             </label>
           </>
         )}
         {def.hasEnabled && (
           <label className="inline">
-            <input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} /> Enabled
+            <input type="checkbox" checked={enabled} onChange={(e) => { setEnabled(e.target.checked); }} /> Enabled
           </label>
         )}
         <InstancePicker value={targets} onChange={setTargets} />
         <ErrorBox error={error} />
         <div className="row gap end">
-          <button onClick={onClose}>Cancel</button>
-          <button className="primary" disabled={busy || !items.trim()} onClick={() => void submit()}>
+          <button type="button" onClick={onClose}>Cancel</button>
+          <button type="button" className="primary" disabled={busy || !items.trim()} onClick={() => void submit()}>
             {busy ? 'Applying…' : 'Apply'}
           </button>
         </div>
@@ -468,7 +497,7 @@ function SyncDialog({
   onDone: (r: Results | undefined) => Promise<void>;
 }) {
   const instances = useInstances();
-  const def = DEFS[kind];
+  const def = defOf(kind);
   const [source, setSource] = useState(instances[0]?.name ?? '');
   const [targets, setTargets] = useState<string[]>([]);
   const { busy, error, run } = useBusy();
@@ -481,8 +510,8 @@ function SyncDialog({
     let update = 0;
     let remove = 0;
     for (const r of rows) {
-      const s = r.entries[source];
-      const cur = r.entries[t];
+      const s = own(r.entries, source);
+      const cur = own(r.entries, t);
       if (s && !cur) add++;
       else if (!s && cur) remove++;
       else if (s && cur && JSON.stringify(cleanEntry(kind, s)) !== JSON.stringify(cleanEntry(kind, cur))) update++;
@@ -499,7 +528,7 @@ function SyncDialog({
         </p>
         <label>
           Source instance
-          <select value={source} onChange={(e) => setSource(e.target.value)}>
+          <select value={source} onChange={(e) => { setSource(e.target.value); }}>
             {instances.map((i) => (
               <option key={i.name}>{i.name}</option>
             ))}
@@ -528,8 +557,8 @@ function SyncDialog({
         </table>
         <ErrorBox error={error} />
         <div className="row gap end">
-          <button onClick={onClose}>Cancel</button>
-          <button
+          <button type="button" onClick={onClose}>Cancel</button>
+          <button type="button"
             className="primary"
             disabled={busy || targetNames.length === 0}
             onClick={() =>
@@ -557,7 +586,7 @@ function DeleteDialog({
   onClose: () => void;
   onDone: (r: Results | undefined) => Promise<void>;
 }) {
-  const def = DEFS[kind];
+  const def = defOf(kind);
   const [targets, setTargets] = useState<string[]>([]);
   const { busy, error, run } = useBusy();
   return (
@@ -572,8 +601,8 @@ function DeleteDialog({
         <InstancePicker value={targets} onChange={setTargets} label="Delete from" />
         <ErrorBox error={error} />
         <div className="row gap end">
-          <button onClick={onClose}>Cancel</button>
-          <button
+          <button type="button" onClick={onClose}>Cancel</button>
+          <button type="button"
             className="danger"
             disabled={busy}
             onClick={() =>
@@ -589,7 +618,7 @@ function DeleteDialog({
 }
 
 export function GravityRunner({ onClose, autoStart = false }: { onClose: () => void; autoStart?: boolean }) {
-  const [lines, setLines] = useState<{ instance: string; line: string; cls?: string }[]>([]);
+  const [lines, setLines] = useState<{ seq: number; instance: string; line: string; cls?: string }[]>([]);
   const [running, setRunning] = useState(false);
   const [started, setStarted] = useState(false);
   const [targets, setTargets] = useState<string[]>([]);
@@ -605,24 +634,32 @@ export function GravityRunner({ onClose, autoStart = false }: { onClose: () => v
         setLines((prev) => [
           ...prev,
           o.done
-            ? { instance: o.instance, line: o.ok ? '✓ finished' : `✗ ${o.error ?? 'failed'}`, cls: o.ok ? 'ok' : 'bad' }
-            : { instance: o.instance, line: o.line ?? '' },
+            ? {
+                seq: prev.length,
+                instance: o.instance,
+                line: o.ok ? '✓ finished' : `✗ ${o.error ?? 'failed'}`,
+                cls: o.ok ? 'ok' : 'bad',
+              }
+            : { seq: prev.length, instance: o.instance, line: o.line ?? '' },
         ]);
       })
     );
     setRunning(false);
   }, [run, targets]);
 
+  const autoStarted = useRef(false);
   useEffect(() => {
-    if (autoStart) void start();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+    if (autoStart && !autoStarted.current) {
+      autoStarted.current = true;
+      void start();
+    }
+  }, [autoStart, start]);
 
   return (
     <div className="card gravity">
       <div className="row between">
         <strong>Update gravity</strong>
-        <button className="link" onClick={onClose} disabled={running} aria-label="Close">
+        <button type="button" className="link" onClick={onClose} disabled={running} aria-label="Close">
           ✕
         </button>
       </div>
@@ -633,7 +670,7 @@ export function GravityRunner({ onClose, autoStart = false }: { onClose: () => v
           </p>
           <div className="row gap">
             <InstancePicker value={targets} onChange={setTargets} label="Instances" />
-            <button className="primary" onClick={() => void start()}>
+            <button type="button" className="primary" onClick={() => void start()}>
               Run gravity
             </button>
           </div>
@@ -642,8 +679,8 @@ export function GravityRunner({ onClose, autoStart = false }: { onClose: () => v
       <ErrorBox error={error} />
       {started && (
         <pre className="log">
-          {lines.map((l, idx) => (
-            <div key={idx} className={l.cls}>
+          {lines.map((l) => (
+            <div key={l.seq} className={l.cls}>
               <b>[{l.instance}]</b> {l.line}
             </div>
           ))}

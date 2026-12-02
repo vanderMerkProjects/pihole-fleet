@@ -6,7 +6,7 @@ import { ErrorBox, useBusy } from '../components';
 export function Activity() {
   const [entries, setEntries] = useState<AuditEntry[] | null>(null);
   const { busy, error, run } = useBusy();
-  const load = useCallback(() => run(async () => setEntries(await getJson<AuditEntry[]>('/api/audit'))), [run]);
+  const load = useCallback(() => run(async () => { setEntries(await getJson<AuditEntry[]>('/api/audit')); }), [run]);
 
   useEffect(() => {
     void load();
@@ -16,7 +16,7 @@ export function Activity() {
     <>
       <header className="page-head">
         <h1>Activity</h1>
-        <button onClick={() => void load()} disabled={busy}>
+        <button type="button" onClick={() => void load()} disabled={busy}>
           Refresh
         </button>
       </header>

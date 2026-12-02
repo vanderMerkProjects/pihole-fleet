@@ -43,13 +43,13 @@ beforeAll(async () => {
     res.status(502).type('text/html').send('<html>Bad gateway</html>');
   });
   await new Promise<void>((resolve) => {
-    server = app.listen(0, '127.0.0.1', () => resolve());
+    server = app.listen(0, '127.0.0.1', () => { resolve(); });
   });
   url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 });
 
 afterAll(() => {
-  server?.close();
+  server.close();
 });
 
 const make = (over: Partial<{ insecureTls: boolean; timeoutMs: number }> = {}) =>
@@ -110,6 +110,6 @@ describe('Fleet.runSequential', () => {
     };
     const [a, b] = await Promise.all([fleet.runSequential(step), fleet.runSequential(step)]);
     expect(maxActive).toBe(1);
-    expect([...(a ?? []), ...(b ?? [])].every((r) => r.ok)).toBe(true);
+    expect([...a, ...b].every((r) => r.ok)).toBe(true);
   });
 });

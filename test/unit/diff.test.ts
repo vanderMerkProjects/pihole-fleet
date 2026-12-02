@@ -165,3 +165,27 @@ describe('dns record grouping', () => {
     ]);
   });
 });
+
+describe('input helpers', () => {
+  it('strips ANSI escapes and carriage returns from gravity output', async () => {
+    const { stripAnsi } = await import('../../src/server/routes/overview.js');
+    const esc = String.fromCharCode(27);
+    expect(stripAnsi(`${esc}[1;32m  [✓] Done${esc}[0m\r`)).toBe('  [✓] Done');
+  });
+
+  it('validates hostnames label by label', async () => {
+    const { validHostname } = await import('../../src/server/routes/dns.js');
+    expect(validHostname('nas.lan')).toBe(true);
+    expect(validHostname('nas.lan.')).toBe(true);
+    expect(validHostname('_srv.example')).toBe(true);
+    expect(validHostname('-bad.lan')).toBe(false);
+    expect(validHostname('a..b')).toBe(false);
+    expect(validHostname('x'.repeat(64))).toBe(false);
+    expect(validHostname('not an ip')).toBe(false);
+  });
+
+  it('refuses prototype keys when nesting setting paths', () => {
+    expect(() => nestPath('__proto__.polluted', true)).toThrow();
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+  });
+});

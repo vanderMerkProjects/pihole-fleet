@@ -73,7 +73,7 @@ beforeAll(async () => {
   const cfg = loadConfig({ PIHOLE_INSTANCES: INSTANCES, AUTH_DISABLED: 'true' });
   const { app } = createApp(cfg);
   await new Promise<void>((resolve) => {
-    server = app.listen(0, '127.0.0.1', () => resolve());
+    server = app.listen(0, '127.0.0.1', () => { resolve(); });
   });
   base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   const me = await fetch(`${base}/auth/me`);
@@ -83,7 +83,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await cleanup().catch(() => undefined);
-  server?.close();
+  server.close();
   await Promise.all([A.logout(), B.logout()]);
 });
 

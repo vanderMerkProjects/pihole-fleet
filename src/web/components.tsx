@@ -21,7 +21,7 @@ export function ResultsPanel({
     <div className={`results ${allOk ? 'ok' : 'bad'}`} role="status">
       <div className="results-head">
         <strong>{title}</strong>
-        <button className="link" onClick={onClose} aria-label="Dismiss">
+        <button type="button" className="link" onClick={onClose} aria-label="Dismiss">
           ✕
         </button>
       </div>
@@ -35,7 +35,7 @@ export function ResultsPanel({
         ))}
       </ul>
       {(failed.length > 0 || skipped.length > 0) && onRetryFailed && (
-        <button onClick={() => onRetryFailed([...failed, ...skipped])}>
+        <button type="button" onClick={() => { onRetryFailed([...failed, ...skipped]); }}>
           Retry on {[...failed, ...skipped].join(', ')}
         </button>
       )}
@@ -107,7 +107,7 @@ export function InstancePicker({
       <legend>{label}</legend>
       {instances.map((i) => (
         <label key={i.name}>
-          <input type="checkbox" checked={all || value.includes(i.name)} onChange={() => toggle(i.name)} />
+          <input type="checkbox" checked={all || value.includes(i.name)} onChange={() => { toggle(i.name); }} />
           {i.name}
         </label>
       ))}
@@ -123,7 +123,7 @@ export function Modal({ title, children, onClose }: { title: string; children: R
   }, [onClose]);
   // Escape closes the dialog; focus moves into it on open and back on close.
   useEffect(() => {
-    const previous = document.activeElement as HTMLElement | null;
+    const opener = document.activeElement;
     dialog.current?.focus();
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') close.current();
@@ -131,23 +131,15 @@ export function Modal({ title, children, onClose }: { title: string; children: R
     document.addEventListener('keydown', onKey);
     return () => {
       document.removeEventListener('keydown', onKey);
-      previous?.focus?.();
+      if (opener instanceof HTMLElement) opener.focus();
     };
   }, []);
   return (
-    <div className="modal-backdrop" onMouseDown={onClose}>
-      <div
-        className="modal"
-        role="dialog"
-        aria-modal="true"
-        aria-label={title}
-        tabIndex={-1}
-        ref={dialog}
-        onMouseDown={(e) => e.stopPropagation()}
-      >
+    <div className="modal-backdrop">
+      <div className="modal" role="dialog" aria-modal="true" aria-label={title} tabIndex={-1} ref={dialog}>
         <div className="modal-head">
           <h2>{title}</h2>
-          <button className="link" onClick={onClose} aria-label="Close">
+          <button type="button" className="link" onClick={onClose} aria-label="Close">
             ✕
           </button>
         </div>
@@ -189,4 +181,16 @@ export function timeAgo(epochSeconds: number | null | undefined): string {
 export function StatusBadge({ status }: { status: 'same' | 'missing' | 'differs' }) {
   const label = status === 'same' ? 'in sync' : status === 'missing' ? 'missing' : 'differs';
   return <span className={`badge ${status}`}>{label}</span>;
+}
+
+// Inline copy of favicon.svg (decorative).
+export function Logo({ size }: { size: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 32 32" aria-hidden="true" focusable="false">
+      <rect width="32" height="32" rx="7" fill="#1f6f5c" />
+      <circle cx="11" cy="16" r="4" fill="#fff" />
+      <circle cx="21" cy="11" r="3" fill="#bfe8dc" />
+      <circle cx="21" cy="21" r="3" fill="#bfe8dc" />
+    </svg>
+  );
 }

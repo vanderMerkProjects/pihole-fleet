@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { NavLink, Navigate, Route, Routes, useNavigate } from 'react-router-dom';
 import type { MeResponse } from '../shared/types.js';
 import { fetchMe, getJson, postJson } from './api';
+import { Logo } from './components';
 import { type Instance, InstancesContext } from './instances';
 import { Activity } from './pages/Activity';
 import { Dashboard } from './pages/Dashboard';
@@ -25,12 +26,12 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    refresh().catch(() => setMe(NO_METHODS));
+    refresh().catch(() => { setMe(NO_METHODS); });
     const onUnauthorized = () => {
       void refresh();
     };
     window.addEventListener('pf:unauthorized', onUnauthorized);
-    return () => window.removeEventListener('pf:unauthorized', onUnauthorized);
+    return () => { window.removeEventListener('pf:unauthorized', onUnauthorized); };
   }, [refresh]);
 
   if (!me) return <div className="splash">Loading…</div>;
@@ -55,7 +56,7 @@ export function App() {
       <div className="shell">
         <aside className="sidebar">
           <div className="brand">
-            <img src="/favicon.svg" alt="" width={26} height={26} />
+            <Logo size={26} />
             <span>Pi-hole Fleet</span>
           </div>
           <nav>
@@ -76,7 +77,7 @@ export function App() {
           <div className="who">
             <span title={`Signed in via ${me.method ?? ''}`}>{me.user}</span>
             {me.method !== 'cfaccess' && me.method !== 'none' && (
-              <button className="link" onClick={() => void logout()}>
+              <button type="button" className="link" onClick={() => void logout()}>
                 Sign out
               </button>
             )}

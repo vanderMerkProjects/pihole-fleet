@@ -13,7 +13,7 @@
     "build": "tsc -p tsconfig.server.json && vite build",
     "start": "node dist/server/index.js",
     "hash-password": "node dist/server/hash-password.js",
-    "lint": "eslint .",
+    "lint": "eslint . && biome lint",
     "typecheck": "tsc -p tsconfig.server.json --noEmit && tsc -p tsconfig.web.json --noEmit && tsc -p tsconfig.test.json --noEmit",
     "test": "vitest run test/unit",
     "test:integration": "vitest run test/integration --no-file-parallelism",
@@ -31,6 +31,7 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@biomejs/biome": "^2.6.9",
     "@eslint/js": "^10.0.1",
     "@types/cookie-parser": "^1.4.10",
     "@types/express": "^5.0.6",
@@ -41,6 +42,7 @@
     "concurrently": "^10.1.0",
     "eslint": "^10.16.0",
     "eslint-plugin-react-hooks": "^7.1.1",
+    "eslint-plugin-security": "^4.2.1",
     "globals": "^17.15.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",

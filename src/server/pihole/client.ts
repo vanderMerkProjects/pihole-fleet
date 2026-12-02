@@ -99,9 +99,9 @@ export class PiholeClient {
     init: { method: string; headers?: Record<string, string>; body?: string; timeoutMs?: number }
   ): Promise<{ res: Response; done: () => void; signal: AbortSignal }> {
     const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), init.timeoutMs ?? this.timeoutMs);
-    timer.unref?.();
-    const done = () => clearTimeout(timer);
+    const timer = setTimeout(() => { ctrl.abort(); }, init.timeoutMs ?? this.timeoutMs);
+    timer.unref();
+    const done = () => { clearTimeout(timer); };
     try {
       // undici's own fetch, so a custom dispatcher (insecureTls) matches the
       // undici version that runs the request.
@@ -292,7 +292,7 @@ export class PiholeClient {
   // ── Domains ───────────────────────────────────────────────────────────────
 
   async getDomains(): Promise<PiDomain[]> {
-    const r = await this.get<{ domains: PiDomain[] }>('/domains');
+    const r = await this.get<{ domains?: PiDomain[] }>('/domains');
     return r.domains ?? [];
   }
 
@@ -324,7 +324,7 @@ export class PiholeClient {
   // ── Adlists ───────────────────────────────────────────────────────────────
 
   async getLists(): Promise<PiList[]> {
-    const r = await this.get<{ lists: PiList[] }>('/lists');
+    const r = await this.get<{ lists?: PiList[] }>('/lists');
     return r.lists ?? [];
   }
 
@@ -350,7 +350,7 @@ export class PiholeClient {
   // ── Groups ────────────────────────────────────────────────────────────────
 
   async getGroups(): Promise<PiGroup[]> {
-    const r = await this.get<{ groups: PiGroup[] }>('/groups');
+    const r = await this.get<{ groups?: PiGroup[] }>('/groups');
     return r.groups ?? [];
   }
 
@@ -369,7 +369,7 @@ export class PiholeClient {
   // ── Clients ───────────────────────────────────────────────────────────────
 
   async getClients(): Promise<PiClient[]> {
-    const r = await this.get<{ clients: PiClient[] }>('/clients');
+    const r = await this.get<{ clients?: PiClient[] }>('/clients');
     return r.clients ?? [];
   }
 

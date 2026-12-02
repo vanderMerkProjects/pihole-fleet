@@ -9,7 +9,7 @@ import type { AppConfig } from '../config.js';
 import type { MeResponse } from '../../shared/types.js';
 import { CfAccessVerifier } from './cfaccess.js';
 import { LocalAuth } from './local.js';
-import { OidcAuth } from './oidc.js';
+import { OidcAuth, OidcDeniedError } from './oidc.js';
 import { OIDC_COOKIE, safeEqual, type Session, SessionManager } from './session.js';
 
 declare module 'express-serve-static-core' {
@@ -167,7 +167,11 @@ export class Auth {
           { state: start.state, nonce: start.nonce, verifier: start.verifier },
           10 * 60_000
         );
-        res.redirect(start.url);
+        // The target is the identity provider's authorization endpoint from
+        // OIDC discovery (never request input); only http(s) is allowed.
+        const target = new URL(start.url);
+        if (target.protocol !== 'https:' && target.protocol !== 'http:') throw new Error('Unexpected authorization URL');
+        res.location(target.href).status(302).end();
       } catch (err) {
         next(err);
       }
@@ -184,7 +188,7 @@ export class Auth {
       );
       res.clearCookie(OIDC_COOKIE, { path: '/' });
       if (!pending) {
-        res.redirect('/login?error=' + encodeURIComponent('Sign-in expired, please try again.'));
+        res.redirect('/login?error=expired');
         return;
       }
       try {
@@ -194,8 +198,11 @@ export class Auth {
         audit(user, 'login', 'oidc');
         res.redirect('/');
       } catch (err) {
-        const msg = err instanceof Error ? err.message : 'Sign-in failed';
-        res.redirect('/login?error=' + encodeURIComponent(msg));
+        // Details go to the log; the login page shows a fixed message per code.
+        const denied = err instanceof OidcDeniedError;
+        console.warn(`OIDC sign-in failed: ${err instanceof Error ? err.message : String(err)}`);
+        if (denied) res.redirect('/login?error=denied');
+        else res.redirect('/login?error=failed');
       }
     });
 

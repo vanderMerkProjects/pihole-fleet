@@ -51,14 +51,14 @@ export const wrap =
 
 // Runs `fn` over items with at most `limit` in flight.
 export async function mapLimit<T, R>(items: T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
-  const out: R[] = new Array<R>(items.length);
-  let next = 0;
+  const results = new Map<number, R>();
+  const queue = items.entries();
   const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
-    while (next < items.length) {
-      const idx = next++;
-      out[idx] = await fn(items[idx] as T);
+    for (let n = queue.next(); !n.done; n = queue.next()) {
+      const [idx, item] = n.value;
+      results.set(idx, await fn(item));
     }
   });
   await Promise.all(workers);
-  return out;
+  return items.map((_, idx) => results.get(idx) as R);
 }

@@ -23,6 +23,7 @@ import {
   normalizeList,
 } from '../fleet/diff.js';
 import { errorResult } from '../fleet/fleet.js';
+import { field } from '../../shared/safe.js';
 import type { PiholeClient } from '../pihole/client.js';
 import { checkInstances, type Ctx, instancesSchema, mapLimit, parseBody, userOf, wrap } from './context.js';
 
@@ -164,7 +165,7 @@ async function applyOnInstance<E extends object>(
   const failures: string[] = [];
   await mapLimit(entries, 4, async (e) => {
     const existing = current?.get(a.keyOf(e));
-    if (existing && a.compareFields.every((f) => JSON.stringify(existing[f]) === JSON.stringify(e[f]))) {
+    if (existing && a.compareFields.every((f) => JSON.stringify(field(existing, f)) === JSON.stringify(field(e, f)))) {
       stats.unchanged++;
       return;
     }

@@ -4,23 +4,36 @@
 import { isIP } from 'node:net';
 import express, { type Router } from 'express';
 import { z } from 'zod';
+import { own } from '../../shared/safe.js';
 import type { DnsRecordEntry } from '../../shared/types.js';
 import { buildMatrix, parseCnameRecord, parseHostRecord } from '../fleet/diff.js';
 import type { PiholeClient } from '../pihole/client.js';
 import { checkInstances, type Ctx, instancesSchema, parseBody, userOf, wrap } from './context.js';
 
-const HOSTNAME = /^(?=.{1,253}$)[A-Za-z0-9_](?:[A-Za-z0-9_-]{0,62})(?:\.[A-Za-z0-9_](?:[A-Za-z0-9_-]{0,62}))*\.?$/;
+const LABEL = /^[A-Za-z0-9_][A-Za-z0-9_-]{0,62}$/;
+
+// Hostname check without nested regex quantifiers: split into labels and
+// test each one (1–63 chars, letters/digits/_/-, no leading hyphen).
+export function validHostname(name: string): boolean {
+  const n = name.endsWith('.') ? name.slice(0, -1) : name;
+  if (n.length === 0 || n.length > 253) return false;
+  return n.split('.').every((label) => LABEL.test(label));
+}
 
 function validHost(raw: string): boolean {
-  const [ip, ...names] = raw.trim().split(/\s+/);
-  return Boolean(ip && isIP(ip) && names.length > 0 && names.every((n) => HOSTNAME.test(n)));
+  const parts = raw.trim().split(/\s+/);
+  const ip = parts.at(0) ?? '';
+  const names = parts.slice(1);
+  return isIP(ip) !== 0 && names.length > 0 && names.every(validHostname);
 }
 
 function validCname(raw: string): boolean {
   const parts = raw.split(',');
   if (parts.length < 2 || parts.length > 3) return false;
-  const [alias = '', target = '', ttl] = parts;
-  return HOSTNAME.test(alias) && HOSTNAME.test(target) && (ttl === undefined || /^\d+$/.test(ttl));
+  const ttl = parts.at(2);
+  return (
+    validHostname(parts.at(0) ?? '') && validHostname(parts.at(1) ?? '') && (ttl === undefined || /^\d+$/.test(ttl))
+  );
 }
 
 const KINDS = {
@@ -39,12 +52,16 @@ const KINDS = {
 } as const;
 type Kind = keyof typeof KINDS;
 
+function kindDef(kind: Kind) {
+  return kind === 'hosts' ? KINDS.hosts : KINDS.cname;
+}
+
 async function readRecords(c: PiholeClient, kind: Kind): Promise<DnsRecordEntry[]> {
-  const k = KINDS[kind];
+  const k = kindDef(kind);
   const r = await c.getConfigElement<Record<string, unknown>>(k.path);
   // GET /config/dns/hosts returns { config: { dns: { hosts: [...] } } }
   let node: unknown = r.config;
-  for (const part of k.path.split('.')) node = (node as Record<string, unknown> | undefined)?.[part];
+  for (const part of k.path.split('.')) node = own(node as Record<string, unknown> | undefined, part);
   return (Array.isArray(node) ? node : []).map((s) => k.parse(String(s)));
 }
 
@@ -63,7 +80,7 @@ export function groupRecords(records: DnsRecordEntry[]): DnsRecordEntry[] {
 // missing lines are added first, then lines for that name that aren't wanted
 // are removed — so a failed add never leaves a name without its old record.
 async function applyRecords(c: PiholeClient, kind: Kind, records: DnsRecordEntry[]) {
-  const k = KINDS[kind];
+  const k = kindDef(kind);
   const current = await readRecords(c, kind);
   const wanted = new Map<string, Set<string>>();
   for (const r of records) wanted.set(r.key, (wanted.get(r.key) ?? new Set()).add(k.normalize(r.raw)));
@@ -87,7 +104,7 @@ async function applyRecords(c: PiholeClient, kind: Kind, records: DnsRecordEntry
 }
 
 async function deleteKeys(c: PiholeClient, kind: Kind, keys: Set<string>) {
-  const k = KINDS[kind];
+  const k = kindDef(kind);
   const current = await readRecords(c, kind);
   let deleted = 0;
   for (const cur of current.filter((r) => keys.has(r.key))) {
@@ -101,7 +118,7 @@ export function dnsRouter(ctx: Ctx): Router {
   const r = express.Router();
 
   for (const kind of Object.keys(KINDS) as Kind[]) {
-    const k = KINDS[kind];
+    const k = kindDef(kind);
 
     r.get(`/dns/${kind}`, wrap(async (_req, res) => {
       const data: Record<string, DnsRecordEntry[]> = {};

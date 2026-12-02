@@ -1,0 +1,23 @@
+{
+	"$schema": "./node_modules/@biomejs/biome/configuration_schema.json",
+	"files": { "includes": ["src/**", "test/**"] },
+	"formatter": { "enabled": false },
+	"assist": { "enabled": false },
+	"linter": {
+		"enabled": true,
+		"rules": {
+			"preset": "none",
+			"a11y": {
+				"useButtonType": "error",
+				"noLabelWithoutControl": "error",
+				"noStaticElementInteractions": "error"
+			},
+			"correctness": { "useExhaustiveDependencies": "error" },
+			"performance": { "noImgElement": "error" },
+			"suspicious": {
+				"noArrayIndexKey": "error",
+				"noControlCharactersInRegex": "error"
+			}
+		}
+	}
+}

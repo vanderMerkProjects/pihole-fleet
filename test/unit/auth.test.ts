@@ -46,7 +46,7 @@ beforeAll(async () => {
 });
 
 afterAll(() => {
-  fake?.close();
+  fake.close();
 });
 
 class Client {
@@ -84,7 +84,7 @@ describe('local login', () => {
     }));
   });
   afterAll(() => {
-    server?.close();
+    server.close();
   });
 
   it('rejects API calls without a session', async () => {
@@ -166,7 +166,7 @@ describe('Cloudflare Access', () => {
     ({ server, url } = await startApp({ CF_ACCESS_TEAM_DOMAIN: 'team', CF_ACCESS_AUD: 'the-aud' }, { cfJwks: jwks }));
   });
   afterAll(() => {
-    server?.close();
+    server.close();
   });
 
   it('accepts a valid Access JWT', async () => {
