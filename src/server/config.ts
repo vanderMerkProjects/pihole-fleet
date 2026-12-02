@@ -140,6 +140,15 @@ function secretEnv(env: NodeJS.ProcessEnv, name: string): string | undefined {
   return undefined;
 }
 
+// Docker Compose (and Portainer, which passes stack variables as an env file)
+// treat `$` as a variable reference, so an argon2 hash must be written with
+// every `$` doubled there. Accept that form everywhere, e.g. also with
+// `docker run -e`, by undoing the doubling.
+export function normalizePasswordHash(v: string | undefined): string | undefined {
+  if (!v) return v;
+  return v.startsWith('$$') ? v.replaceAll('$$', '$') : v;
+}
+
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   let fileCfg: z.infer<typeof yamlSchema> = {};
   if (env.CONFIG_FILE) {
@@ -175,7 +184,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     ...list(env.SETTINGS_DIFF_IGNORE),
   ];
 
-  const passwordHash = secretEnv(env, 'ADMIN_PASSWORD_HASH');
+  const passwordHash = normalizePasswordHash(secretEnv(env, 'ADMIN_PASSWORD_HASH'));
   const oidcIssuer = env.OIDC_ISSUER;
   const oidcClientId = env.OIDC_CLIENT_ID;
   const cfTeam = env.CF_ACCESS_TEAM_DOMAIN;

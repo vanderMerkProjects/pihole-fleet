@@ -100,7 +100,7 @@ also accept a `_FILE` variant, for example `SESSION_SECRET_FILE` or
 | `BASE_URL` | The public URL. Used for the OIDC redirect; an `https://` URL also turns on `Secure` cookies. |
 | `PORT` | The listen port (default `8080`). |
 | `SESSION_SECRET` | Required for local and OIDC login; at least 32 characters. |
-| `ADMIN_USERNAME`, `ADMIN_PASSWORD_HASH` | Local login. `ADMIN_PASSWORD_HASH` is an argon2id hash from `hash-password.js`. |
+| `ADMIN_USERNAME`, `ADMIN_PASSWORD_HASH` | Local login. `ADMIN_PASSWORD_HASH` is an argon2id hash from `hash-password.js`. In Docker Compose files and Portainer stack variables, double every `$` (`$$argon2id$$…`); `hash-password.js` prints that form too. |
 | `OIDC_ISSUER`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET` | OIDC SSO. Register the redirect URI `<BASE_URL>/auth/oidc/callback`. |
 | `OIDC_ALLOWED_EMAILS`, `OIDC_ALLOWED_GROUPS`, `OIDC_GROUPS_CLAIM` | Restrict SSO logins. |
 | `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD` | Cloudflare Access JWT verification. |

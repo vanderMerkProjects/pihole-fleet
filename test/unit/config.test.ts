@@ -40,6 +40,13 @@ settingsDiff:
     expect(cfg.settingsDiff.ignore).toContain('dns.interface');
   });
 
+  it('accepts an argon2 hash with doubled $ (Compose / Portainer form)', () => {
+    const phc = '$argon2id$v=19$m=19456,t=2,p=1$c2FsdA$aGFzaA';
+    const doubled = phc.replaceAll('$', '$$$$');
+    expect(loadConfig({ ADMIN_PASSWORD_HASH: doubled }).auth.local?.passwordHash).toBe(phc);
+    expect(loadConfig({ ADMIN_PASSWORD_HASH: phc }).auth.local?.passwordHash).toBe(phc);
+  });
+
   it('fails closed when no auth method is configured', () => {
     const cfg = loadConfig({ PIHOLE_INSTANCES: 'a|http://a|' });
     expect(validateConfig(cfg).join(' ')).toMatch(/No authentication configured/);

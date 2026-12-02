@@ -22,4 +22,8 @@ if (password.length < 8) {
   console.error('Use at least 8 characters.');
   process.exit(1);
 }
-console.log(await hash(password));
+const phc = await hash(password);
+console.error('ADMIN_PASSWORD_HASH (plain environment variable, Docker secret file, YAML):');
+console.log(phc);
+console.error('ADMIN_PASSWORD_HASH for Docker Compose / Portainer stack variables (every $ doubled):');
+console.log(phc.replaceAll('$', '$$$$'));
