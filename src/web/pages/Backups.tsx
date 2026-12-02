@@ -19,6 +19,7 @@ import {
   useBusy,
 } from '../components';
 import { useInstances } from '../instances';
+import { latestOnly } from '../latest';
 
 function size(bytes: number): string {
   if (bytes < 1024) return `${String(bytes)} B`;
@@ -43,9 +44,14 @@ export function Backups() {
   const [dests, setDests] = useState<string[] | null>(null);
   const { busy, error, run } = useBusy();
 
+  // Only the newest load's answer is shown, so a refresh pending before a
+  // write can't overwrite the reload after it.
+  const [startLoad] = useState(latestOnly);
   const load = useCallback(async () => {
-    setOverview(await getJson<BackupsOverview>('/api/backups'));
-  }, []);
+    const latest = startLoad();
+    const o = await getJson<BackupsOverview>('/api/backups');
+    if (latest()) setOverview(o);
+  }, [startLoad]);
   useEffect(() => {
     void run(load);
   }, [load, run]);

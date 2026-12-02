@@ -12,6 +12,7 @@ import {
 import { getJson, postJson } from '../api';
 import { ErrorBox, InstancePicker, Modal, noneSelected, type Selection, useBusy } from '../components';
 import { useInstances } from '../instances';
+import { latestOnly } from '../latest';
 
 type Draft = Omit<SyncJob, 'id'>;
 
@@ -160,9 +161,14 @@ export function Sync() {
   const [history, setHistory] = useState<{ job: SyncJobView; runs: SyncRun[] } | null>(null);
   const { busy, error, run } = useBusy();
 
+  // Only the newest load's answer is shown, so a refresh pending before a
+  // write can't overwrite the reload after it.
+  const [startLoad] = useState(latestOnly);
   const load = useCallback(async () => {
-    setOverview(await getJson<SyncOverview>('/api/sync'));
-  }, []);
+    const latest = startLoad();
+    const o = await getJson<SyncOverview>('/api/sync');
+    if (latest()) setOverview(o);
+  }, [startLoad]);
 
   useEffect(() => {
     void run(load);

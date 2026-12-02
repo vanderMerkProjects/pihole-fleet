@@ -6,12 +6,13 @@
 //  - webdav: Nextcloud, ownCloud, most NAS boxes, rclone, …
 
 import { randomBytes } from 'node:crypto';
-import { chmod, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { AwsV4Signer } from 'aws4fetch';
 import { XMLParser } from 'fast-xml-parser';
 import { Agent, type Dispatcher, fetch as undiciFetch } from 'undici';
 import { parseName } from './naming.js';
+import { replaceFile } from '../fsutil.js';
 
 export interface StoredBackup {
   name: string;
@@ -97,8 +98,7 @@ export class LocalDestination implements Destination {
       // Archives contain password hashes: owner-only.
       // eslint-disable-next-line security/detect-non-literal-fs-filename -- configured backup dir + validated name
       await writeFile(tmp, data, { mode: 0o600 });
-      // eslint-disable-next-line security/detect-non-literal-fs-filename -- configured backup dir + validated name
-      await rename(tmp, target);
+      await replaceFile(tmp, target);
     } catch (err) {
       await rm(tmp, { force: true });
       throw err;

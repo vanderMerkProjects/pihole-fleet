@@ -6,8 +6,9 @@
 // directory.
 
 import { randomBytes } from 'node:crypto';
-import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { replaceFile } from './fsutil.js';
 
 const NAME = /^[a-z0-9][a-z0-9._-]{0,127}$/;
 
@@ -62,8 +63,7 @@ export class Store {
       try {
         // eslint-disable-next-line security/detect-non-literal-fs-filename -- validated name inside DATA_DIR
         await writeFile(tmp, text, 'utf8');
-        // eslint-disable-next-line security/detect-non-literal-fs-filename -- validated name inside DATA_DIR
-        await rename(tmp, target);
+        await replaceFile(tmp, target);
       } catch (err) {
         await rm(tmp, { force: true });
         throw err;
