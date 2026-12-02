@@ -31,12 +31,15 @@ const changeSchema = z
     message: 'Give either value or fromInstance',
   });
 
-const bodySchema = z.object({
+const previewSchema = z.object({
   changes: z.array(changeSchema).min(1).max(200),
   instances: instancesSchema,
-  // The preview the user approved: instance → [{path, from, to}]. When given,
-  // apply refuses to run if the current plan differs from it.
-  expected: z.record(z.string(), z.array(z.object({ path: z.string(), from: z.unknown(), to: z.unknown() }))).optional(),
+});
+
+// Apply must carry the preview the user approved (instance → [{path, from,
+// to}]); it refuses to run if the current plan differs from it.
+const applySchema = previewSchema.extend({
+  expected: z.record(z.string(), z.array(z.object({ path: z.string(), from: z.unknown(), to: z.unknown() }))),
 });
 
 function planKey(perInstance: Record<string, { path: string; from: unknown; to: unknown }[]>): string {
@@ -128,7 +131,7 @@ export function settingsRouter(ctx: Ctx): Router {
   };
 
   r.post('/settings/preview', wrap(async (req, res) => {
-    const body = parseBody(bodySchema, req, res);
+    const body = parseBody(previewSchema, req, res);
     if (!body) return;
     const sources = body.changes.map((c) => c.fromInstance).filter((s): s is string => Boolean(s));
     if (!checkInstances(ctx, [...(body.instances ?? []), ...sources], res)) return;
@@ -137,7 +140,7 @@ export function settingsRouter(ctx: Ctx): Router {
   }));
 
   r.post('/settings/apply', wrap(async (req, res) => {
-    const body = parseBody(bodySchema, req, res);
+    const body = parseBody(applySchema, req, res);
     if (!body) return;
     const sources = body.changes.map((c) => c.fromInstance).filter((s): s is string => Boolean(s));
     if (!checkInstances(ctx, [...(body.instances ?? []), ...sources], res)) return;
@@ -149,7 +152,7 @@ export function settingsRouter(ctx: Ctx): Router {
       if (p.problems.length) {
         return { status: 409, body: { error: 'Some changes cannot be applied', problems: p.problems } };
       }
-      if (body.expected && planKey(body.expected) !== planKey(p.perInstance)) {
+      if (planKey(body.expected) !== planKey(p.perInstance)) {
         return { status: 409, body: { error: 'The settings changed since the preview. Review the changes again.' } };
       }
       const plannedFor = (name: string) => own(p.perInstance, name) ?? [];

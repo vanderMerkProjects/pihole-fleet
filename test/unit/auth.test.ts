@@ -234,3 +234,33 @@ describe('login limiter', () => {
     expect(await auth.check('10.0.1.1', 'admin', 'right password')).toBe('rate_limited');
   });
 });
+
+describe('OIDC identity resolution', () => {
+  it('binds email verification to the claim set that carries the email', async () => {
+    const { resolveIdentity } = await import('../../src/server/auth/oidc.js');
+    // ID token email unverified; userinfo verifies a *different* address.
+    const conflicting = resolveIdentity(
+      { sub: 's1', email: 'allowed@example.com' },
+      { email: 'attacker@example.com', email_verified: true },
+      'groups'
+    );
+    expect(conflicting.verifiedEmail).toBeUndefined();
+    expect(conflicting.name).toBe('allowed@example.com');
+
+    // Same address verified by userinfo → accepted.
+    const same = resolveIdentity(
+      { sub: 's1', email: 'Me@Example.com' },
+      { email: 'me@example.com', email_verified: true },
+      'groups'
+    );
+    expect(same.verifiedEmail).toBe('me@example.com');
+
+    // ID token verifies its own email; groups fall back to userinfo.
+    const fromToken = resolveIdentity(
+      { sub: 's1', email: 'me@example.com', email_verified: true },
+      { groups: ['admins'] },
+      'groups'
+    );
+    expect(fromToken).toEqual({ name: 'me@example.com', verifiedEmail: 'me@example.com', groups: ['admins'] });
+  });
+});

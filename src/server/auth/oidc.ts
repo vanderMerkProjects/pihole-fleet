@@ -2,7 +2,47 @@
 // Authentik, Authelia, Keycloak, Google, Entra ID, …
 
 import * as client from 'openid-client';
+import { own } from '../../shared/safe.js';
 import type { OidcConfig } from '../config.js';
+
+const str = (v: unknown): string | undefined => (typeof v === 'string' && v ? v : undefined);
+
+// The email of a claim set, but only when that same claim set marks it
+// verified: a verification flag never vouches for an email from elsewhere.
+export function verifiedEmailOf(claims: Record<string, unknown>): string | undefined {
+  const email = str(claims.email)?.toLowerCase();
+  const verified = claims.email_verified === true || claims.email_verified === 'true';
+  return email && verified ? email : undefined;
+}
+
+function groupsOf(claims: Record<string, unknown>, claim: string): string[] | undefined {
+  const raw = own(claims, claim);
+  if (Array.isArray(raw)) return raw.map(String);
+  if (typeof raw === 'string') return [raw];
+  return undefined;
+}
+
+// Combines ID-token and userinfo claims. The ID token wins; userinfo only
+// fills gaps, and its verified email only counts if it is the same address
+// as the ID token's (or the ID token has none).
+export function resolveIdentity(
+  idClaims: Record<string, unknown>,
+  userinfo: Record<string, unknown>,
+  groupsClaim: string
+): { name?: string; verifiedEmail?: string; groups: string[] } {
+  const idEmail = str(idClaims.email)?.toLowerCase();
+  const infoEmail = str(userinfo.email)?.toLowerCase();
+  const sameAccount = !idEmail || !infoEmail || idEmail === infoEmail;
+  const verifiedEmail =
+    verifiedEmailOf(idClaims) ?? (sameAccount ? verifiedEmailOf(userinfo) : undefined);
+  const groups = groupsOf(idClaims, groupsClaim) ?? groupsOf(userinfo, groupsClaim) ?? [];
+  const name =
+    idEmail ??
+    (sameAccount ? infoEmail : undefined) ??
+    str(idClaims.preferred_username) ??
+    str(idClaims.sub);
+  return { name, verifiedEmail, groups };
+}
 
 // The account authenticated, but isn't on the allowlist.
 export class OidcDeniedError extends Error {}
@@ -61,28 +101,24 @@ export class OidcAuth {
       expectedNonce: pending.nonce,
       idTokenExpected: true,
     });
-    let claims: Record<string, unknown> = { ...(tokens.claims() ?? {}) };
-    const sub = typeof claims.sub === 'string' ? claims.sub : undefined;
-    if (sub && (claims.email === undefined || claims.email_verified === undefined || claims[this.cfg.groupsClaim] === undefined)) {
+    const idClaims: Record<string, unknown> = { ...(tokens.claims() ?? {}) };
+    const sub = typeof idClaims.sub === 'string' ? idClaims.sub : undefined;
+    let userinfo: Record<string, unknown> = {};
+    const needsUserinfo =
+      !verifiedEmailOf(idClaims) || own(idClaims, this.cfg.groupsClaim) === undefined || idClaims.email === undefined;
+    if (sub && needsUserinfo) {
       try {
-        const info = await client.fetchUserInfo(config, tokens.access_token, sub);
-        claims = { ...info, ...claims };
+        userinfo = { ...(await client.fetchUserInfo(config, tokens.access_token, sub)) };
       } catch {
         /* userinfo is optional */
       }
     }
-    const email = typeof claims.email === 'string' ? claims.email.toLowerCase() : undefined;
-    // Only a verified address may satisfy the email allowlist: some providers
-    // let users set an unverified email.
-    const verifiedEmail = claims.email_verified === true || claims.email_verified === 'true' ? email : undefined;
-    const rawGroups = claims[this.cfg.groupsClaim];
-    const groups = Array.isArray(rawGroups) ? rawGroups.map(String) : typeof rawGroups === 'string' ? [rawGroups] : [];
-    if (!this.isAllowed(verifiedEmail, groups)) {
+    const id = resolveIdentity(idClaims, userinfo, this.cfg.groupsClaim);
+    if (!this.isAllowed(id.verifiedEmail, id.groups)) {
       throw new OidcDeniedError('This account is not allowed to use this app.');
     }
-    const name = email ?? (typeof claims.preferred_username === 'string' ? claims.preferred_username : sub);
-    if (!name) throw new Error('The identity provider returned no usable user identity.');
-    return name;
+    if (!id.name) throw new Error('The identity provider returned no usable user identity.');
+    return id.name;
   }
 
   isAllowed(email: string | undefined, groups: string[]): boolean {

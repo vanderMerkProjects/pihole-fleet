@@ -269,9 +269,16 @@ describe('settings', () => {
     const res = await fetch(`${base}/api/settings/apply`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-csrf-token': csrf, cookie },
-      body: JSON.stringify({ changes: [{ path: 'webserver.api.pwhash', fromInstance: A.name }] }),
+      body: JSON.stringify({ changes: [{ path: 'webserver.api.pwhash', fromInstance: A.name }], expected: {} }),
     });
     expect(res.status).toBe(409);
+    // An apply without the approved preview is rejected outright.
+    const noPreview = await fetch(`${base}/api/settings/apply`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-csrf-token': csrf, cookie },
+      body: JSON.stringify({ changes: [{ path: 'dns.blockTTL', value: 5 }] }),
+    });
+    expect(noPreview.status).toBe(400);
     const envLocked = await api<{ problems: string[] }>('POST', '/api/settings/preview', {
       changes: [{ path: 'dns.upstreams', value: ['1.1.1.1'] }],
     });
