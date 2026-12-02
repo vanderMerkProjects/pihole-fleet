@@ -51,6 +51,9 @@ async function cleanup() {
     await c.deleteGroups(groups);
     const hosts = await c.getConfigElement<{ dns: { hosts: string[] } }>('dns.hosts');
     for (const h of hosts.config.dns.hosts.filter((x) => x.includes(T))) await c.deleteConfigArrayItem('dns.hosts', h);
+    const cnames = await c.getConfigElement<{ dns: { cnameRecords: string[] } }>('dns.cnameRecords');
+    const keep = cnames.config.dns.cnameRecords.filter((x) => !x.includes(T));
+    if (keep.length !== cnames.config.dns.cnameRecords.length) await c.patchConfig({ dns: { cnameRecords: keep } });
   }
 }
 
@@ -198,6 +201,21 @@ describe('local DNS', () => {
     const row = m.rows.find((r) => r.key === host);
     expect(row?.status).toBe('same');
     expect(row?.entries[B.name]?.value).toBe('192.168.50.10');
+  });
+});
+
+describe('local DNS (CNAME)', () => {
+  it('replaces a CNAME target in place on every instance', async () => {
+    const alias = `alias.${T}.lan`;
+    expectAllOk(await api<Results>('POST', '/api/dns/cname/apply', { records: [`${alias},one.${T}.lan`] }));
+    expectAllOk(await api<Results>('POST', '/api/dns/cname/apply', { records: [`${alias},two.${T}.lan,300`] }));
+    const row = (await api<Matrix<DnsRecordEntry>>('GET', '/api/dns/cname')).rows.find((r) => r.key === alias);
+    expect(row?.status).toBe('same');
+    expect(row?.entries[A.name]?.value).toBe(`two.${T}.lan,300`);
+    for (const c of [A, B]) {
+      const cfg = await c.getConfigElement<{ dns: { cnameRecords: string[] } }>('dns.cnameRecords');
+      expect(cfg.config.dns.cnameRecords.filter((x) => x.startsWith(`${alias},`))).toHaveLength(1);
+    }
   });
 });
 
