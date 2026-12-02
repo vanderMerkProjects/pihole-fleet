@@ -52,8 +52,13 @@ jobs:
       - uses: actions/checkout@v7.0.1
       - uses: docker/setup-qemu-action@v4.4.0
       - uses: docker/setup-buildx-action@v4.4.1
+      # Publish on pushes and tags, and for pull requests from branches of
+      # this repository (tagged pr-<n>, handy for test deployments). Pull
+      # requests from forks only build.
+      - id: publish
+        run: echo "enabled=${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}" >> "$GITHUB_OUTPUT"
       - uses: docker/login-action@v4.8.0
-        if: github.event_name != 'pull_request'
+        if: steps.publish.outputs.enabled == 'true'
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -73,7 +78,7 @@ jobs:
         with:
           context: .
           platforms: linux/amd64,linux/arm64
-          push: ${{ github.event_name != 'pull_request' }}
+          push: ${{ steps.publish.outputs.enabled == 'true' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha

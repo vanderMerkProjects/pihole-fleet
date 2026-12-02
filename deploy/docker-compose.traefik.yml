@@ -1,10 +1,16 @@
-# Build Pi-hole Fleet from source and publish it through an existing Traefik
-# (Docker provider). Works as a Portainer "stack from repository": point the
-# compose path at deploy/docker-compose.traefik.yml and set the variables
-# below as stack environment variables (Portainer doesn't ship a .env file
-# with repository stacks, so everything is passed by ${VAR} substitution).
+# Run Pi-hole Fleet behind an existing Traefik (Docker provider). Works as a
+# Portainer "stack from repository": compose path
+# deploy/docker-compose.traefik.yml, with the variables below set as stack
+# environment variables (Portainer doesn't ship a .env file with repository
+# stacks, so everything is passed by ${VAR} substitution).
 #
-# Traefik-related variables:
+# Image:
+#   PF_IMAGE               image to run (default: the latest release on GHCR).
+#                          Use a tag like :pr-<n> to test a pull request, or a
+#                          locally built image (see docker-compose.build.yml).
+#   PF_PULL_POLICY         compose pull_policy (default: always; use `missing`
+#                          or `never` for locally built images)
+# Traefik:
 #   PF_TRAEFIK_RULE        router rule, e.g. Host(`fleet.example.com`)
 #   TRAEFIK_NETWORK        the external network Traefik reaches services on
 #   TRAEFIK_ENTRYPOINT     TLS entrypoint name (default: websecure)
@@ -14,9 +20,8 @@
 
 services:
   app:
-    build:
-      context: ..
-    image: pihole-fleet:local
+    image: ${PF_IMAGE:-ghcr.io/vandermerkprojects/pihole-fleet:latest}
+    pull_policy: ${PF_PULL_POLICY:-always}
     restart: unless-stopped
     environment:
       - BASE_URL=${BASE_URL:-}

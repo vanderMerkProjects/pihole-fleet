@@ -1,0 +1,16 @@
+# Optional override: build the image from this repository instead of pulling
+# it. Use together with docker-compose.traefik.yml (`docker compose -f
+# docker-compose.traefik.yml -f docker-compose.build.yml up -d`, or Portainer's
+# "Additional paths"), and set PF_IMAGE to a local name such as
+# pihole-fleet:local with PF_PULL_POLICY=build.
+#
+# Building needs BuildKit on the Docker host. It doesn't work through a
+# Portainer *agent* environment (the agent can't relay BuildKit's HTTP/2
+# session: "failed to list workers ... frame too large"). There, build on the
+# host instead, e.g.
+#   docker build -t pihole-fleet:local https://github.com/vanderMerkProjects/pihole-fleet.git#main
+# and deploy with PF_IMAGE=pihole-fleet:local and PF_PULL_POLICY=never.
+services:
+  app:
+    build:
+      context: ..

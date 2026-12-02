@@ -62,13 +62,19 @@ docker run -d --name pihole-fleet -p 8080:8080 \
 Open http://localhost:8080. For Compose, see [`docker-compose.yml`](docker-compose.yml)
 and [`.env.example`](.env.example).
 
-### Behind Traefik, built from source (e.g. Portainer)
+### Behind Traefik (e.g. Portainer)
 
-[`deploy/docker-compose.traefik.yml`](deploy/docker-compose.traefik.yml) builds the image from the
-repository and publishes it through an existing Traefik with the Docker provider. In Portainer:
-*Stacks → Add stack → Repository*, compose path `deploy/docker-compose.traefik.yml`, then set the
-variables listed at the top of that file (router rule, Traefik network, cert resolver) plus the app
-settings from `.env.example` as stack environment variables.
+[`deploy/docker-compose.traefik.yml`](deploy/docker-compose.traefik.yml) runs the published image
+behind an existing Traefik with the Docker provider. In Portainer: *Stacks → Add stack → Repository*,
+compose path `deploy/docker-compose.traefik.yml`, then set the variables listed at the top of that
+file (image, router rule, Traefik network, cert resolver) plus the app settings from `.env.example`
+as stack environment variables.
+
+- Test a pull request with `PF_IMAGE=ghcr.io/vandermerkprojects/pihole-fleet:pr-<number>`.
+- To build from source instead, add [`deploy/docker-compose.build.yml`](deploy/docker-compose.build.yml)
+  (Portainer: *Additional paths*). Building doesn't work through a Portainer **agent** environment;
+  build on the host with `docker build -t pihole-fleet:local https://github.com/vanderMerkProjects/pihole-fleet.git#main`
+  and set `PF_IMAGE=pihole-fleet:local`, `PF_PULL_POLICY=never`.
 
 ### Pi-hole side
 
