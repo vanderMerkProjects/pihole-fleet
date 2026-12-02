@@ -214,6 +214,11 @@ export const DEFAULT_ALLOWLIST_CLAIM = 'email';
 // exactly.
 const CASE_INSENSITIVE_CLAIMS: ReadonlySet<string> = new Set(['email', 'preferred_username', 'upn']);
 
+// Whether `claim` holds a name or address rather than an identifier.
+export function isNameClaim(claim: string): boolean {
+  return CASE_INSENSITIVE_CLAIMS.has(claim);
+}
+
 // A value of `claim` as the allowlist compares it.
 export function allowlistValue(claim: string, value: string): string {
   return CASE_INSENSITIVE_CLAIMS.has(claim) ? value.toLowerCase() : value;

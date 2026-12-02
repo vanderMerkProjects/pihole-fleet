@@ -172,13 +172,15 @@ another claim instead, on the Sign-in page ("Match allowed accounts on") or with
 `OIDC_ALLOWLIST_CLAIM`:
 
 - `preferred_username`: the user principal name (`me@contoso.com`), for a
-  single-tenant app registration. Usernames can be renamed and reused.
+  single-tenant app registration. Usernames can be renamed and reused, so
+  remove departed users from the list.
 - `oid`: the account's object ID, which never changes (the user's Object ID in
   the Entra admin center; Entra sends it with the `profile` scope, which the
   default scopes include). The strictest choice. An object ID belongs to one
   tenant, so use the tenant-specific issuer
   `https://login.microsoftonline.com/<tenant-id>/v2.0`, never `common` or
-  `organizations`.
+  `organizations`. The session and activity log then show the user as
+  `me@contoso.com (<object-id>)`.
 
 ```env
 OIDC_ISSUER=https://login.microsoftonline.com/<tenant-id>/v2.0

@@ -614,6 +614,9 @@ describe('SSO allowlist claim', () => {
     expect(await save('oid', [oid])).toBe(200);
     expect(await testAs('Other@Contoso.com')).toBe('/signin?oidc=denied');
     expect(await testAs('Me@Contoso.com')).toBe('/signin?oidc=ok');
+    // The activity log names the user with the object ID that was checked.
+    const audit = await (await c.req('/api/audit')).text();
+    expect(audit).toContain(`Me@Contoso.com (${oid})`);
     const stored = JSON.parse(readFileSync(join(app.runtime.config.dataDir as string, 'app-settings.json'), 'utf8')) as {
       auth: { oidc: { allowlistClaim: string; allowedEmails: string[] } };
     };

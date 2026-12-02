@@ -384,8 +384,23 @@ describe('OIDC identity resolution', () => {
     // The default is still the verified email.
     expect(resolveIdentity(entra, {}, 'groups').allowlistValue).toBeUndefined();
     // Whatever the claim, an unverified email never names the user.
-    expect(resolveIdentity(entra, {}, 'groups', false, 'oid').name).toBe('Me@Contoso.com');
     expect(resolveIdentity({ sub: 's', email: 'boss@example.com' }, {}, 'groups', false, 'email').name).toBe('s');
+  });
+
+  it('names the user by the identity the allowlist checked', async () => {
+    const { resolveIdentity } = await import('../../src/server/auth/oidc.js');
+    const name = (claim: string, id: Record<string, unknown> = entra) => resolveIdentity(id, {}, 'groups', false, claim).name;
+    // A matched username names the user as sent.
+    expect(name('upn', { ...entra, preferred_username: 'renamed-by-user' })).toBe('Me@Contoso.com');
+    expect(name('preferred_username')).toBe('Me@Contoso.com');
+    // An identifier claim keeps the identifier next to the readable name, which may be editable.
+    expect(name('oid')).toBe('Me@Contoso.com (0f1e2d3c-AbCd-4000-8000-000000000001)');
+    expect(name('oid', { ...entra, preferred_username: 'admin' })).toBe('admin (0f1e2d3c-AbCd-4000-8000-000000000001)');
+    expect(name('employee_id', { sub: 'E-12', employee_id: 'E-12' })).toBe('E-12');
+    // A verified email is shown, with the identifier.
+    expect(name('oid', { ...entra, email_verified: true })).toBe('me@contoso.com (0f1e2d3c-AbCd-4000-8000-000000000001)');
+    // Allowed by a group without the claim: the usual name.
+    expect(name('oid', { sub: 's', preferred_username: 'me' })).toBe('me');
   });
 
   it('compares names ignoring case and identifiers exactly', async () => {

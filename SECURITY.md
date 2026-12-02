@@ -53,10 +53,19 @@ configuration, so treat it like the Pi-hole admin interface itself.
   `OIDC_ALLOWED_EMAILS` / `OIDC_ALLOWED_GROUPS`). By default accounts are
   matched on the email, and only on one the provider marks verified. Another
   claim (`OIDC_ALLOWLIST_CLAIM`) is matched as sent, without a verified check,
-  so choose one the provider controls and users can't edit: for Microsoft
-  Entra ID `oid` (the immutable object ID, with the tenant-specific issuer) or,
-  for a single-tenant app, `preferred_username`. Never a free-form claim such
-  as `name`.
+  so choose one the provider controls and users can't edit, never a
+  free-form claim such as `name`. For Microsoft Entra ID use `oid`, the
+  immutable object ID, with the tenant-specific issuer. `preferred_username`
+  (the user principal name) is set by your Entra admins, but it is not an
+  immutable identifier: a renamed account keeps access only if the list is
+  updated, and a name freed by a deleted or renamed account can be given to
+  someone else, who then matches the old entry. Use it only for a
+  single-tenant app whose names you don't reuse, and remove departed users
+  from the list.
+- The session and audit log name an SSO user by the identity that was
+  checked: the verified email, the matched username, or, with `oid` or a
+  custom claim, the readable name followed by the matched identifier, since
+  the readable name may be one the user can change.
 - Keep `DATA_DIR` on a volume that only this container can read.
 
 ## Reporting a vulnerability

@@ -3,7 +3,7 @@
 
 import * as client from 'openid-client';
 import { own } from '../../shared/safe.js';
-import { allowlistValue, DEFAULT_ALLOWLIST_CLAIM, type OidcConfig } from '../config.js';
+import { allowlistValue, DEFAULT_ALLOWLIST_CLAIM, isNameClaim, type OidcConfig } from '../config.js';
 
 const str = (v: unknown): string | undefined => (typeof v === 'string' && v ? v : undefined);
 
@@ -49,8 +49,18 @@ export function resolveIdentity(
   const matched = raw === undefined ? undefined : allowlistValue(allowlistClaim, raw);
   // The name goes into the session and the audit log, so an email address
   // is only used once verified: an unverified one could name someone else.
-  const name = verifiedEmail ?? str(idClaims.preferred_username) ?? str(idClaims.sub);
-  return { name, verifiedEmail, allowlistValue: matched, groups };
+  const display = verifiedEmail ?? str(idClaims.preferred_username) ?? str(idClaims.sub);
+  return { name: nameFor(allowlistClaim, raw, display), verifiedEmail, allowlistValue: matched, groups };
+}
+
+// The session name ties the audit log to the identity the allowlist checked.
+// A matched username is the name itself (as sent). With an identifier claim
+// (oid, custom) the readable name may be one the user can change, so the
+// matched identifier is added to it.
+function nameFor(claim: string, matched: string | undefined, display: string | undefined): string | undefined {
+  if (claim === 'email' || matched === undefined) return display;
+  if (isNameClaim(claim)) return matched;
+  return display && display !== matched ? `${display} (${matched})` : matched;
 }
 
 // The account authenticated, but isn't on the allowlist.
