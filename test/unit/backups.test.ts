@@ -1,0 +1,110 @@
+import { mkdtempSync, readdirSync, statSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { AuditLog } from '../../src/server/audit.js';
+import { loadBackupsConfig } from '../../src/server/backups/config.js';
+import { decrypt, encrypt } from '../../src/server/backups/crypto.js';
+import { buildName, canonicalName, instanceSlug, parseName } from '../../src/server/backups/naming.js';
+import { BackupService } from '../../src/server/backups/service.js';
+import type { Fleet } from '../../src/server/fleet/fleet.js';
+import { PiholeApiError } from '../../src/server/pihole/client.js';
+
+describe('backup names', () => {
+  it('round-trips and rejects anything else', () => {
+    const name = buildName({ instanceSlug: 'pi-1', time: new Date('2026-12-02T10:11:12.345Z'), reason: 'pre-sync-job-ab12', encrypted: true });
+    expect(name).toBe('pi-1/20261202T101112Z__pre-sync-job-ab12.zip.enc');
+    expect(parseName(name)).toMatchObject({ instanceSlug: 'pi-1', reason: 'pre-sync-job-ab12', encrypted: true });
+    for (const bad of ['../etc/passwd', 'pi-1/../../x.zip', 'pi-1/20261202T101112Z__manual.zip/../a', '/abs/x', 'pi-1/x.zip', 'Pi/20261202T101112Z__manual.zip']) {
+      expect(canonicalName(bad)).toBeNull();
+    }
+  });
+
+  it('makes safe folder names from instance names', () => {
+    expect(instanceSlug('Raspberry Pi #2')).toBe('raspberry-pi-2');
+    expect(instanceSlug('../x')).toBe('x');
+  });
+});
+
+describe('backup encryption', () => {
+  it('round-trips and refuses a wrong passphrase', () => {
+    const data = Buffer.from('PK\u0003\u0004 pretend zip');
+    const enc = encrypt(data, 'correct horse');
+    expect(enc.subarray(0, 6).toString()).toBe('PFENC1');
+    expect(decrypt(enc, 'correct horse').equals(data)).toBe(true);
+    expect(() => decrypt(enc, 'wrong')).toThrow(/passphrase/);
+  });
+});
+
+describe('backups config', () => {
+  it('builds destinations from env shortcuts and defaults to DATA_DIR/backups', () => {
+    const env = {
+      BACKUP_S3_BUCKET: 'b',
+      BACKUP_S3_ENDPOINT: 'https://s3.example',
+      BACKUP_S3_ACCESS_KEY_ID: 'id',
+      BACKUP_S3_SECRET_ACCESS_KEY: 'secret',
+      BACKUP_WEBDAV_URL: 'https://dav.example/pihole',
+      BACKUP_KEEP_LAST: '5',
+    };
+    const cfg = loadBackupsConfig(undefined, env, '/data');
+    expect(cfg.destinations.map((d) => [d.id, d.type])).toEqual([
+      ['s3', 's3'],
+      ['webdav', 'webdav'],
+    ]);
+    expect(cfg.destinations.at(0)).toMatchObject({ forcePathStyle: true });
+    expect(cfg.retention.keepLast).toBe(5);
+    expect(loadBackupsConfig(undefined, {}, '/data').destinations).toEqual([{ id: 'local', type: 'local', path: '/data/backups' }]);
+    expect(loadBackupsConfig(undefined, {}, null).destinations).toEqual([]);
+  });
+
+  it('reports incomplete S3 credentials instead of failing later', () => {
+    const cfg = loadBackupsConfig({ destinations: [{ id: 'x', type: 's3', bucket: 'b' }] }, {}, null);
+    expect(cfg.errors.join(' ')).toMatch(/accessKeyId and secretAccessKey/);
+  });
+});
+
+// Minimal stand-in for the fleet: exports a fixed "zip" or refuses.
+function fakeFleet(refuse: string[] = []): Fleet {
+  return {
+    names: () => ['a', 'b'],
+    get: (name: string) => ({
+      exportTeleporter: async () => {
+        if (refuse.includes(name)) throw new PiholeApiError('Unable to export configuration', 403, 'forbidden');
+        return new TextEncoder().encode(`zip of ${name}`).buffer;
+      },
+    }),
+  } as unknown as Fleet;
+}
+
+describe('backup service (local destination)', () => {
+  const service = (dir: string, extra: Record<string, string> = {}, refuse: string[] = []) =>
+    new BackupService(loadBackupsConfig(undefined, { BACKUP_DIR: dir, ...extra }, null), fakeFleet(refuse), new AuditLog());
+
+  it('stores owner-only files and keeps only the configured number per class', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'pf-bk-'));
+    const svc = service(dir, { BACKUP_KEEP_LAST: '2', BACKUP_KEEP_PRE_SYNC: '1' });
+    for (let i = 0; i < 3; i++) {
+      await svc.backup(['a'], 'manual');
+      await new Promise((r) => setTimeout(r, 1100)); // names have 1 s resolution
+    }
+    await svc.backup(['a'], 'pre-sync-job-1');
+    await svc.backup(['a'], 'pre-sync-job-1');
+    const files = readdirSync(join(dir, 'a')).sort();
+    expect(files.filter((f) => f.includes('__manual'))).toHaveLength(2);
+    expect(files.filter((f) => f.includes('__pre-sync'))).toHaveLength(1);
+    if (process.platform !== 'win32') {
+      expect(statSync(join(dir, 'a', files.at(0) ?? '')).mode & 0o777).toBe(0o600);
+    }
+  }, 20_000);
+
+  it('reports instances that refuse exports, and encrypts when a passphrase is set', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'pf-bk-'));
+    const svc = service(dir, { BACKUP_PASSPHRASE: 'pw' }, ['b']);
+    const run = await svc.backup(['a', 'b'], 'manual');
+    expect(run.results.find((r) => r.instance === 'b')).toMatchObject({ ok: false, notPermitted: true });
+    const stored = run.results.find((r) => r.instance === 'a' && r.ok);
+    expect(stored?.name).toMatch(/\.zip\.enc$/);
+    const back = await svc.fetchArchive('local', stored?.name ?? '');
+    expect(back.zip.toString()).toBe('zip of a');
+  });
+});

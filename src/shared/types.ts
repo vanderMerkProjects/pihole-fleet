@@ -263,6 +263,11 @@ export interface SyncJob {
   teleporter: { config: boolean; dhcpLeases: boolean; gravity: Record<TeleporterGravityTable, boolean> };
   gravity: 'never' | 'on-adlist-change' | 'always';
   requireAllReachable: boolean;
+  // Teleporter backups of the instances a run will change, taken before it
+  // writes. auto: when destinations exist; skipped with a note where the
+  // instance doesn't allow exports. always: the run stops unless every
+  // changed instance reached at least one destination.
+  backup: { beforeRun: 'auto' | 'always' | 'never'; destinations: string[] };
 }
 
 export interface SyncResourceSummary {
@@ -288,6 +293,8 @@ export interface SyncRun {
   resources: SyncResourceSummary[];
   gravity: string[]; // instances where gravity ran
   errors: { instance?: string; resource?: string; error: string }[];
+  // Pre-run backups (absent when none were taken).
+  backups?: BackupResult[];
 }
 
 export interface SyncJobView extends SyncJob {
@@ -302,4 +309,52 @@ export interface SyncOverview {
   persistenceError?: string;
   configErrors: string[];
   jobs: SyncJobView[];
+}
+
+// ── Backups ───────────────────────────────────────────────────────────────
+
+export interface BackupDestinationView {
+  id: string;
+  type: 'local' | 's3' | 'webdav';
+  target: string; // without credentials
+}
+
+export interface BackupItem {
+  destination: string;
+  name: string; // canonical object name
+  instance: string | null; // configured instance this belongs to (null if unknown)
+  instanceSlug: string;
+  time: string;
+  reason: string; // manual | scheduled | pre-sync-<job>
+  encrypted: boolean;
+  size: number;
+}
+
+export interface BackupResult {
+  instance: string;
+  destination?: string;
+  ok: boolean;
+  name?: string;
+  error?: string;
+  // The instance doesn't allow exporting (app password without app_sudo).
+  notPermitted?: boolean;
+}
+
+export interface BackupRun {
+  startedAt: string;
+  finishedAt: string;
+  reason: string;
+  results: BackupResult[];
+}
+
+export interface BackupsOverview {
+  destinations: BackupDestinationView[];
+  backups: BackupItem[];
+  listErrors: Record<string, string>;
+  schedule: SyncSchedule;
+  nextRun: string | null;
+  retention: { keepLast: number; keepDays?: number; keepPreSync: number };
+  encryption: boolean;
+  configErrors: string[];
+  lastRun: BackupRun | null;
 }

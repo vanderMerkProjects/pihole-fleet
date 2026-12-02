@@ -13,6 +13,7 @@ import { isIgnored, isSecretPath } from '../fleet/diff.js';
 import { errorResult, type Fleet } from '../fleet/fleet.js';
 import { applySettingsPlanLocked, planSettings, readFlatConfig, type SettingChange } from '../fleet/settings.js';
 import type { Store } from '../store.js';
+import type { BackupService } from '../backups/service.js';
 import {
   SYNC_RESOURCES,
   type InstanceResult,
@@ -47,6 +48,7 @@ export interface EngineDeps {
   fleet: Fleet;
   store: Store | null;
   audit: AuditLog;
+  backups: BackupService | null;
 }
 
 export class SyncEngine {
@@ -189,6 +191,12 @@ export class SyncEngine {
       return;
     }
 
+    // Back up what this run will change, before changing anything.
+    const changing = new Set<string>();
+    for (const p of plans) for (const o of p.plan.ops) changing.add(o.instance);
+    for (const [inst, list] of Object.entries(settingsWork?.plan.perInstance ?? {})) if (list.length) changing.add(inst);
+    if (!(await this.preRunBackup(job, [...changing], run))) return;
+
     // Write: group additions first (entries reference groups), group removals last.
     const listsChanged = new Set<string>();
     const order: { resource: SyncResource; phase: 'upserts' | 'deletes' | 'all' }[] = [
@@ -318,6 +326,44 @@ export class SyncEngine {
     return { plan, targets, count };
   }
 
+  // Pre-run backups (see SyncJob.backup). Returns false when the run must
+  // stop before writing; then run.status / run.message explain why.
+  private async preRunBackup(job: SyncJob, instances: string[], run: SyncRun): Promise<boolean> {
+    const mode = job.backup.beforeRun;
+    if (mode === 'never' || instances.length === 0) return true;
+    const svc = this.deps.backups;
+    const stop = (why: string) => {
+      run.status = 'aborted';
+      run.message = [run.message, `Stopped before writing: ${why}`].filter(Boolean).join(' ');
+      return false;
+    };
+    if (!svc?.configured) {
+      return mode === 'always' ? stop('this job requires a backup first, but no backup destination is configured.') : true;
+    }
+    let results;
+    try {
+      const destinations = job.backup.destinations.length ? job.backup.destinations : undefined;
+      results = (await svc.backup(instances, `pre-sync-${job.id}`, destinations, 'sync')).results;
+    } catch (err) {
+      return stop(`the backup failed (${err instanceof Error ? err.message : String(err)}).`);
+    }
+    run.backups = results;
+    const missing = instances.filter((i) => !results.some((r) => r.instance === i && r.ok));
+    const notPermitted = missing.filter((i) => results.some((r) => r.instance === i && r.notPermitted));
+    const failed = missing.filter((i) => !notPermitted.includes(i));
+    if (mode === 'always' && missing.length) return stop(`no backup of ${missing.join(', ')} could be stored.`);
+    if (failed.length) return stop(`no backup of ${failed.join(', ')} could be stored (see the backup results).`);
+    if (notPermitted.length) {
+      run.message = [
+        run.message,
+        `Not backed up first: ${notPermitted.join(', ')} (its app password may not export; enable webserver.api.app_sudo).`,
+      ]
+        .filter(Boolean)
+        .join(' ');
+    }
+    return true;
+  }
+
   // ── Teleporter ─────────────────────────────────────────────────────────────
 
   private async teleporter(job: SyncJob, run: SyncRun, dryRun: boolean): Promise<void> {
@@ -347,6 +393,7 @@ export class SyncEngine {
       run.message = `Dry run: would import ${parts.join(', ')} from ${source} into ${targets.join(', ')}.`;
       return;
     }
+    if (!(await this.preRunBackup(job, targets, run))) return;
     const zip = await fleet.get(source).exportTeleporter();
     const results = await fleet.runSequentialLocked(
       (c) =>

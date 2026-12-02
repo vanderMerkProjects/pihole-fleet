@@ -22,6 +22,11 @@ configuration, so treat it like the Pi-hole admin interface itself.
 - Every change is logged as a JSON line on stdout (user, action, per-instance
   result).
 
+- Backups are Teleporter archives and contain the Pi-hole password hash and query log. Local backup files
+  are written readable by the owner only; set `BACKUP_PASSPHRASE` to encrypt them (AES-256-GCM, scrypt).
+  Backup destination credentials stay on the server. Backup names from requests are validated and rebuilt,
+  so a request can only address backup objects.
+
 ## Recommendations
 
 - Use a dedicated Pi-hole **app password** per instance rather than the main

@@ -83,6 +83,12 @@ export const jobInputSchema = z
       .default({ config: false, dhcpLeases: false, gravity: Object.fromEntries(TELEPORTER_GRAVITY_TABLES.map((t) => [t, true])) } as never),
     gravity: z.enum(['never', 'on-adlist-change', 'always']).default('on-adlist-change'),
     requireAllReachable: z.boolean().default(true),
+    backup: z
+      .object({
+        beforeRun: z.enum(['auto', 'always', 'never']).default('auto'),
+        destinations: z.array(z.string().min(1)).max(50).default([]),
+      })
+      .default({ beforeRun: 'auto', destinations: [] }),
   })
   .superRefine((j, ctx) => {
     if ((j.mode === 'one-way' || j.mode === 'teleporter') && !j.source) {

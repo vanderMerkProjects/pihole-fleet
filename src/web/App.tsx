@@ -9,6 +9,7 @@ import { Dashboard } from './pages/Dashboard';
 import { DnsRecords } from './pages/DnsRecords';
 import { EntriesPage } from './pages/Entries';
 import { Login } from './pages/Login';
+import { Backups } from './pages/Backups';
 import { Settings } from './pages/Settings';
 import { Sync } from './pages/Sync';
 import { Tools } from './pages/Tools';
@@ -93,6 +94,7 @@ export function App() {
             <NavLink to="/dns">Local DNS</NavLink>
             <div className="nav-section">System</div>
             <NavLink to="/sync">Sync jobs</NavLink>
+            <NavLink to="/backups">Backups</NavLink>
             <NavLink to="/settings">Settings diff</NavLink>
             <NavLink to="/tools">Tools &amp; backups</NavLink>
             <NavLink to="/activity">Activity</NavLink>
@@ -125,6 +127,7 @@ export function App() {
             <Route path="/dns" element={<DnsRecords />} />
             <Route path="/settings" element={<Settings />} />
             <Route path="/sync" element={<Sync />} />
+            <Route path="/backups" element={<Backups />} />
             <Route path="/tools" element={<Tools />} />
             <Route path="/activity" element={<Activity />} />
             <Route path="*" element={<Navigate to="/" replace />} />

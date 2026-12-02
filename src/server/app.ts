@@ -17,11 +17,13 @@ import { overviewRouter } from './routes/overview.js';
 import { settingsRouter } from './routes/settings.js';
 import { syncRouter } from './routes/sync.js';
 import { SyncModule } from './sync/index.js';
+import { BackupService } from './backups/service.js';
+import { backupsRouter } from './routes/backups.js';
 
 export function createApp(
   cfg: AppConfig,
   opts: { cfJwks?: JWTVerifyGetKey } = {}
-): { app: Express; fleet: Fleet; sync: SyncModule } {
+): { app: Express; fleet: Fleet; sync: SyncModule; backups: BackupService } {
   const fleet = new Fleet(
     cfg.instances.map(
       (i) => new PiholeClient(i, { timeoutMs: cfg.requestTimeoutMs, concurrency: cfg.limits.piholeConcurrency })
@@ -30,7 +32,9 @@ export function createApp(
   );
   const ctx: Ctx = { cfg, fleet, audit: new AuditLog(cfg.limits.auditLogSize) };
   const auth = new Auth(cfg, opts);
-  const sync = new SyncModule(cfg, fleet, ctx.audit);
+  const backups = new BackupService(cfg.backups, fleet, ctx.audit);
+  backups.start();
+  const sync = new SyncModule(cfg, fleet, ctx.audit, backups);
 
   const app = express();
   app.disable('x-powered-by');
@@ -72,6 +76,7 @@ export function createApp(
   api.use(dnsRouter(ctx));
   api.use(settingsRouter(ctx));
   api.use(syncRouter(ctx, sync));
+  api.use(backupsRouter(ctx, backups));
   api.use((_req, res) => {
     res.status(404).json({ error: 'Not found' });
   });
@@ -97,5 +102,5 @@ export function createApp(
     res.status(500).json({ error: 'Internal error' });
   });
 
-  return { app, fleet, sync };
+  return { app, fleet, sync, backups };
 }

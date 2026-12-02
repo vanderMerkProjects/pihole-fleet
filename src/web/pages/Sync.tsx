@@ -64,6 +64,7 @@ function newDraft(firstInstance: string | undefined): Draft {
     },
     gravity: 'on-adlist-change',
     requireAllReachable: true,
+    backup: { beforeRun: 'auto', destinations: [] },
   };
 }
 
@@ -332,6 +333,14 @@ function RunDetails({ run }: { run: SyncRun }) {
         <ul className="keylist mono small">
           {run.resources.flatMap((r) => r.samples.map((s) => <li key={`${r.resource}:${s}`}>{s}</li>))}
         </ul>
+      )}
+      {run.backups && run.backups.length > 0 && (
+        <p className="small">
+          Backed up first:{' '}
+          {run.backups
+            .map((b) => (b.ok ? `${b.instance} → ${b.destination ?? ''}` : `${b.instance}: ${b.error ?? 'failed'}`))
+            .join('; ')}
+        </p>
       )}
       {run.gravity.length > 0 && <p className="small">Gravity updated on {run.gravity.join(', ')}.</p>}
       {run.errors.length > 0 && (
@@ -703,6 +712,30 @@ function JobEditor({
 
         <fieldset className="group">
           <legend>Safety and follow-up</legend>
+          <label>
+            Back up the instances a run changes, before it changes them
+            <select
+              value={d.backup.beforeRun}
+              onChange={(e) => {
+                set({ backup: { ...d.backup, beforeRun: e.target.value as Draft['backup']['beforeRun'] } });
+              }}
+            >
+              <option value="auto">Automatic (when backups are configured; skip instances that can&apos;t export)</option>
+              <option value="always">Always (stop the run if a backup can&apos;t be stored)</option>
+              <option value="never">Never</option>
+            </select>
+          </label>
+          {d.backup.beforeRun !== 'never' && (
+            <label>
+              Backup destinations (comma-separated ids; empty = all)
+              <input
+                value={d.backup.destinations.join(', ')}
+                onChange={(e) => {
+                  set({ backup: { ...d.backup, destinations: lines(e.target.value) } });
+                }}
+              />
+            </label>
+          )}
           <div className="row gap wrap">
             <label htmlFor={`${uid}-max`}>Stop if more than</label>
             <input

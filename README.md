@@ -42,6 +42,9 @@ needs to be installed on the Pi-holes.
   types and settings to sync with include/exclude patterns, how deletions and conflicts are handled, a
   deletion limit that stops runaway runs, and whether gravity runs afterwards. See
   [docs/sync.md](docs/sync.md), including a migration table from nebula-sync.
+- **Backups**: Teleporter backups on demand, on a schedule, and automatically before a sync run changes
+  anything, to a local folder (mount SMB/NFS/USB), S3 or S3-compatible storage, or WebDAV. Optional encryption,
+  retention, download and selective restore. See [docs/backups.md](docs/backups.md).
 - **Tools.**
   - Teleporter backup download per instance.
   - Gravity update on all instances, with streamed output.

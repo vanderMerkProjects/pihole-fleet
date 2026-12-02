@@ -798,3 +798,12 @@ details.run {
 details.run summary {
   cursor: pointer;
 }
+
+ul.plain {
+  list-style: none;
+  margin: 0.5rem 0;
+  padding: 0;
+}
+ul.plain li {
+  padding: 0.2rem 0;
+}

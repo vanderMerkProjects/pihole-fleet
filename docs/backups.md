@@ -1,0 +1,95 @@
+# Backups
+
+Pi-hole Fleet keeps **Teleporter backups** of your Pi-holes in one or more destinations:
+
+- **on demand** (Backups page → *Back up now*),
+- **on a schedule** (`backups.schedule` / `BACKUP_SCHEDULE`),
+- **before a sync job changes anything** (per job, *Back up the instances a run changes*).
+
+Each backup is a Teleporter archive, the same file Pi-hole's own *Settings → Teleporter* produces: settings
+(`pihole.toml`), gravity database (domains, adlists, groups, clients), local DNS records, DHCP leases and the
+query log. **It contains the Pi-hole password hash**, so keep backups private and consider encryption.
+
+## Destinations
+
+| Type | Use it for | Configure |
+| --- | --- | --- |
+| `local` | A folder — including an **SMB/NFS share or USB disk mounted into the container** | `BACKUP_DIR=/backups`, or YAML `{type: local, path}` |
+| `s3` | AWS S3 and S3-compatible stores: MinIO, Backblaze B2, Wasabi, Cloudflare R2, Garage, Ceph, rclone, … | `BACKUP_S3_*`, or YAML `{type: s3, …}` |
+| `webdav` | Nextcloud, ownCloud, Synology/QNAP WebDAV, rclone, … | `BACKUP_WEBDAV_*`, or YAML `{type: webdav, …}` |
+
+With **nothing configured** and `DATA_DIR` set, backups go to `DATA_DIR/backups` (turn that off with
+`BACKUP_DEFAULT_LOCAL=false`). Every backup is written to **all** destinations unless you pick some.
+
+### Environment variables
+
+| Variable | Meaning |
+| --- | --- |
+| `BACKUP_DIR` | Local folder (destination id `local`). |
+| `BACKUP_S3_BUCKET`, `BACKUP_S3_REGION`, `BACKUP_S3_ENDPOINT`, `BACKUP_S3_PREFIX` | S3 bucket; region (default `us-east-1`); endpoint for non-AWS stores; key prefix. |
+| `BACKUP_S3_ACCESS_KEY_ID`, `BACKUP_S3_SECRET_ACCESS_KEY` (or `…_FILE`) | S3 credentials. |
+| `BACKUP_S3_FORCE_PATH_STYLE`, `BACKUP_S3_INSECURE_TLS` | Path-style URLs (default on with a custom endpoint); accept a self-signed certificate. |
+| `BACKUP_WEBDAV_URL`, `BACKUP_WEBDAV_USERNAME`, `BACKUP_WEBDAV_PASSWORD` (or `…_FILE`), `BACKUP_WEBDAV_INSECURE_TLS` | WebDAV folder URL and login. |
+| `BACKUP_SCHEDULE`, `BACKUP_TIMEZONE` | Cron schedule for automatic backups, e.g. `0 3 * * *`. |
+| `BACKUP_KEEP_LAST`, `BACKUP_KEEP_DAYS`, `BACKUP_KEEP_PRE_SYNC` | Retention (defaults 30, unlimited, 10). |
+| `BACKUP_PASSPHRASE` (or `…_FILE`) | Encrypt new backups (AES-256-GCM, key from the passphrase with scrypt). |
+
+### YAML
+
+```yaml
+backups:
+  destinations:
+    - { id: nas, type: local, path: /backups }            # e.g. an SMB share mounted at /backups
+    - id: offsite
+      type: s3
+      endpoint: https://s3.eu-central-003.backblazeb2.com
+      region: eu-central-003
+      bucket: my-pihole-backups
+      prefix: home
+      accessKeyId: 003abc…
+      secretAccessKeyFile: /run/secrets/b2-key
+    - id: cloud
+      type: webdav
+      url: https://cloud.example.com/remote.php/dav/files/me/pihole
+      username: me
+      passwordFile: /run/secrets/nextcloud-app-password
+  schedule: { type: cron, expression: "0 3 * * *", timezone: Europe/Amsterdam }
+  instances: []            # default: all
+  retention: { keepLast: 30, keepDays: 90, keepPreSync: 10 }
+  encryption: { passphraseFile: /run/secrets/backup-passphrase }
+```
+
+Credentials never reach the browser; the Backups page shows destination ids and targets only.
+
+**SMB / NFS**: mount the share on the Docker host (or as a Docker volume with the `cifs`/`nfs` driver) and point a
+`local` destination at it — more reliable than an SMB client inside the app.
+
+## Retention
+
+Per destination and instance, the newest `keepLast` regular (manual and scheduled) backups and the newest
+`keepPreSync` before-sync backups are kept; with `keepDays`, older ones go too (the newest is always kept).
+Retention only deletes files that match the backup naming scheme, and does nothing when a destination's listing
+was incomplete.
+
+## Before sync runs
+
+Per sync job (`backup.beforeRun`):
+
+- `auto` (default): when a destination exists, back up the instances the run will change — after planning and
+  the deletion limit, before the first write. An instance whose **app password may not export** (Pi-hole only
+  allows Teleporter exports for app passwords with `webserver.api.app_sudo` enabled) is skipped with a note in
+  the run; a backup that can't be *stored* stops the run.
+- `always`: stop the run unless every instance it changes was stored in at least one destination.
+- `never`: no backups.
+
+`backup.destinations` limits pre-run backups to some destinations (default: all). Dry runs never back up.
+
+## Restore
+
+Backups page → *Restore…*: choose the instance (the original or another one) and the parts — gravity tables
+(default), DHCP leases, and, opt-in, the configuration. Restoring the configuration also restores the web
+password and network settings from the backup and can lock Pi-hole Fleet out. Sync jobs act on the restored
+state on their next run; disable them first if needed.
+
+**Download** gives the plain Teleporter archive (decrypted if needed), which you can also import through Pi-hole's
+own *Settings → Teleporter*.

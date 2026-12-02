@@ -8,7 +8,7 @@ if (problems.length) {
   process.exit(1);
 }
 
-const { app, fleet, sync } = createApp(cfg);
+const { app, fleet, sync, backups } = createApp(cfg);
 const methods = [
   cfg.auth.local && 'local login',
   cfg.auth.oidc && 'OIDC',
@@ -34,6 +34,7 @@ async function shutdown(signal: string) {
   server.closeIdleConnections();
   await Promise.race([drained, new Promise((r) => setTimeout(r, 90_000))]);
   sync.stop();
+  backups.stop();
   // Let a running sync, settings change or rolling restart finish first.
   await Promise.race([fleet.exclusive(async () => undefined), new Promise((r) => setTimeout(r, 120_000))]);
   await Promise.race([fleet.logoutAll(), new Promise((r) => setTimeout(r, 5000))]);

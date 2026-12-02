@@ -13,10 +13,11 @@
 //       insecureTls: false            # accept a self-signed HTTPS certificate
 //       dnsAddress: 192.168.1.2       # optional: also check DNS answers after a restart
 
-import { readFileSync } from 'node:fs';
 import { parse as parseYaml } from 'yaml';
 import { z } from 'zod';
 import { field, own } from '../shared/safe.js';
+import { type BackupsConfig, loadBackupsConfig } from './backups/config.js';
+import { readOperatorFile, secretEnv } from './secrets.js';
 
 export interface InstanceConfig {
   name: string;
@@ -91,6 +92,7 @@ export interface AppConfig {
   dataDir: string | null;
   // Sync jobs defined in the YAML file (validated by the sync module).
   syncJobs: unknown[];
+  backups: BackupsConfig;
 }
 
 // Keys that are expected to differ between instances (network identity, paths,
@@ -142,6 +144,7 @@ const yamlSchema = z
       .optional(),
     dataDir: z.string().optional(),
     sync: z.object({ jobs: z.array(z.unknown()).optional() }).optional(),
+    backups: z.unknown().optional(),
   })
   .passthrough();
 
@@ -201,23 +204,6 @@ function list(v: string | undefined): string[] {
     .split(',')
     .map((s) => s.trim())
     .filter(Boolean);
-}
-
-// Reads a file whose path the operator configured (CONFIG_FILE, *_FILE
-// secrets, passwordFile). These paths come from the deployment, never from
-// requests, and must allow arbitrary mounts such as /run/secrets.
-function readOperatorFile(path: string): string {
-  // eslint-disable-next-line security/detect-non-literal-fs-filename -- operator-configured path, see above
-  return readFileSync(path, 'utf8');
-}
-
-// Reads VAR, or the contents of the file named by VAR_FILE (Docker secrets).
-function secretEnv(env: NodeJS.ProcessEnv, name: string): string | undefined {
-  const direct = own(env, name);
-  if (direct) return direct;
-  const file = own(env, `${name}_FILE`);
-  if (file) return readOperatorFile(file).trim();
-  return undefined;
 }
 
 // Docker Compose (and Portainer, which passes stack variables as an env file)
@@ -306,6 +292,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     limits: loadLimits(env, fileCfg.limits),
     dataDir: (env.DATA_DIR ?? fileCfg.dataDir ?? '').trim() || null,
     syncJobs: fileCfg.sync?.jobs ?? [],
+    backups: loadBackupsConfig(fileCfg.backups, env, (env.DATA_DIR ?? fileCfg.dataDir ?? '').trim() || null),
   };
 }
 
@@ -336,6 +323,7 @@ export function validateConfig(cfg: AppConfig): string[] {
     if (names.has(i.name)) problems.push(`Duplicate instance name "${i.name}".`);
     names.add(i.name);
   }
+  problems.push(...cfg.backups.errors);
   const a = cfg.auth;
   const anyMethod = Boolean(a.local || a.oidc || a.cfAccess);
   if (!anyMethod && !a.disabled) {
