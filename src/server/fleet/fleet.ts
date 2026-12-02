@@ -71,17 +71,25 @@ export class Fleet {
   // resolvers at the same time.
   private rolling: Promise<unknown> = Promise.resolve();
 
+  // Runs `fn` while holding the fleet-wide rolling lock. Use it when a
+  // decision (e.g. checking an approved plan) must stay valid until the
+  // writes it guards are done; call runSequentialLocked inside it.
+  exclusive<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.rolling.then(fn);
+    this.rolling = run.catch(() => undefined);
+    return run;
+  }
+
   runSequential<T>(
     fn: (c: PiholeClient) => Promise<T>,
     names?: string[],
     opts: { healthCheck?: boolean; healthTimeoutMs?: number } = {}
   ): Promise<InstanceResult<T>[]> {
-    const run = this.rolling.then(() => this.runSequentialUnlocked(fn, names, opts));
-    this.rolling = run.catch(() => undefined);
-    return run;
+    return this.exclusive(() => this.runSequentialLocked(fn, names, opts));
   }
 
-  private async runSequentialUnlocked<T>(
+  // Only call this from inside exclusive().
+  async runSequentialLocked<T>(
     fn: (c: PiholeClient) => Promise<T>,
     names: string[] | undefined,
     opts: { healthCheck?: boolean; healthTimeoutMs?: number }

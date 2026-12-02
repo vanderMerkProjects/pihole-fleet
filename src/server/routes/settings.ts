@@ -142,34 +142,37 @@ export function settingsRouter(ctx: Ctx): Router {
     const sources = body.changes.map((c) => c.fromInstance).filter((s): s is string => Boolean(s));
     if (!checkInstances(ctx, [...(body.instances ?? []), ...sources], res)) return;
     const targets = body.instances ?? ctx.fleet.names();
-    const p = await plan(body.changes, targets);
-    if (p.problems.length) {
-      res.status(409).json({ error: 'Some changes cannot be applied', problems: p.problems });
-      return;
-    }
-    if (body.expected && planKey(body.expected) !== planKey(p.perInstance)) {
-      res.status(409).json({ error: 'The settings changed since the preview. Review the changes again.' });
-      return;
-    }
-    const plannedFor = (name: string) => own(p.perInstance, name) ?? [];
-    const toChange = targets.filter((t) => plannedFor(t).length > 0);
-    const results: InstanceResult[] = await ctx.fleet.runSequential(
-      async (c) => {
-        const changes = plannedFor(c.name);
-        const patch = changes.reduce<Record<string, unknown>>((acc, ch) => mergeDeep(acc, nestPath(ch.path, ch.to)), {});
-        await c.patchConfig(patch);
-        return { changed: changes.map((ch) => ch.path) };
-      },
-      toChange,
-      { healthCheck: true }
-    );
-    for (const t of targets) {
-      const readError = own(p.errors, t);
-      if (readError) results.push({ instance: t, ok: false, error: readError });
-      else if (!toChange.includes(t)) results.push({ instance: t, ok: true, data: { changed: [] } });
-    }
-    ctx.audit.record(userOf(req), 'settings.apply', body.changes.map((c) => c.path).slice(0, 5).join(', '), results);
-    res.json({ results });
+    // Plan, check against the approved preview and write while holding the
+    // rolling lock, so a concurrent apply can't change the values in between.
+    const outcome = await ctx.fleet.exclusive(async () => {
+      const p = await plan(body.changes, targets);
+      if (p.problems.length) {
+        return { status: 409, body: { error: 'Some changes cannot be applied', problems: p.problems } };
+      }
+      if (body.expected && planKey(body.expected) !== planKey(p.perInstance)) {
+        return { status: 409, body: { error: 'The settings changed since the preview. Review the changes again.' } };
+      }
+      const plannedFor = (name: string) => own(p.perInstance, name) ?? [];
+      const toChange = targets.filter((t) => plannedFor(t).length > 0);
+      const results: InstanceResult[] = await ctx.fleet.runSequentialLocked(
+        async (c) => {
+          const changes = plannedFor(c.name);
+          const patch = changes.reduce<Record<string, unknown>>((acc, ch) => mergeDeep(acc, nestPath(ch.path, ch.to)), {});
+          await c.patchConfig(patch);
+          return { changed: changes.map((ch) => ch.path) };
+        },
+        toChange,
+        { healthCheck: true }
+      );
+      for (const t of targets) {
+        const readError = own(p.errors, t);
+        if (readError) results.push({ instance: t, ok: false, error: readError });
+        else if (!toChange.includes(t)) results.push({ instance: t, ok: true, data: { changed: [] } });
+      }
+      ctx.audit.record(userOf(req), 'settings.apply', body.changes.map((c) => c.path).slice(0, 5).join(', '), results);
+      return { status: 200, body: { results } };
+    });
+    res.status(outcome.status).json(outcome.body);
   }));
 
   return r;

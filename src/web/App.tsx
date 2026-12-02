@@ -39,7 +39,14 @@ export function App() {
   if (!me.authenticated) {
     return (
       <Routes>
-        <Route path="/login" element={<Login me={me} onLoggedIn={() => void refresh().then(() => navigate('/'))} />} />
+        <Route path="/login" element={<Login
+              me={me}
+              onLoggedIn={() => {
+                void refresh().then(() => {
+                  void navigate('/');
+                });
+              }}
+            />} />
         <Route path="*" element={<Navigate to="/login" replace />} />
       </Routes>
     );
@@ -86,10 +93,11 @@ export function App() {
         <main className="content">
           <Routes>
             <Route path="/" element={<Dashboard />} />
-            <Route path="/domains" element={<EntriesPage kind="domains" />} />
-            <Route path="/lists" element={<EntriesPage kind="lists" />} />
-            <Route path="/groups" element={<EntriesPage kind="groups" />} />
-            <Route path="/clients" element={<EntriesPage kind="clients" />} />
+            {/* Keyed by kind so filters and selection reset when switching pages. */}
+            <Route path="/domains" element={<EntriesPage key="domains" kind="domains" />} />
+            <Route path="/lists" element={<EntriesPage key="lists" kind="lists" />} />
+            <Route path="/groups" element={<EntriesPage key="groups" kind="groups" />} />
+            <Route path="/clients" element={<EntriesPage key="clients" kind="clients" />} />
             <Route path="/dns" element={<DnsRecords />} />
             <Route path="/settings" element={<Settings />} />
             <Route path="/tools" element={<Tools />} />
