@@ -49,8 +49,14 @@ configuration, so treat it like the Pi-hole admin interface itself.
   admin password. Enable `webserver.api.app_sudo` only if you want to change
   settings from here.
 - Put the app behind HTTPS (reverse proxy) and set `BASE_URL` to the https URL.
-- Restrict OIDC logins with allowed emails or groups (Sign-in page, or
-  `OIDC_ALLOWED_EMAILS` / `OIDC_ALLOWED_GROUPS`).
+- Restrict OIDC logins with allowed accounts or groups (Sign-in page, or
+  `OIDC_ALLOWED_EMAILS` / `OIDC_ALLOWED_GROUPS`). By default accounts are
+  matched on the email, and only on one the provider marks verified. Another
+  claim (`OIDC_ALLOWLIST_CLAIM`) is matched as sent, without a verified check,
+  so choose one the provider controls and users can't edit: for Microsoft
+  Entra ID `oid` (the immutable object ID, with the tenant-specific issuer) or,
+  for a single-tenant app, `preferred_username`. Never a free-form claim such
+  as `name`.
 - Keep `DATA_DIR` on a volume that only this container can read.
 
 ## Reporting a vulnerability

@@ -228,6 +228,7 @@ export interface OidcSettingsView {
   allowedGroups: string[];
   groupsClaim: string;
   acceptStringEmailVerified: boolean;
+  allowlistClaim: string;
 }
 
 export interface AuthSettingsView {
@@ -256,10 +257,14 @@ export interface OidcInput {
   clientSecret?: string;
   scopes: string;
   label: string;
+  // Values of `allowlistClaim` that may sign in.
   allowedEmails: string[];
   allowedGroups: string[];
   groupsClaim: string;
   acceptStringEmailVerified: boolean;
+  // The claim the allowlist matches: "email" (verified only), or e.g.
+  // preferred_username, upn, oid or a custom claim (matched as sent).
+  allowlistClaim: string;
   // Both allowlists empty means anyone the issuer authenticates may sign in:
   // that has to be chosen explicitly.
   allowEveryone: boolean;

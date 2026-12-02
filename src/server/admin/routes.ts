@@ -4,6 +4,7 @@
 import express, { type NextFunction, type Request, type Response, type Router } from 'express';
 import { z } from 'zod';
 import type { Session } from '../auth/session.js';
+import { DEFAULT_ALLOWLIST_CLAIM } from '../config.js';
 import { parseBody } from '../routes/context.js';
 import { AdminError, type AdminApi } from './api.js';
 
@@ -27,6 +28,7 @@ const oidcSchema = z.object({
   allowedGroups: list,
   groupsClaim: z.string().trim().min(1).max(200),
   acceptStringEmailVerified: z.boolean(),
+  allowlistClaim: z.string().trim().min(1).max(200).default(DEFAULT_ALLOWLIST_CLAIM),
   allowEveryone: z.boolean(),
 });
 

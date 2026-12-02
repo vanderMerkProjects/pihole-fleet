@@ -33,9 +33,14 @@ export interface OidcConfig {
   clientSecret: string;
   scopes: string;
   label: string;
+  // Values of `allowlistClaim` that may sign in (the name dates from when
+  // only the email could be matched).
   allowedEmails: string[];
   allowedGroups: string[];
   groupsClaim: string;
+  // The claim the allowlist matches: "email" (only when the provider marks it
+  // verified), or any other claim, e.g. preferred_username, upn or oid.
+  allowlistClaim: string;
   // Accept email_verified as the string "true" (some providers, e.g. AWS Cognito).
   acceptStringEmailVerified: boolean;
 }
@@ -201,6 +206,19 @@ export function normalizeUrl(url: string): string {
   return url.trim().replace(/\/+$/, '').replace(/\/api$/, '');
 }
 
+// The claim the SSO allowlist matches by default: the email, verified.
+export const DEFAULT_ALLOWLIST_CLAIM = 'email';
+
+// Claims holding names or addresses, which providers don't keep in one case.
+// Everything else (oid, sub, custom claims) is an identifier and must match
+// exactly.
+const CASE_INSENSITIVE_CLAIMS: ReadonlySet<string> = new Set(['email', 'preferred_username', 'upn']);
+
+// A value of `claim` as the allowlist compares it.
+export function allowlistValue(claim: string, value: string): string {
+  return CASE_INSENSITIVE_CLAIMS.has(claim) ? value.toLowerCase() : value;
+}
+
 function list(v: string | undefined): string[] {
   return (v ?? '')
     .split(',')
@@ -267,6 +285,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   const passwordHash = normalizePasswordHash(secretEnv(env, 'ADMIN_PASSWORD_HASH'));
   const oidcIssuer = env.OIDC_ISSUER;
   const oidcClientId = env.OIDC_CLIENT_ID;
+  const allowlistClaim = (env.OIDC_ALLOWLIST_CLAIM ?? '').trim() || DEFAULT_ALLOWLIST_CLAIM;
   const cfTeam = env.CF_ACCESS_TEAM_DOMAIN;
   const cfAud = env.CF_ACCESS_AUD;
 
@@ -285,9 +304,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
             clientSecret: secretEnv(env, 'OIDC_CLIENT_SECRET') ?? '',
             scopes: env.OIDC_SCOPES || 'openid profile email',
             label: env.OIDC_LABEL || 'Single sign-on',
-            allowedEmails: list(env.OIDC_ALLOWED_EMAILS).map((e) => e.toLowerCase()),
+            allowedEmails: list(env.OIDC_ALLOWED_EMAILS).map((e) => allowlistValue(allowlistClaim, e)),
             allowedGroups: list(env.OIDC_ALLOWED_GROUPS),
             groupsClaim: env.OIDC_GROUPS_CLAIM || 'groups',
+            allowlistClaim,
             acceptStringEmailVerified: env.OIDC_ACCEPT_STRING_EMAIL_VERIFIED === 'true',
           }
         : null,

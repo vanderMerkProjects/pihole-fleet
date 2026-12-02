@@ -6,7 +6,13 @@ import { ErrorBox, useBusy } from '../components';
 
 const TEST_RESULTS = new Map([
   ['ok', { ok: true, text: 'The test sign-in worked: single sign-on is now switched on.' }],
-  ['denied', { ok: false, text: 'The test account is not on the allowlist, so single sign-on stays off. Check the allowed emails and groups.' }],
+  [
+    'denied',
+    {
+      ok: false,
+      text: 'The test account is not on the allowlist, so single sign-on stays off. Check the allowed accounts, the claim they are matched on, and the groups.',
+    },
+  ],
   ['failed', { ok: false, text: 'The test sign-in failed, so single sign-on stays off. The container log has the details.' }],
   ['changed', { ok: false, text: 'The SSO settings changed during the test sign-in. Test again.' }],
 ]);
@@ -150,6 +156,24 @@ function LocalSection({ view, me, onChanged }: { view: AuthSettingsView; me: MeR
   );
 }
 
+// Claims offered for the allowlist; anything else is entered as a custom claim.
+const CLAIMS = [
+  { value: 'email', label: 'email (verified only)' },
+  { value: 'preferred_username', label: 'preferred_username' },
+  { value: 'upn', label: 'upn' },
+  { value: 'oid', label: 'oid' },
+];
+const isKnownClaim = (claim: string) => CLAIMS.some((c) => c.value === claim);
+
+// Microsoft Entra ID (global and national clouds) sends no email_verified.
+function isEntraIssuer(issuer: string): boolean {
+  try {
+    return /(^|\.)microsoftonline\.(com|us|cn)$/.test(new URL(issuer).hostname);
+  } catch {
+    return false;
+  }
+}
+
 const lines = (text: string) =>
   text
     .split(/[\n,]/)
@@ -171,6 +195,7 @@ function oidcForm(s: OidcSettingsView | null): Omit<OidcInput, 'clientSecret' | 
     allowedGroups: (s?.allowedGroups ?? []).join('\n'),
     groupsClaim: s?.groupsClaim ?? 'groups',
     acceptStringEmailVerified: s?.acceptStringEmailVerified ?? false,
+    allowlistClaim: s?.allowlistClaim ?? 'email',
     allowEveryone: Boolean(s && s.allowedEmails.length === 0 && s.allowedGroups.length === 0),
   };
 }
@@ -180,17 +205,31 @@ function OidcSection({ view, onChanged }: { view: AuthSettingsView; onChanged: (
   const [params, setParams] = useSearchParams();
   const result = TEST_RESULTS.get(params.get('oidc') ?? '');
   const [form, setForm] = useState(() => oidcForm(pending ?? settings));
+  // A custom claim is typed in, so it stays custom even when it spells a known one.
+  const [customClaim, setCustomClaim] = useState(() => !isKnownClaim(form.allowlistClaim));
   const { busy, error, run } = useBusy();
   const secretSet = (pending ?? settings)?.clientSecretSet ?? false;
   const listsEmpty = lines(form.allowedEmails).length === 0 && lines(form.allowedGroups).length === 0;
+  const claim = form.allowlistClaim.trim();
+  const entraEmail = claim === 'email' && lines(form.allowedEmails).length > 0 && isEntraIssuer(form.issuer);
   const set = <K extends keyof typeof form>(k: K, v: (typeof form)[K]) => {
     setForm((f) => ({ ...f, [k]: v }));
+  };
+  const reset = (s: OidcSettingsView | null) => {
+    const f = oidcForm(s);
+    setForm(f);
+    setCustomClaim(!isKnownClaim(f.allowlistClaim));
+  };
+  const chooseClaim = (value: string) => {
+    setCustomClaim(value === '');
+    set('allowlistClaim', value);
   };
 
   const save = async (e: FormEvent) => {
     e.preventDefault();
     const body: OidcInput = {
       ...form,
+      allowlistClaim: claim,
       clientSecret: form.clientSecret || undefined,
       allowedEmails: lines(form.allowedEmails),
       allowedGroups: lines(form.allowedGroups),
@@ -207,14 +246,14 @@ function OidcSection({ view, onChanged }: { view: AuthSettingsView; onChanged: (
   };
   const discard = async () => {
     if (await run(() => sendJson('DELETE', '/api/admin/auth/oidc/pending'))) {
-      setForm(oidcForm(settings));
+      reset(settings);
       await onChanged();
     }
   };
   const remove = async () => {
     if (!window.confirm('Switch off single sign-on and remove its settings?')) return;
     if (await run(() => sendJson('DELETE', '/api/admin/auth/oidc'))) {
-      setForm(oidcForm(null));
+      reset(null);
       await onChanged();
     }
   };
@@ -279,7 +318,26 @@ function OidcSection({ view, onChanged }: { view: AuthSettingsView; onChanged: (
               <input value={form.scopes} onChange={(e) => { set('scopes', e.target.value); }} required />
             </label>
             <label>
-              Allowed emails (one per line)
+              Match allowed accounts on
+              <select value={customClaim ? '' : form.allowlistClaim} onChange={(e) => { chooseClaim(e.target.value); }}>
+                {CLAIMS.map((c) => (
+                  <option key={c.value} value={c.value}>
+                    {c.label}
+                  </option>
+                ))}
+                <option value="">another claim…</option>
+              </select>
+            </label>
+            {customClaim ? (
+              <label>
+                Claim name
+                <input className="mono" value={form.allowlistClaim} onChange={(e) => { set('allowlistClaim', e.target.value); }} required />
+              </label>
+            ) : (
+              <span />
+            )}
+            <label>
+              {claim === 'email' ? 'Allowed emails' : `Allowed ${claim || 'claim'} values`} (one per line)
               <textarea rows={3} value={form.allowedEmails} onChange={(e) => { set('allowedEmails', e.target.value); }} />
             </label>
             <label>
@@ -291,6 +349,19 @@ function OidcSection({ view, onChanged }: { view: AuthSettingsView; onChanged: (
               <input value={form.groupsClaim} onChange={(e) => { set('groupsClaim', e.target.value); }} required />
             </label>
           </div>
+          <p className="muted small">
+            Only an email the provider marks verified matches. Other claims match as the provider sends them:
+            preferred_username and upn ignoring case, oid and custom claims exactly. For Microsoft Entra ID use
+            preferred_username (single-tenant app) or oid, the account&apos;s immutable object ID (strictest; with the
+            tenant-specific issuer URL, so only accounts of your tenant sign in). Entra never marks emails verified, so
+            don&apos;t rely on email there.
+          </p>
+          {entraEmail && (
+            <div className="note small">
+              This looks like Microsoft Entra ID, which never marks emails verified: with email, nobody on the list can sign
+              in. Choose preferred_username or oid.
+            </div>
+          )}
           <label className="inline">
             <input
               type="checkbox"
