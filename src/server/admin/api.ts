@@ -53,4 +53,6 @@ export interface AdminApi {
   // Backups already stored there are left in place.
   removeBackupDestination(id: string, session: Session): Promise<void>;
   saveBackupPolicy(input: BackupPolicyInput, session: Session): Promise<void>;
+  // Turns the built-in DATA_DIR/backups destination on or off (its backups stay).
+  setBuiltInDestination(enabled: boolean, session: Session): Promise<void>;
 }

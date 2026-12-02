@@ -38,6 +38,15 @@ export function BackupSettings() {
     if (!window.confirm(`Remove the destination ${id}? Backups stored there are left in place, but this app no longer lists or prunes them.`)) return;
     if (await run(() => sendJson('DELETE', `/api/admin/backups/destinations/${encodeURIComponent(id)}`))) await changed();
   };
+  const setBuiltIn = async (enabled: boolean) => {
+    if (
+      !enabled &&
+      !window.confirm('Turn off the built-in backups folder in DATA_DIR? Backups already there are left in place, but this app no longer lists or prunes them.')
+    ) {
+      return;
+    }
+    if (await run(() => sendJson('PUT', '/api/admin/backups/builtin', { enabled }))) await changed();
+  };
 
   return (
     <>
@@ -87,6 +96,13 @@ export function BackupSettings() {
                     <SourceTag source={d.source} />
                   </td>
                   <td className="nowrap">
+                    {d.source === 'default' && (
+                      <div className="row gap end">
+                        <button type="button" disabled={busy} onClick={() => void setBuiltIn(false)}>
+                          Turn off
+                        </button>
+                      </div>
+                    )}
                     {d.source === 'app' && (
                       <div className="row gap end">
                         <button type="button" onClick={() => { setEditing(d); }}>
@@ -104,11 +120,21 @@ export function BackupSettings() {
           </table>
         </div>
       )}
-      {view?.destinations.some((d) => d.source === 'default') && (
+      {view?.builtIn.available && view.builtIn.enabled && (
         <p className="muted small">
           The built-in destination is the <span className="mono">backups</span> folder in DATA_DIR, used while the environment
-          and config file name no destination. Set <span className="mono">BACKUP_DEFAULT_LOCAL=false</span> to turn it off.
+          and config file name no destination.
         </p>
+      )}
+      {view?.builtIn.available && !view.builtIn.enabled && (
+        <div className="row gap">
+          <span className="muted small">
+            The built-in <span className="mono">backups</span> folder in DATA_DIR is turned off.
+          </span>
+          <button type="button" disabled={busy} onClick={() => void setBuiltIn(true)}>
+            Turn on
+          </button>
+        </div>
       )}
       <p className="muted small">
         Every backup is stored in every destination. A folder is a path inside the container: mount a NAS share or USB disk
@@ -309,7 +335,12 @@ function DestinationForm({
             required
           />
         </label>
-        {existing && <p className="muted small">The id stays: sync jobs refer to it.</p>}
+        {existing && (
+          <p className="muted small">
+            The id stays: sync jobs refer to it. Backups already stored stay where they are, so after a change of place
+            this app no longer lists them.
+          </p>
+        )}
         <label>
           Type
           <select value={type} onChange={(e) => { setType(e.target.value as BackupDestinationInput['type']); setTested(false); }}>

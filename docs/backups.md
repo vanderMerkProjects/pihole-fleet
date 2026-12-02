@@ -20,9 +20,9 @@ downloaded blocklist contents), local DNS records, DHCP leases and the network d
 | `webdav` | Nextcloud, ownCloud, Synology/QNAP WebDAV, rclone, … | Backup settings page, `BACKUP_WEBDAV_*`, or YAML `{type: webdav, …}` |
 
 When the environment and config file name **no destination** and `DATA_DIR` is set, backups go to
-`DATA_DIR/backups` (turn that off with `BACKUP_DEFAULT_LOCAL=false`). That built-in destination stays when you
-add destinations on the Backup settings page, so the backups already in it stay listed and pruned. Every backup
-is written to **all** destinations unless you pick some.
+`DATA_DIR/backups`. That built-in destination stays when you add destinations on the Backup settings page, so the
+backups already in it stay listed and pruned; turn it off there (or with `BACKUP_DEFAULT_LOCAL=false`) to stop
+using it. Every backup is written to **all** destinations unless you pick some.
 
 ### Backup settings page
 

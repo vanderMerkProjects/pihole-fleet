@@ -162,6 +162,8 @@ export const storedBackupsSchema = z.object({
   schedule: scheduleSchema.optional(),
   instances: z.array(z.string().min(1)).optional(),
   retention: retentionSchema.optional(),
+  // false: the built-in DATA_DIR/backups destination is turned off.
+  builtIn: z.boolean().optional(),
 });
 
 export type StoredBackups = z.infer<typeof storedBackupsSchema>;
@@ -310,7 +312,7 @@ export function resolveBackups(base: BackupsBase, stored?: StoredBackups | null)
   const warnings: string[] = [];
   const destinations: DestinationConfig[] = [...base.destinations];
   const destinationSources = new Map<string, BackupSource>(base.destinations.map((d) => [d.id, 'env' as const]));
-  if (base.destinations.length === 0 && base.defaultLocal) {
+  if (base.destinations.length === 0 && base.defaultLocal && stored?.builtIn !== false) {
     destinations.push(base.defaultLocal);
     destinationSources.set(base.defaultLocal.id, 'default');
   }

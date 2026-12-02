@@ -548,6 +548,10 @@ export class Runtime implements AdminApi {
         keepDays: { source: src.retention.keepDays, value: b.retention.keepDays ?? null },
         keepPreSync: { source: src.retention.keepPreSync, value: b.retention.keepPreSync },
       },
+      builtIn: {
+        available: this.envCfg.backupsBase.destinations.length === 0 && this.envCfg.backupsBase.defaultLocal !== null,
+        enabled: src.destinations.get('local') === 'default',
+      },
       encryption: Boolean(b.passphrase),
       warnings: [...this.merged.backupWarnings],
     };
@@ -635,9 +639,7 @@ export class Runtime implements AdminApi {
   private destinationFromEnv(id: string, verb: string): void {
     const source = this.merged.cfg.backups.sources.destinations.get(id);
     if (source === 'env') throw new AdminError(409, `"${id}" is set in the environment or config file; ${verb} it there`);
-    if (source === 'default') {
-      throw new AdminError(409, `"${id}" is the built-in destination in DATA_DIR. Set BACKUP_DEFAULT_LOCAL=false to turn it off.`);
-    }
+    if (source === 'default') throw new AdminError(409, `"${id}" is the built-in destination in DATA_DIR: turn it off instead`);
   }
 
   async updateBackupDestination(id: string, input: BackupDestinationInput, session: Session): Promise<void> {
@@ -661,14 +663,19 @@ export class Runtime implements AdminApi {
     );
   }
 
-  async removeBackupDestination(id: string, session: Session): Promise<void> {
-    this.destinationFromEnv(id, 'remove');
-    if (!this.storedDestination(id)) throw new AdminError(404, `Unknown backup destination "${id}"`);
+  // Refuses to take away a destination that sync jobs back up to.
+  private async refuseIfUsed(id: string): Promise<void> {
     const sync = this.built ? await this.built.sync.ready : null;
     const users = (sync?.overview().jobs ?? []).filter((j) => j.backup.destinations.includes(id)).map((j) => j.name || j.id);
     if (users.length) {
       throw new AdminError(409, `Sync jobs back up to "${id}" before they run: ${users.join(', ')}. Change them first.`);
     }
+  }
+
+  async removeBackupDestination(id: string, session: Session): Promise<void> {
+    this.destinationFromEnv(id, 'remove');
+    if (!this.storedDestination(id)) throw new AdminError(404, `Unknown backup destination "${id}"`);
+    await this.refuseIfUsed(id);
     await this.changeFleet(
       (next) => {
         const list = next.backups?.destinations ?? [];
@@ -677,6 +684,28 @@ export class Runtime implements AdminApi {
       session.u,
       'backups.destination.remove',
       `${id} (backups stored there are kept)`
+    );
+  }
+
+  async setBuiltInDestination(enabled: boolean, session: Session): Promise<void> {
+    const builtIn = this.envCfg.backupsBase.defaultLocal;
+    if (!builtIn || this.envCfg.backupsBase.destinations.length > 0) {
+      throw new AdminError(409, 'There is no built-in destination: the environment or config file names the destinations (or sets BACKUP_DEFAULT_LOCAL=false)');
+    }
+    if (enabled && this.storedDestination(builtIn.id)) {
+      throw new AdminError(409, `A destination added here is named "${builtIn.id}". Remove it first.`);
+    }
+    if (!enabled) await this.refuseIfUsed(builtIn.id);
+    await this.changeFleet(
+      (next) => {
+        const b: StoredBackups = { destinations: [], ...next.backups };
+        if (enabled) delete b.builtIn;
+        else b.builtIn = false;
+        next.backups = b;
+      },
+      session.u,
+      'backups.builtin',
+      enabled ? 'built-in destination turned on' : 'built-in destination turned off (its backups are kept)'
     );
   }
 
@@ -790,7 +819,10 @@ function destinationFields(d: DestinationConfig): BackupDestinationFields {
 
 function destinationSecrets(d: StoredDestination): string[] {
   if (d.type === 's3') return [d.secretAccessKey, d.accessKeyId];
-  if (d.type === 'webdav' && d.password) return [d.password];
+  // WebDAV sends them as Basic credentials, which an error page may echo.
+  if (d.type === 'webdav' && d.password) {
+    return [d.password, Buffer.from(`${d.username ?? ''}:${d.password}`).toString('base64')];
+  }
   return [];
 }
 

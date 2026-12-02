@@ -487,6 +487,9 @@ export interface BackupSettingsView {
     keepDays: BackupSetting<number | null>; // null: no age limit
     keepPreSync: BackupSetting<number>;
   };
+  // The DATA_DIR/backups destination: available when the environment and
+  // config file name no destination; it can be turned off here.
+  builtIn: { available: boolean; enabled: boolean };
   // The passphrase can only be set in the environment or config file.
   encryption: boolean;
   // Stored settings the environment overrides, or that no longer work.

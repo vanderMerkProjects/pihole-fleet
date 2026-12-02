@@ -246,6 +246,12 @@ export function adminRouter(admin: AdminApi): Router {
     await admin.removeBackupDestination(String(req.params.id), s);
     ok(res);
   }));
+  r.put('/admin/backups/builtin', handle(async (req, res, s) => {
+    const body = parseBody(z.object({ enabled: z.boolean() }), req, res);
+    if (!body) return;
+    await admin.setBuiltInDestination(body.enabled, s);
+    ok(res);
+  }));
   r.put('/admin/backups/settings', handle(async (req, res, s) => {
     const body = parseBody(policySchema, req, res);
     if (!body) return;

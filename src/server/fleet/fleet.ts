@@ -100,7 +100,7 @@ export class Fleet {
     this.held++;
     const run = this.rolling
       .then(() => {
-        if (this.retired) throw new Error('The Pi-hole instances were changed, so this was not run. Try again.');
+        if (this.retired) throw new Error('The instances or backup settings were changed, so this was not run. Try again.');
         return fn();
       })
       .finally(() => {
