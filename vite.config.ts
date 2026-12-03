@@ -10,9 +10,10 @@ export default defineConfig({
   },
   server: {
     port: Number(process.env.VITE_PORT ?? 5173),
+    // With the trailing slash, so source files such as /api.ts stay with Vite.
     proxy: {
-      '/api': `http://localhost:${process.env.PORT ?? 8080}`,
-      '/auth': `http://localhost:${process.env.PORT ?? 8080}`,
+      '/api/': `http://localhost:${process.env.PORT ?? 8080}`,
+      '/auth/': `http://localhost:${process.env.PORT ?? 8080}`,
       '/health': `http://localhost:${process.env.PORT ?? 8080}`,
     },
   },
