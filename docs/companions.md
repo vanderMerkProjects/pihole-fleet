@@ -46,7 +46,9 @@ the same. An endpoint keeps its name, since its history goes with it.
 
 Endpoints and the Prometheus server can also be set in the YAML file (`CONFIG_FILE`) under
 `companions:`. These are read-only on the page, and they win over one stored in the app with
-the same name (for the Prometheus server: over the stored one).
+the same name (for the Prometheus server: over the stored one). An endpoint from the YAML file
+can read from a Prometheus server set on the page. While no server is set, endpoints that read from
+Prometheus show an error instead of stats.
 
 ```yaml
 companions:

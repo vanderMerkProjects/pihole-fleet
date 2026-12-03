@@ -130,7 +130,13 @@ const companionTargetSchema = z.object({
 });
 
 const companionSchema = z.object({
-  name: z.string().trim().min(1).max(64),
+  // `.` and `..` would be read as path segments in the endpoint's URL.
+  name: z
+    .string()
+    .trim()
+    .min(1)
+    .max(64)
+    .refine((n) => n !== '.' && n !== '..', 'Choose another name'),
   kind: z.enum(['unbound', 'dnsdist']),
   instances: z.array(z.string().trim().min(1).max(64)).max(500),
   source: z.discriminatedUnion('type', [

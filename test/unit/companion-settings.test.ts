@@ -104,17 +104,25 @@ describe('stored companions', () => {
     ]);
   });
 
-  it('leaves out a stored Prometheus endpoint while no server is set, without failing', () => {
+  it('keeps a Prometheus endpoint listed while no server is set, and lets a stored server serve one from the config file', () => {
+    const labels: [string, string][] = [['job', 'unbound']];
     const stored: StoredSettings = {
       version: 1,
       sessionSecret: 'x'.repeat(32),
       auth: {},
       instances: [],
-      companions: { endpoints: [{ name: 'p', kind: 'unbound', instances: [], source: { type: 'prometheus', labels: [['job', 'unbound']] } }] },
+      companions: { endpoints: [{ name: 'p', kind: 'unbound', instances: [], source: { type: 'prometheus', labels } }] },
     };
     const m = mergeSettings(base, stored);
-    expect(m.cfg.companions.endpoints).toEqual([]);
-    expect(m.companionWarnings).toEqual(['Companion "p" reads from Prometheus, but no Prometheus server is set, so it is left out.']);
+    expect(m.cfg.companions.endpoints.map((e) => e.name)).toEqual(['p']);
+    expect(m.companionWarnings).toEqual(['Companion "p" reads from Prometheus, but no Prometheus server is set.']);
+
+    // An endpoint from the config file, with the server set in the app.
+    const fromFile = { ...base, companions: { prometheus: null, endpoints: [{ name: 'y', kind: 'unbound' as const, instances: [], source: { type: 'prometheus' as const, labels } }] } };
+    const both = mergeSettings(fromFile, { ...stored, companions: { prometheus: { url: 'http://192.0.2.30:9090', insecureTls: false }, endpoints: [] } });
+    expect(both.cfg.companions.prometheus?.url).toBe('http://192.0.2.30:9090');
+    expect(both.cfg.companions.endpoints.map((e) => e.name)).toEqual(['y']);
+    expect(both.companionWarnings).toEqual([]);
   });
 });
 
@@ -176,6 +184,7 @@ describe('Unbound & dnsdist settings page', () => {
     expect(wrong.status).toBe(400);
     expect(await error(wrong)).toMatch(/HTTP 404/);
     expect((await add({ ...unbound, instances: ['nope'] })).status).toBe(400);
+    expect((await add({ ...unbound, name: '..' })).status).toBe(400);
     expect((await add(unbound)).status).toBe(200);
     expect((await add(unbound)).status).toBe(409);
     expect(await features()).toBe(true);

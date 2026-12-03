@@ -832,8 +832,8 @@ export class Runtime implements AdminApi {
   // Reads the endpoint once with these settings: it must answer with the
   // kind's metrics (a service that is down is fine).
   private async probeCompanion(e: StoredCompanionEndpoint): Promise<void> {
-    const endpoint: CompanionEndpoint | null = storedEndpoint(e, this.merged.cfg.companions.prometheus);
-    if (!endpoint) throw new AdminError(400, 'Set the Prometheus server first');
+    if (e.source.type === 'prometheus' && !this.merged.cfg.companions.prometheus) throw new AdminError(400, 'Set the Prometheus server first');
+    const endpoint: CompanionEndpoint = storedEndpoint(e);
     const monitor = new CompanionMonitor({ prometheus: this.merged.cfg.companions.prometheus, endpoints: [endpoint] });
     await monitor.scrapeAll();
     const view = (await monitor.list()).at(0);
@@ -853,12 +853,20 @@ export class Runtime implements AdminApi {
       (next) => {
         // Checked again: another add may have finished while this one was testing.
         if (taken()) throw new AdminError(409, `There already is a companion named "${e.name}"`);
+        this.refuseWithoutPrometheus(e);
         next.endpoints = [...next.endpoints, e];
       },
       session.u,
       'companions.add',
       `${e.name} (${e.kind})`
     );
+  }
+
+  // The Prometheus server may have been removed while the endpoint was tested.
+  private refuseWithoutPrometheus(e: StoredCompanionEndpoint): void {
+    if (e.source.type === 'prometheus' && !this.merged.cfg.companions.prometheus) {
+      throw new AdminError(409, 'The Prometheus server was removed meanwhile. Set it up again first.');
+    }
   }
 
   private companionFromEnv(name: string, verb: string): void {
@@ -879,6 +887,7 @@ export class Runtime implements AdminApi {
     await this.changeCompanions(
       (next) => {
         if (!next.endpoints.some((x) => x.name === name)) throw new AdminError(404, `Unknown companion "${name}"`);
+        this.refuseWithoutPrometheus(e);
         next.endpoints = next.endpoints.map((x) => (x.name === name ? e : x));
       },
       session.u,
@@ -943,7 +952,8 @@ export class Runtime implements AdminApi {
     if (!this.stored?.companions?.prometheus) throw new AdminError(404, 'No Prometheus server is set here');
     await this.changeCompanions(
       (next) => {
-        const users = next.endpoints.filter((e) => e.source.type === 'prometheus').map((e) => e.name);
+        // Endpoints from the environment may rely on this server too.
+        const users = this.merged.cfg.companions.endpoints.filter((e) => e.source.type === 'prometheus').map((e) => e.name);
         if (users.length) throw new AdminError(409, `These companions read from Prometheus: ${users.join(', ')}. Change or remove them first.`);
         delete next.prometheus;
       },

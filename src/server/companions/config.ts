@@ -214,11 +214,9 @@ export function storedTarget(t: StoredCompanionTarget): HttpTarget {
   return { url: t.url, ...cred, insecureTls: t.insecureTls };
 }
 
-// A stored endpoint as the monitor reads it; null for a Prometheus endpoint
-// while no Prometheus server is set.
-export function storedEndpoint(e: StoredCompanionEndpoint, prometheus: HttpTarget | null): CompanionEndpoint | null {
+// A stored endpoint as the monitor reads it.
+export function storedEndpoint(e: StoredCompanionEndpoint): CompanionEndpoint {
   const s = e.source;
-  if (s.type === 'prometheus' && !prometheus) return null;
   const source: CompanionSource =
     s.type === 'scrape' ? { type: 'scrape', ...storedTarget(s) } : { type: 'prometheus', labels: s.labels.map(([k, v]) => [k, v]) };
   return { name: e.name, kind: e.kind, instances: [...new Set(e.instances)], source };
@@ -226,8 +224,10 @@ export function storedEndpoint(e: StoredCompanionEndpoint, prometheus: HttpTarge
 
 // Applies the stored settings to the environment and config file part. The
 // environment wins for the Prometheus server and per endpoint name. Stored
-// settings that it overrides, or that can't work, only give warnings: they
-// never stop the app from starting.
+// settings that it overrides, and endpoints that can't work (read from
+// Prometheus while no server is set), only give warnings: they never stop the
+// app from starting, and such an endpoint stays listed, with the error on its
+// stats, so it can be changed or removed.
 export function resolveCompanions(
   base: CompanionsConfig,
   stored: StoredCompanions | undefined
@@ -249,13 +249,13 @@ export function resolveCompanions(
       warnings.push(`Companion "${e.name}" is also set in the environment or config file, which wins.`);
       continue;
     }
-    const endpoint = storedEndpoint(e, prometheus);
-    if (!endpoint) {
-      warnings.push(`Companion "${e.name}" reads from Prometheus, but no Prometheus server is set, so it is left out.`);
-      continue;
-    }
-    endpoints.push(endpoint);
+    endpoints.push(storedEndpoint(e));
     sources.set(e.name, 'app');
+  }
+  if (!prometheus) {
+    for (const e of endpoints) {
+      if (e.source.type === 'prometheus') warnings.push(`Companion "${e.name}" reads from Prometheus, but no Prometheus server is set.`);
+    }
   }
   return { config: { prometheus, endpoints }, sources: { prometheus: prometheusSource, endpoints: sources }, warnings };
 }
@@ -286,7 +286,7 @@ export function loadCompanions(raw: unknown, env: NodeJS.ProcessEnv): Companions
     if (e.scrape) {
       source = { type: 'scrape', ...target(e.scrape, where) };
     } else {
-      if (!prometheus) throw new Error(`${where} reads from Prometheus, but companions.prometheus.url (or PROMETHEUS_URL) is not set`);
+      // The server may also be set in the app: checked once both are merged.
       source = { type: 'prometheus', labels: Object.entries(e.prometheus?.labels ?? {}) };
     }
     endpoints.push({ name: e.name, kind: e.kind, instances: [...new Set(e.instances ?? [])], source });
