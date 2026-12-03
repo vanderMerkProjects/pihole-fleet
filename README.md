@@ -37,6 +37,11 @@ needs to be installed on the Pi-holes.
 
   Each instance also gets a status card (blocking, version, gravity age, diagnosis
   messages), and blocking can be toggled on all instances.
+- **Query log.** The queries of all Pi-holes merged into one log, or of one Pi-hole on its own:
+  - filters on domain, client, blocked or allowed, upstream, status and query type
+    (Pi-hole's own filters, with `*` as a wildcard);
+  - live mode, refreshed every 2 seconds;
+  - older queries page by page, as far back as each Pi-hole keeps them in memory.
 - **Scheduled sync** (replaces tools like nebula-sync): jobs that run one-way from a source, two-way, or as
   a full Teleporter copy, on an interval, a cron schedule or on demand, with dry runs. Choose which list
   types and settings to sync with include/exclude patterns, how deletions and conflicts are handled, a

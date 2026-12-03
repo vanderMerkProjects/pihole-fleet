@@ -874,3 +874,44 @@ ul.plain li {
 .line-chart polyline[class] {
   fill: none;
 }
+
+/* Query log */
+.query-filters {
+  margin-bottom: 0.8rem;
+}
+.query-filters input[type='search'] {
+  width: 220px;
+}
+.query-filters select {
+  max-width: 16rem;
+}
+table.query-log tr.blocked td:first-child {
+  box-shadow: inset 3px 0 0 var(--blocked);
+}
+table.query-log tr.fresh td {
+  animation: query-fresh 2s ease-out;
+}
+@keyframes query-fresh {
+  from {
+    background: var(--ok-bg);
+  }
+  to {
+    background: transparent;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  table.query-log tr.fresh td {
+    animation: none;
+  }
+}
+table.query-log button.link {
+  padding: 0;
+  text-align: left;
+  font: inherit;
+  color: inherit;
+  word-break: break-all;
+}
+table.query-log button.link:hover {
+  color: var(--accent);
+  text-decoration: underline;
+}

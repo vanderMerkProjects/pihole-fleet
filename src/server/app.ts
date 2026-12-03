@@ -24,6 +24,7 @@ import { BackupService } from './backups/service.js';
 import { backupsRouter } from './routes/backups.js';
 import { CompanionMonitor } from './companions/monitor.js';
 import { companionsRouter } from './routes/companions.js';
+import { queriesRouter } from './routes/queries.js';
 
 export interface AppOptions {
   cfJwks?: JWTVerifyGetKey;
@@ -109,6 +110,7 @@ export function createApp(cfg: AppConfig, opts: AppOptions = {}): BuiltApp {
   api.use(overviewRouter(ctx));
   api.use(entriesRouter(ctx));
   api.use(dnsRouter(ctx));
+  api.use(queriesRouter(ctx));
   api.use(settingsRouter(ctx));
   api.use(syncRouter(ctx, sync));
   api.use(backupsRouter(ctx, backups));
