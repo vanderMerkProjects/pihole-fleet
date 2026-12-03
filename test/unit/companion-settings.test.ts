@@ -201,6 +201,13 @@ describe('Unbound & dnsdist settings page', () => {
         fields: { type: 'scrape', url: `${exporter.url}/unbound/metrics`, auth: { type: 'none' }, insecureTls: false },
       },
     ]);
+    // Serving other Pi-holes keeps the readings, and shows the new ones.
+    const before = list.at(0)?.checkedAt;
+    expect((await c.req('/api/admin/companions/endpoints/unbound-a', { method: 'PUT', json: { ...unbound, instances: [] } })).status).toBe(200);
+    const after = ((await (await c.req('/api/companions')).json()) as CompanionView[]).at(0);
+    expect(after?.instances).toEqual([]);
+    expect(before).not.toBeNull();
+    expect((await c.req('/api/admin/companions/endpoints/unbound-a', { method: 'PUT', json: unbound })).status).toBe(200);
     // The name stays: the history goes with it.
     const renamed = await c.req('/api/admin/companions/endpoints/unbound-a', { method: 'PUT', json: { ...unbound, name: 'other' } });
     expect(renamed.status).toBe(400);
