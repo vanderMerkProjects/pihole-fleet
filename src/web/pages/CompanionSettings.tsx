@@ -53,7 +53,7 @@ export function CompanionSettings({ onChanged }: { onChanged: () => Promise<void
               Stats
             </Link>
           )}
-          <button type="button" className="primary" disabled={busy || editing !== null} onClick={() => { setEditing('new'); }}>
+          <button type="button" className="primary" disabled={busy || !view || editing !== null} onClick={() => { setEditing('new'); }}>
             Add endpoint
           </button>
         </div>

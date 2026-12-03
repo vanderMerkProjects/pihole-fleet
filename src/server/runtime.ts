@@ -829,15 +829,23 @@ export class Runtime implements AdminApi {
     };
   }
 
+  // Which Prometheus server is set (null: none), to tell whether it changed.
+  private prometheusKey(): string | null {
+    const p = this.merged.cfg.companions.prometheus;
+    return p ? JSON.stringify([p.url, p.headers, p.insecureTls]) : null;
+  }
+
   // Reads the endpoint once with these settings: it must answer with the
-  // kind's metrics (a service that is down is fine).
-  private async probeCompanion(e: StoredCompanionEndpoint): Promise<void> {
+  // kind's metrics (a service that is down is fine). Returns the Prometheus
+  // server it was read through, for a save to check it is still the same.
+  private async probeCompanion(e: StoredCompanionEndpoint): Promise<string | null> {
     if (e.source.type === 'prometheus' && !this.merged.cfg.companions.prometheus) throw new AdminError(400, 'Set the Prometheus server first');
     const endpoint: CompanionEndpoint = storedEndpoint(e);
     const monitor = new CompanionMonitor({ prometheus: this.merged.cfg.companions.prometheus, endpoints: [endpoint] });
     await monitor.scrapeAll();
     const view = (await monitor.list()).at(0);
     if (view?.state === 'error') throw new AdminError(400, `Could not read ${e.kind} stats with these settings: ${view.error ?? 'no answer'}`);
+    return this.prometheusKey();
   }
 
   async testCompanion(input: CompanionEndpointInput, name?: string): Promise<void> {
@@ -848,12 +856,12 @@ export class Runtime implements AdminApi {
     const e = this.companionConfig(input);
     const taken = () => this.merged.sources.companions.endpoints.has(e.name) || this.storedCompanion(e.name) !== undefined;
     if (taken()) throw new AdminError(409, `There already is a companion named "${e.name}"`);
-    await this.probeCompanion(e);
+    const server = await this.probeCompanion(e);
     await this.changeCompanions(
       (next) => {
         // Checked again: another add may have finished while this one was testing.
         if (taken()) throw new AdminError(409, `There already is a companion named "${e.name}"`);
-        this.refuseWithoutPrometheus(e);
+        this.refuseChangedPrometheus(e, server);
         next.endpoints = [...next.endpoints, e];
       },
       session.u,
@@ -862,10 +870,11 @@ export class Runtime implements AdminApi {
     );
   }
 
-  // The Prometheus server may have been removed while the endpoint was tested.
-  private refuseWithoutPrometheus(e: StoredCompanionEndpoint): void {
-    if (e.source.type === 'prometheus' && !this.merged.cfg.companions.prometheus) {
-      throw new AdminError(409, 'The Prometheus server was removed meanwhile. Set it up again first.');
+  // The Prometheus server may have been changed or removed while the
+  // endpoint was tested through it.
+  private refuseChangedPrometheus(e: StoredCompanionEndpoint, testedWith: string | null): void {
+    if (e.source.type === 'prometheus' && this.prometheusKey() !== testedWith) {
+      throw new AdminError(409, 'The Prometheus server was changed meanwhile. Test the endpoint again.');
     }
   }
 
@@ -883,11 +892,11 @@ export class Runtime implements AdminApi {
       throw new AdminError(400, 'A companion keeps its name (its history goes with it). Add a new one instead.');
     }
     const e = this.companionConfig(input, existing);
-    await this.probeCompanion(e);
+    const server = await this.probeCompanion(e);
     await this.changeCompanions(
       (next) => {
         if (!next.endpoints.some((x) => x.name === name)) throw new AdminError(404, `Unknown companion "${name}"`);
-        this.refuseWithoutPrometheus(e);
+        this.refuseChangedPrometheus(e, server);
         next.endpoints = next.endpoints.map((x) => (x.name === name ? e : x));
       },
       session.u,
