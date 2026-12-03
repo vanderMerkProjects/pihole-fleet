@@ -263,7 +263,11 @@ describe('API tokens', () => {
     const posts = new Map(ops.filter((o) => o.method === 'post').map((o) => [o.path, o.op as unknown as { responses: object }]));
     const statuses = (path: string) => Object.keys(posts.get(path)?.responses ?? {});
     expect(statuses('/sync/jobs')).toContain('201');
-    expect(statuses('/sync/jobs/{id}/run')).toContain('202');
+    expect(statuses('/sync/jobs/{id}/run')).toEqual(expect.arrayContaining(['200', '202']));
+    // A body the route can do without isn't required; one it needs is.
+    const required = (path: string) => (posts.get(path) as { requestBody?: { required: boolean } } | undefined)?.requestBody?.required;
+    expect(required('/sync/jobs/{id}/run')).toBe(false);
+    expect(required('/blocking')).toBe(true);
     expect(statuses('/blocking')).toContain('200');
     // Every documented GET without parameters is served.
     for (const { path, method } of ops) {
@@ -279,5 +283,17 @@ describe('API tokens', () => {
     expect((await call('/instances', value)).status).toBe(200);
     // The config file token is gone with the config file.
     expect((await call('/instances', fromFile.token)).status).toBe(401);
+    // An app token of that name, shadowed once the config file is back, can't
+    // be removed in a way that looks as if the config file's token were gone.
+    c = new Client(app.url);
+    await c.login();
+    const shadowed = await token('monitoring', ['backups']);
+    await app.close();
+    app = await start({ DATA_DIR: dataDir, CONFIG_FILE: join(dataDir, 'config.yaml'), PIHOLE_INSTANCES: 'pi-a|http://127.0.0.1:9|pw' });
+    c = new Client(app.url);
+    await c.login();
+    expect((await call('/instances', shadowed)).status).toBe(401);
+    expect((await c.req('/api/admin/tokens/monitoring', { method: 'DELETE' })).status).toBe(409);
+    expect((await call('/instances', fromFile.token)).status).toBe(200);
   });
 });

@@ -140,6 +140,10 @@ function TokenForm({ names, onClose, onCreated }: { names: string[]; onClose: ()
   const [days, setDays] = useState<number | null>(90);
   const { busy, error, run } = useBusy();
   const taken = names.includes(name.trim().toLowerCase());
+  // Stays open while the token is being made, so its answer has a form to close.
+  const close = () => {
+    if (!busy) onClose();
+  };
 
   const toggle = (s: ApiScope, on: boolean) => {
     setScopes((cur) => (on ? [...cur, s] : cur.filter((x) => x !== s)));
@@ -152,7 +156,7 @@ function TokenForm({ names, onClose, onCreated }: { names: string[]; onClose: ()
   };
 
   return (
-    <Modal title="New API token" onClose={onClose}>
+    <Modal title="New API token" onClose={close}>
       <form className="form" onSubmit={(e) => void save(e)}>
         <label>
           Name
@@ -193,7 +197,7 @@ function TokenForm({ names, onClose, onCreated }: { names: string[]; onClose: ()
         </label>
         <ErrorBox error={error} />
         <div className="row gap end">
-          <button type="button" onClick={onClose}>
+          <button type="button" onClick={close} disabled={busy}>
             Cancel
           </button>
           <button type="submit" className="primary" disabled={busy || scopes.length === 0 || taken}>

@@ -3,7 +3,7 @@
 
 import { z } from 'zod';
 import { API_SCOPE_INFO } from '../../shared/api.js';
-import type { ApiRegistry, ApiRoute } from './registry.js';
+import type { ApiRegistry, ApiRoute, ApiSuccess } from './registry.js';
 
 type Json = Record<string, unknown>;
 
@@ -26,6 +26,12 @@ const errorResponse = (description: string): Json => ({
   content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } },
 });
 
+const SUCCESS = new Map<ApiSuccess, string>([
+  [200, 'OK'],
+  [201, 'Created'],
+  [202, 'Accepted'],
+]);
+
 function operation(route: ApiRoute): Json {
   const params: Json[] = [];
   for (const seg of route.path.split('/')) {
@@ -42,14 +48,20 @@ function operation(route: ApiRoute): Json {
     operationId: `${route.method}${route.path.replace(/[/:-](\w)/g, (_m, c: string) => c.toUpperCase()).replace(/\W/g, '')}`,
     'x-scope': route.scope,
     responses: {
-      [String(route.status ?? 200)]: { description: route.status === 202 ? 'Accepted' : route.status === 201 ? 'Created' : 'OK', content: { [MEDIA[route.response ?? 'json']]: {} } },
+      ...Object.fromEntries(
+        [route.status ?? 200].flat().map((status) => [
+          String(status),
+          { description: SUCCESS.get(status) ?? 'OK', content: { [MEDIA[route.response ?? 'json']]: {} } },
+        ])
+      ),
       400: errorResponse('Invalid request'),
       401: errorResponse('No token, or an unknown or expired one'),
       403: errorResponse('The token lacks the scope this route needs'),
     },
   };
   if (params.length) op.parameters = params;
-  if (route.body) op.requestBody = { required: true, content: { 'application/json': { schema: bodySchema(route.body) } } };
+  // A body the route also accepts leaving out (an optional schema) isn't required.
+  if (route.body) op.requestBody = { required: !route.body.safeParse(undefined).success, content: { 'application/json': { schema: bodySchema(route.body) } } };
   return op;
 }
 

@@ -17,6 +17,8 @@ export interface ApiQueryParam {
   required?: boolean;
 }
 
+export type ApiSuccess = 200 | 201 | 202;
+
 export interface ApiRouteDoc {
   scope: ApiScope;
   summary: string;
@@ -25,8 +27,8 @@ export interface ApiRouteDoc {
   query?: ApiQueryParam[];
   // What a successful answer is; JSON when not given.
   response?: 'json' | 'zip' | 'ndjson' | 'binary';
-  // Its status; 200 when not given.
-  status?: 200 | 201 | 202;
+  // Its status, or each status it can answer with; 200 when not given.
+  status?: ApiSuccess | ApiSuccess[];
 }
 
 export interface ApiRoute extends ApiRouteDoc {

@@ -1017,13 +1017,13 @@ export class Runtime implements AdminApi {
     await this.changeTokens(
       (list) => {
         // Names are unique ignoring case.
-        const i = list.findIndex((t) => t.name.toLowerCase() === name.toLowerCase());
-        if (i < 0) {
-          const fromFile = this.envCfg.apiTokens.some((t) => t.name.toLowerCase() === name.toLowerCase());
-          throw fromFile
-            ? new AdminError(409, `API token "${name}" is set in the config file; remove it there.`)
-            : new AdminError(404, `There is no API token named "${name}".`);
+        // A config-file token wins over a stored one of the same name, so
+        // removing the stored one would leave the token working.
+        if (this.envCfg.apiTokens.some((t) => t.name.toLowerCase() === name.toLowerCase())) {
+          throw new AdminError(409, `API token "${name}" is set in the config file; remove it there.`);
         }
+        const i = list.findIndex((t) => t.name.toLowerCase() === name.toLowerCase());
+        if (i < 0) throw new AdminError(404, `There is no API token named "${name}".`);
         list.splice(i, 1);
       },
       session.u,

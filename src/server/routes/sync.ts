@@ -73,7 +73,7 @@ export function syncRouter(ctx: Ctx, sync: SyncModule, registry: ApiRegistry): R
       summary: 'Run a sync job',
       description: 'A real run starts in the background (202); follow it with GET /sync. With dryRun the planned changes come back (200).',
       body: runSchema,
-      status: 202,
+      status: [202, 200],
     },
     wrap(async (req, res) => {
     const service = await sync.ready;
