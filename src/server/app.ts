@@ -25,6 +25,17 @@ import { backupsRouter } from './routes/backups.js';
 import { CompanionMonitor } from './companions/monitor.js';
 import { companionsRouter } from './routes/companions.js';
 import { queriesRouter } from './routes/queries.js';
+import { ApiRegistry, documented } from './api/registry.js';
+import { buildOpenApi } from './api/openapi.js';
+import { type ApiTokenConfig, TokenStore } from './api/tokens.js';
+import { API_TOKEN_PREFIX } from '../shared/api.js';
+
+declare module 'express-serve-static-core' {
+  interface Request {
+    // Set on /api/v1 requests: the API token they carry.
+    apiToken?: ApiTokenConfig;
+  }
+}
 
 export interface AppOptions {
   cfJwks?: JWTVerifyGetKey;
@@ -36,6 +47,8 @@ export interface AppOptions {
   oidcTest?: OidcTestHooks;
   // Kept across rebuilds, so the stats history survives settings changes.
   companions?: CompanionMonitor;
+  // Kept across rebuilds; built from the configuration when not given.
+  tokens?: TokenStore;
 }
 
 export interface BuiltApp {
@@ -94,6 +107,45 @@ export function createApp(cfg: AppConfig, opts: AppOptions = {}): BuiltApp {
     authRouter(current.auth)(req, res, next);
   });
 
+  // The routes both the app (/api, with a session) and API tokens (/api/v1)
+  // use. Only those registered with their scope are reachable with a token.
+  const registry = new ApiRegistry();
+  const features = express.Router();
+  // Optional parts that are set up, so the app shows their pages.
+  documented(features, registry, 'Overview').get('/features', { scope: 'read', summary: 'Optional parts that are set up' }, (_req, res) => {
+    res.json({ companions: companions.configured });
+  });
+  const shared = [
+    features,
+    overviewRouter(ctx, registry),
+    entriesRouter(ctx, registry),
+    dnsRouter(ctx, registry),
+    queriesRouter(ctx, registry),
+    settingsRouter(ctx, registry),
+    syncRouter(ctx, sync, registry),
+    backupsRouter(ctx, backups, registry),
+    companionsRouter(companions, registry),
+  ];
+  const openApi = buildOpenApi(registry, cfg.baseUrl);
+  const tokens = opts.tokens ?? new TokenStore(cfg.apiTokens);
+  const notFound = (_req: Request, res: Response) => {
+    res.status(404).json({ error: 'Not found' });
+  };
+
+  // Before /api, which would otherwise take these requests.
+  const v1 = express.Router();
+  v1.use((req, res, next) => {
+    res.set('Cache-Control', 'no-store');
+    tokenGuard(tokens, registry)(req, res, next);
+  });
+  v1.use(express.json({ limit: '2mb' }));
+  v1.get('/openapi.json', (_req, res) => {
+    res.json(openApi);
+  });
+  for (const router of shared) v1.use(router);
+  v1.use(notFound);
+  app.use('/api/v1', v1);
+
   const api = express.Router();
   api.use(express.json({ limit: '2mb' }));
   api.use((req, res, next) => {
@@ -103,22 +155,13 @@ export function createApp(cfg: AppConfig, opts: AppOptions = {}): BuiltApp {
     res.set('Cache-Control', 'no-store');
     next();
   });
-  // Optional parts that are set up, so the app shows their pages.
-  api.get('/features', (_req, res) => {
-    res.json({ companions: companions.configured });
+  // For the API docs page.
+  api.get('/openapi.json', (_req, res) => {
+    res.json(openApi);
   });
-  api.use(overviewRouter(ctx));
-  api.use(entriesRouter(ctx));
-  api.use(dnsRouter(ctx));
-  api.use(queriesRouter(ctx));
-  api.use(settingsRouter(ctx));
-  api.use(syncRouter(ctx, sync));
-  api.use(backupsRouter(ctx, backups));
-  api.use(companionsRouter(companions));
+  for (const router of shared) api.use(router);
   if (opts.admin) api.use(adminRouter(opts.admin));
-  api.use((_req, res) => {
-    res.status(404).json({ error: 'Not found' });
-  });
+  api.use(notFound);
   app.use('/api', api);
 
   serveSpa(app);
@@ -136,6 +179,45 @@ export function createApp(cfg: AppConfig, opts: AppOptions = {}): BuiltApp {
       current = { auth: new Auth(next, { ...authOpts, sessions: old.sessions }) };
       old.retire();
     },
+  };
+}
+
+// /api/v1: an API token (Authorization: Bearer pft_…) is the only way in. No
+// cookies are read or set, so no CSRF token is needed. A token reaches only
+// the registered routes its scopes allow; the admin pages' routes aren't
+// mounted here at all.
+function tokenGuard(tokens: TokenStore, registry: ApiRegistry) {
+  const refuse = (res: Response, status: 401 | 403, error: string) => {
+    if (status === 401) res.set('WWW-Authenticate', 'Bearer');
+    res.status(status).json({ error });
+  };
+  return (req: Request, res: Response, next: NextFunction): void => {
+    const m = /^Bearer\s+(\S+)\s*$/i.exec(req.get('authorization') ?? '');
+    const value = m?.[1];
+    if (!value?.startsWith(API_TOKEN_PREFIX)) {
+      refuse(res, 401, `Send an API token: Authorization: Bearer ${API_TOKEN_PREFIX}…`);
+      return;
+    }
+    const checked = tokens.check(value);
+    if (!checked.ok) {
+      refuse(res, 401, checked.reason === 'expired' ? 'This API token has expired' : 'Unknown API token');
+      return;
+    }
+    req.apiToken = checked.token;
+    if (req.method === 'GET' && req.path === '/openapi.json') {
+      next();
+      return;
+    }
+    const route = registry.match(req.method, req.path);
+    if (!route) {
+      res.status(404).json({ error: 'Not found' });
+      return;
+    }
+    if (!checked.token.scopes.includes(route.scope)) {
+      refuse(res, 403, `This API token lacks the "${route.scope}" scope this route needs`);
+      return;
+    }
+    next();
   };
 }
 

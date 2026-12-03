@@ -1,0 +1,97 @@
+# API
+
+Scripts, dashboards and home automation can use Pi-hole Fleet's API with an **API token**.
+For example, Home Assistant can turn blocking off for a while, or a script can add domains to
+every Pi-hole at once.
+
+The API lives under `/api/v1` and takes tokens only. A browser session doesn't work there,
+and a token doesn't work on the app's own pages. The **API docs** page in the app lists every
+route, with its scope, parameters and request body. The same description is available as an
+OpenAPI 3.1 document at `/api/v1/openapi.json`, for use with any OpenAPI tool.
+
+```bash
+curl -H "Authorization: Bearer pft_…" https://fleet.example.com/api/v1/status
+```
+
+If a sign-in proxy (Cloudflare Access, Authelia, …) sits in front of the app, it also guards
+`/api/v1`. Either let `/api/v1` through to the app, which checks the token itself, or give the
+tool the proxy's credentials too, such as a Cloudflare Access service token.
+
+## Scopes
+
+Each token has one or more scopes, and each route needs one of them:
+
+| Scope | Allows |
+| --- | --- |
+| `read` | Status, stats, the query log, lists, local DNS, the settings diff, sync jobs, the backups list, Unbound and dnsdist stats, activity. |
+| `blocking` | Turn blocking on or off, with an optional timer. |
+| `entries` | Add, change, enable, delete and sync allow/deny entries, adlists, groups, clients and local DNS records. |
+| `settings` | Apply Pi-hole setting changes across instances. |
+| `maintenance` | Restart DNS and update gravity. |
+| `sync` | Create, change, delete and run sync jobs. |
+| `backups` | Run, download, restore and delete backups, and download Teleporter exports. |
+
+Scopes don't include each other: a token that turns blocking off and also reads the status
+needs both `blocking` and `read`.
+
+Teleporter exports and backups hold the Pi-holes' secrets, such as password hashes. That is
+why downloading them needs `backups`, not `read`.
+
+No token can reach the admin pages: Pi-hole instances, Sign-in, backup and companion settings,
+and the API tokens themselves. Those need a signed-in session.
+
+## Making tokens
+
+### In the app
+
+When the app stores its settings (`DATA_DIR` is set), make tokens on the **API tokens** page.
+Pick a name, the scopes, and when the token expires (30 days, 90 days, a year or never). The
+token appears once, when it is made: copy it then. The app keeps only a SHA-256 hash of it.
+
+Removing a token stops it at once. The page also shows when each token was last used since the
+app started.
+
+### In the config file
+
+Tokens can also go in the YAML file (`CONFIG_FILE`), by their hash:
+
+```yaml
+api:
+  tokens:
+    - name: home-assistant
+      scopes: [read, blocking]
+      sha256: "3f1c…"          # 64 hex characters, in quotes
+      expires: "2027-12-31T00:00:00Z"   # optional
+```
+
+Make a token and its hash with:
+
+```bash
+docker run --rm ghcr.io/vandermerkprojects/pihole-fleet node dist/server/new-token.js
+```
+
+It prints the token, to give to the tool that uses it, and its hash for the config file. Put the
+hash in quotes: YAML would read a hash of only digits as a number. For a token you already have, pass it as an argument to get its hash.
+
+A token in the config file wins over one made in the app with the same name (names are compared
+ignoring case). The app lists it as set by the config file and can't remove it.
+
+## Errors
+
+| Status | Meaning |
+| --- | --- |
+| `401` | No token, a token the app doesn't know, or an expired one. |
+| `403` | The token lacks the scope the route needs. |
+| `404` | No such route (also for the admin routes, which aren't part of the API). |
+
+Errors come back as JSON: `{"error": "…"}`.
+
+## Activity log
+
+Changes made with a token appear in the activity log as `token:<name>`, so you can see which
+tool did what.
+
+## Stability
+
+The API serves the same routes as the app's own pages, so a route's request and answer can
+change between versions. Check the API docs page after an upgrade.

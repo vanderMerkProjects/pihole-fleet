@@ -1,0 +1,93 @@
+// The routes API tokens may use, with what they need and what they take.
+// Routers register their token-usable routes through `documented()`, which
+// adds the route to the router and to this registry. The /api/v1 guard lets
+// a token through only to a route found here, with the scope listed for it,
+// and the OpenAPI document is built from the same entries: a route that
+// isn't registered here is neither reachable with a token nor documented.
+
+import type { NextFunction, Request, Response, Router } from 'express';
+import type { z } from 'zod';
+import type { ApiScope } from '../../shared/api.js';
+
+export type ApiMethod = 'get' | 'post' | 'put' | 'delete';
+
+export interface ApiQueryParam {
+  name: string;
+  description: string;
+  required?: boolean;
+}
+
+export interface ApiRouteDoc {
+  scope: ApiScope;
+  summary: string;
+  description?: string;
+  body?: z.ZodType;
+  query?: ApiQueryParam[];
+  // What a successful answer is; JSON when not given.
+  response?: 'json' | 'zip' | 'ndjson' | 'binary';
+}
+
+export interface ApiRoute extends ApiRouteDoc {
+  method: ApiMethod;
+  // Express syntax: segments, `:param` for one path segment.
+  path: string;
+  tag: string;
+}
+
+type Handler = (req: Request, res: Response, next: NextFunction) => unknown;
+
+interface Compiled {
+  route: ApiRoute;
+  pattern: RegExp;
+}
+
+function compile(path: string): RegExp {
+  const parts = path.split('/').map((seg) => (seg.startsWith(':') ? '[^/]+' : seg.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+  return new RegExp(`^${parts.join('/')}/?$`);
+}
+
+export class ApiRegistry {
+  private readonly compiled: Compiled[] = [];
+
+  get routes(): ApiRoute[] {
+    return this.compiled.map((c) => c.route);
+  }
+
+  add(route: ApiRoute): void {
+    if (!route.path.startsWith('/')) throw new Error(`API route path must start with "/": ${route.path}`);
+    if (this.compiled.some((c) => c.route.method === route.method && c.route.path === route.path)) {
+      throw new Error(`API route ${route.method.toUpperCase()} ${route.path} is registered twice`);
+    }
+    this.compiled.push({ route, pattern: compile(route.path) });
+  }
+
+  // The registered route for a request method and path (relative to /api/v1).
+  match(method: string, path: string): ApiRoute | null {
+    const m = method.toLowerCase() === 'head' ? 'get' : method.toLowerCase();
+    return this.compiled.find((c) => c.route.method === m && c.pattern.test(path))?.route ?? null;
+  }
+}
+
+// Registers routes on `r` and, with their documentation, in the registry.
+export function documented(r: Router, registry: ApiRegistry, tag: string) {
+  const add =
+    (method: ApiMethod) =>
+    (path: string, doc: ApiRouteDoc, ...handlers: Handler[]): void => {
+      registry.add({ ...doc, method, path, tag });
+      switch (method) {
+        case 'get':
+          r.get(path, ...handlers);
+          break;
+        case 'post':
+          r.post(path, ...handlers);
+          break;
+        case 'put':
+          r.put(path, ...handlers);
+          break;
+        case 'delete':
+          r.delete(path, ...handlers);
+          break;
+      }
+    };
+  return { get: add('get'), post: add('post'), put: add('put'), delete: add('delete') };
+}

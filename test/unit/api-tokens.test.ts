@@ -1,0 +1,242 @@
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { createServer, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { API_SCOPES, type ApiTokenCreated, type ApiTokenSettingsView } from '../../src/shared/api.js';
+import type { AuditEntry, MeResponse } from '../../src/shared/types.js';
+import { hashToken, newToken, TokenStore } from '../../src/server/api/tokens.js';
+import { loadConfig } from '../../src/server/config.js';
+import { Runtime } from '../../src/server/runtime.js';
+
+const CODE = 'ABCD-EFGH-JKMN';
+
+class Client {
+  cookies = new Map<string, string>();
+  csrf = '';
+  constructor(readonly base: string) {}
+  async req(path: string, init: RequestInit & { json?: unknown } = {}) {
+    const headers = new Headers(init.headers);
+    if (this.cookies.size) headers.set('cookie', [...this.cookies].map(([k, v]) => `${k}=${v}`).join('; '));
+    if (this.csrf) headers.set('x-csrf-token', this.csrf);
+    let body = init.body;
+    if (init.json !== undefined) {
+      headers.set('content-type', 'application/json');
+      body = JSON.stringify(init.json);
+    }
+    const res = await fetch(this.base + path, { ...init, body, headers, redirect: 'manual' });
+    for (const c of res.headers.getSetCookie()) {
+      const [pair = ''] = c.split(';');
+      const i = pair.indexOf('=');
+      const v = pair.slice(i + 1);
+      if (v) this.cookies.set(pair.slice(0, i), v);
+      else this.cookies.delete(pair.slice(0, i));
+    }
+    return res;
+  }
+  async login() {
+    await this.req('/auth/login', { method: 'POST', json: { username: 'admin', password: 'correct horse' } });
+    this.csrf = ((await (await this.req('/auth/me')).json()) as MeResponse).csrfToken ?? '';
+  }
+}
+
+async function start(env: Record<string, string>) {
+  const runtime = await Runtime.start(loadConfig({ PORT: '0', ...env }), { setupCode: CODE, log: () => undefined });
+  const server: Server = await new Promise((resolve) => {
+    const s = createServer(runtime.handle).listen(0, '127.0.0.1', () => { resolve(s); });
+  });
+  const url = `http://127.0.0.1:${String((server.address() as AddressInfo).port)}`;
+  return { runtime, url, close: async () => { server.close(); await runtime.stop(); } };
+}
+
+describe('token store', () => {
+  it('knows tokens only by hash, and refuses expired ones', () => {
+    const { token, sha256 } = newToken();
+    expect(token).toMatch(/^pft_[\w-]{43}$/);
+    expect(sha256).toBe(hashToken(token));
+    const store = new TokenStore([
+      { name: 'a', scopes: ['read'], sha256, source: 'app', created: null, createdBy: null, expires: '2030-01-01T00:00:00.000Z' },
+    ]);
+    expect(store.check(token, new Date('2029-12-31T00:00:00Z'))).toMatchObject({ ok: true, token: { name: 'a' } });
+    expect(store.check(token, new Date('2030-01-01T00:00:00Z'))).toEqual({ ok: false, reason: 'expired' });
+    expect(store.check(`${token}x`)).toEqual({ ok: false, reason: 'unknown' });
+    expect(JSON.stringify(store.views())).not.toContain(sha256);
+  });
+});
+
+describe('API tokens in the config file', () => {
+  it('reads the sample block, and refuses a name used twice', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'pf-tokens-cfg-'));
+    const file = join(dir, 'config.yml');
+    // The sample's api block, switched on.
+    const sample = readFileSync('config.example.yml', 'utf8');
+    const lines = sample.split('\n');
+    const start = lines.indexOf('# api:');
+    const end = lines.findIndex((l, i) => i > start && !l.startsWith('#'));
+    expect(start).toBeGreaterThan(0);
+    writeFileSync(file, lines.slice(start, end).map((l) => l.replace(/^# ?/, '')).join('\n'));
+    const cfg = loadConfig({ CONFIG_FILE: file, AUTH_DISABLED: 'true' });
+    expect(cfg.apiTokens.map((t) => [t.name, t.scopes, t.source, t.expires])).toEqual([
+      ['home-assistant', ['read', 'blocking'], 'env', '2027-12-31T00:00:00.000Z'],
+    ]);
+    const sha256 = 'a'.repeat(64);
+    writeFileSync(file, `api:\n  tokens:\n    - { name: x, scopes: [read], sha256: ${sha256} }\n    - { name: X, scopes: [read], sha256: ${sha256} }\n`);
+    expect(() => loadConfig({ CONFIG_FILE: file, AUTH_DISABLED: 'true' })).toThrow(/used twice/);
+  });
+});
+
+describe('API tokens', () => {
+  let app: Awaited<ReturnType<typeof start>>;
+  let c: Client;
+  let dataDir = '';
+  // A token set in the config file, known only by its hash there.
+  const fromFile = newToken();
+
+  const create = async (json: unknown) => c.req('/api/admin/tokens', { method: 'POST', json });
+  const token = async (name: string, scopes: string[]) => {
+    const res = await create({ name, scopes, expiresInDays: null });
+    expect(res.status).toBe(201);
+    return ((await res.json()) as ApiTokenCreated).token;
+  };
+  const call = (path: string, value: string, init: RequestInit & { json?: unknown } = {}) => {
+    const headers = new Headers(init.headers);
+    headers.set('authorization', `Bearer ${value}`);
+    if (init.json !== undefined) headers.set('content-type', 'application/json');
+    return fetch(`${app.url}/api/v1${path}`, { ...init, headers, body: init.json === undefined ? init.body : JSON.stringify(init.json) });
+  };
+  const view = async () => (await (await c.req('/api/admin/tokens')).json()) as ApiTokenSettingsView;
+
+  beforeAll(async () => {
+    dataDir = mkdtempSync(join(tmpdir(), 'pf-tokens-'));
+    const configFile = join(dataDir, 'config.yaml');
+    writeFileSync(configFile, `api:\n  tokens:\n    - name: monitoring\n      scopes: [read]\n      sha256: ${fromFile.sha256}\n`);
+    app = await start({ DATA_DIR: dataDir, CONFIG_FILE: configFile, PIHOLE_INSTANCES: 'pi-a|http://127.0.0.1:9|pw' });
+    c = new Client(app.url);
+    await c.req('/setup', { method: 'POST', json: { code: CODE, mode: 'password', username: 'admin', password: 'correct horse' } });
+    await c.login();
+  });
+  afterAll(async () => {
+    await app.close();
+  });
+
+  it('shows a new token once, and stores only its hash', async () => {
+    const value = await token('grafana', ['read']);
+    expect(value).toMatch(/^pft_/);
+    const listed = await view();
+    expect(listed.tokens.map((t) => [t.name, t.source, t.scopes])).toEqual([
+      ['monitoring', 'env', ['read']],
+      ['grafana', 'app', ['read']],
+    ]);
+    expect(JSON.stringify(listed)).not.toContain(value);
+    const file = readFileSync(join(dataDir, 'app-settings.json'), 'utf8');
+    expect(file).not.toContain(value);
+    expect(file).toContain(hashToken(value));
+    // Names are unique, also against the config file's.
+    expect((await create({ name: 'Grafana', scopes: ['read'], expiresInDays: null })).status).toBe(409);
+    expect((await create({ name: 'MONITORING', scopes: ['read'], expiresInDays: 30 })).status).toBe(409);
+    expect((await create({ name: 'x', scopes: [], expiresInDays: null })).status).toBe(400);
+    expect((await create({ name: '../x', scopes: ['read'], expiresInDays: null })).status).toBe(400);
+  });
+
+  it('lets a token use the routes its scopes allow, without cookies or CSRF', async () => {
+    const reader = await token('reader', ['read']);
+    const res = await call('/instances', reader);
+    expect(res.status).toBe(200);
+    expect(res.headers.getSetCookie()).toEqual([]);
+    expect(((await res.json()) as { name: string }[]).map((i) => i.name)).toEqual(['pi-a']);
+    // POST routes that only read are in `read`.
+    expect((await call('/settings/preview', reader, { method: 'POST', json: {} })).status).toBe(400);
+
+    const denied = await call('/blocking', reader, { method: 'POST', json: { blocking: false } });
+    expect(denied.status).toBe(403);
+    expect(((await denied.json()) as { error: string }).error).toMatch(/"blocking" scope/);
+    // Exports hold Pi-hole secrets: they need `backups`, not `read`.
+    expect((await call('/teleporter/pi-a', reader)).status).toBe(403);
+    expect((await call('/backups/download?destination=x&name=y', reader)).status).toBe(403);
+
+    const blocker = await token('blocker', ['blocking']);
+    const blocked = await call('/blocking', blocker, { method: 'POST', json: { blocking: false, timer: 60 } });
+    expect(blocked.status).toBe(200);
+    expect((await call('/instances', blocker)).status).toBe(403);
+    // The activity log names the token.
+    const audit = (await (await c.req('/api/audit')).json()) as AuditEntry[];
+    expect(audit.find((e) => e.action === 'blocking')?.user).toBe('token:blocker');
+  });
+
+  it('accepts a token set in the config file, which the app cannot remove', async () => {
+    expect((await call('/instances', fromFile.token)).status).toBe(200);
+    expect((await call('/blocking', fromFile.token, { method: 'POST', json: { blocking: true } })).status).toBe(403);
+    const res = await c.req('/api/admin/tokens/monitoring', { method: 'DELETE' });
+    expect(res.status).toBe(409);
+    expect((await call('/instances', fromFile.token)).status).toBe(200);
+  });
+
+  it('never lets a token reach the admin pages, sign-in or session routes', async () => {
+    const all = await token('everything', [...API_SCOPES]);
+    for (const [method, path] of [
+      ['GET', '/admin/tokens'],
+      ['POST', '/admin/tokens'],
+      ['GET', '/admin/auth'],
+      ['PUT', '/admin/auth/local'],
+      ['DELETE', '/admin/instances/pi-a'],
+    ] as const) {
+      expect((await call(path, all, { method, json: method === 'GET' ? undefined : { name: 'x', scopes: ['read'], expiresInDays: null } })).status).toBe(404);
+    }
+    // The app's own /api takes sessions only.
+    const plain = await fetch(`${app.url}/api/instances`, { headers: { authorization: `Bearer ${all}` } });
+    expect(plain.status).toBe(401);
+    // And /api/v1 takes tokens only: a signed-in session gets nowhere.
+    expect((await c.req('/api/v1/instances')).status).toBe(401);
+    expect((await view()).tokens.some((t) => t.name === 'x')).toBe(false);
+  });
+
+  it('refuses requests without a usable token', async () => {
+    const reader = await token('reader-2', ['read']);
+    expect((await fetch(`${app.url}/api/v1/instances`)).status).toBe(401);
+    expect((await fetch(`${app.url}/api/v1/instances?access_token=${reader}`)).status).toBe(401);
+    const basic = await fetch(`${app.url}/api/v1/instances`, { headers: { authorization: `Basic ${Buffer.from('admin:correct horse').toString('base64')}` } });
+    expect(basic.status).toBe(401);
+    expect(basic.headers.get('www-authenticate')).toBe('Bearer');
+    expect((await call('/instances', 'not-a-token')).status).toBe(401);
+    expect((await call('/instances', `${reader}x`)).status).toBe(401);
+    // Unknown routes are not found, also for a valid token.
+    expect((await call('/nothing-here', reader)).status).toBe(404);
+  });
+
+  it('stops a removed token at once', async () => {
+    const value = await token('short-lived', ['read']);
+    expect((await call('/instances', value)).status).toBe(200);
+    expect((await c.req('/api/admin/tokens/short-lived', { method: 'DELETE' })).status).toBe(200);
+    expect((await call('/instances', value)).status).toBe(401);
+    expect((await c.req('/api/admin/tokens/short-lived', { method: 'DELETE' })).status).toBe(404);
+  });
+
+  it('documents every route a token can use, each with one scope', async () => {
+    const all = await token('docs', [...API_SCOPES]);
+    const reader = await token('docs-reader', ['read']);
+    const res = await call('/openapi.json', reader);
+    expect(res.status).toBe(200);
+    const doc = (await res.json()) as { paths: Record<string, Record<string, { 'x-scope': string; requestBody?: unknown }>> };
+    expect(JSON.stringify(doc)).toEqual(JSON.stringify(await (await c.req('/api/openapi.json')).json()));
+    const ops = Object.entries(doc.paths).flatMap(([path, methods]) => Object.entries(methods).map(([method, op]) => ({ path, method, op })));
+    expect(ops.length).toBeGreaterThan(40);
+    for (const { op } of ops) expect(API_SCOPES).toContain(op['x-scope']);
+    expect(Object.keys(doc.paths)).not.toContain('/admin/tokens');
+    expect(doc.paths['/blocking']?.post?.requestBody).toBeDefined();
+    // Every documented GET without parameters is served.
+    for (const { path, method } of ops) {
+      if (method !== 'get' || path.includes('{')) continue;
+      expect([path, (await call(path, all)).status]).not.toEqual([path, 404]);
+    }
+  });
+
+  it('keeps stored tokens over a restart', async () => {
+    const value = await token('kept', ['read']);
+    await app.close();
+    app = await start({ DATA_DIR: dataDir, PIHOLE_INSTANCES: 'pi-a|http://127.0.0.1:9|pw' });
+    expect((await call('/instances', value)).status).toBe(200);
+    // The config file token is gone with the config file.
+    expect((await call('/instances', fromFile.token)).status).toBe(401);
+  });
+});

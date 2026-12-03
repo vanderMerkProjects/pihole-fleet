@@ -6,6 +6,8 @@ import { Logo } from './components';
 import { type Instance, InstancesContext } from './instances';
 import { latestOnly } from './latest';
 import { Activity } from './pages/Activity';
+import { ApiDocs } from './pages/ApiDocs';
+import { ApiTokens } from './pages/ApiTokens';
 import { Companions } from './pages/Companions';
 import { Dashboard } from './pages/Dashboard';
 import { DnsRecords } from './pages/DnsRecords';
@@ -142,7 +144,9 @@ export function App() {
   }
 
   // The admin pages work without any instance (that is where they are added).
-  const adminPage = Boolean(me.managed) && ['/instances', '/signin', '/backup-settings', '/companion-settings'].includes(location.pathname);
+  const adminPage =
+    (Boolean(me.managed) && ['/instances', '/signin', '/backup-settings', '/companion-settings', '/api-tokens'].includes(location.pathname)) ||
+    location.pathname === '/api-docs';
 
   const logout = async () => {
     await postJson('/auth/logout', {});
@@ -176,6 +180,7 @@ export function App() {
             <NavLink to="/settings">Settings diff</NavLink>
             <NavLink to="/tools">Tools &amp; backups</NavLink>
             <NavLink to="/activity">Activity</NavLink>
+            <NavLink to="/api-docs">API docs</NavLink>
             {me.managed && (
               <>
                 <div className="nav-section">Admin</div>
@@ -183,6 +188,7 @@ export function App() {
                 <NavLink to="/signin">Sign-in</NavLink>
                 <NavLink to="/backup-settings">Backup settings</NavLink>
                 <NavLink to="/companion-settings">Unbound &amp; dnsdist settings</NavLink>
+                <NavLink to="/api-tokens">API tokens</NavLink>
               </>
             )}
           </nav>
@@ -211,12 +217,17 @@ export function App() {
               {me.managed ? <NavLink to="/instances">Add your Pi-holes</NavLink> : 'Add them with PIHOLE_INSTANCES or the config file.'}
             </div>
           )}
+          <Routes>
+            <Route path="/api-docs" element={<ApiDocs />} />
+            <Route path="*" element={null} />
+          </Routes>
           {me.managed && (
             <Routes>
               <Route path="/instances" element={<InstancesAdmin onChanged={loadInventory} />} />
               <Route path="/signin" element={<SignIn me={me} onChanged={refresh} />} />
               <Route path="/backup-settings" element={<BackupSettings />} />
               <Route path="/companion-settings" element={<CompanionSettings onChanged={loadInventory} />} />
+              <Route path="/api-tokens" element={<ApiTokens />} />
               <Route path="*" element={null} />
             </Routes>
           )}

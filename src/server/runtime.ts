@@ -51,6 +51,8 @@ import {
   storedTarget,
 } from './companions/config.js';
 import { CompanionMonitor } from './companions/monitor.js';
+import { type StoredToken, TokenStore, newToken } from './api/tokens.js';
+import type { ApiTokenCreated, ApiTokenInput, ApiTokenSettingsView } from '../shared/api.js';
 import { Prometheus } from './companions/prometheus.js';
 import { OidcTestStaleError, type OidcTestHooks } from './auth/index.js';
 import type { AuthMethod, Session } from './auth/session.js';
@@ -107,6 +109,8 @@ export class Runtime implements AdminApi {
   readonly setupCode: string | null;
   // Outlives app rebuilds, with the stats history it keeps.
   private readonly companions: CompanionMonitor;
+  // Outlives app rebuilds; replaced in place, so a removed token stops at once.
+  private readonly tokens: TokenStore;
 
   private constructor(
     private readonly envCfg: AppConfig,
@@ -118,6 +122,7 @@ export class Runtime implements AdminApi {
     this.merged = mergeSettings(envCfg, stored);
     // With the stored endpoints too.
     this.companions = new CompanionMonitor(this.merged.cfg.companions);
+    this.tokens = new TokenStore(this.merged.cfg.apiTokens);
     for (const w of this.merged.warnings) this.log(`settings: ${w}`);
     if (!hasSignIn(this.merged.cfg)) {
       this.setupCode = opts.setupCode ?? newSetupCode();
@@ -194,6 +199,7 @@ export class Runtime implements AdminApi {
       admin: this.file ? this : undefined,
       oidcTest: this.file ? this.oidcHooks : undefined,
       companions: this.companions,
+      tokens: this.tokens,
     });
     this.handler = this.built.app;
     return this.built.app;
@@ -973,6 +979,74 @@ export class Runtime implements AdminApi {
       'companions.prometheus.remove',
       'Prometheus server removed'
     );
+  }
+
+  // ── API tokens ───────────────────────────────────────────────────────────
+
+  apiTokens(): ApiTokenSettingsView {
+    return { tokens: this.tokens.views(), warnings: [...this.merged.tokenWarnings] };
+  }
+
+  async createApiToken(input: ApiTokenInput, session: Session): Promise<ApiTokenCreated> {
+    const { token, sha256 } = newToken();
+    const now = new Date();
+    const stored: StoredToken = {
+      name: input.name,
+      scopes: [...input.scopes],
+      sha256,
+      created: now.toISOString(),
+      createdBy: session.u,
+      expires: input.expiresInDays === null ? null : new Date(now.getTime() + input.expiresInDays * 86_400_000).toISOString(),
+    };
+    await this.changeTokens(
+      (list) => {
+        const key = input.name.toLowerCase();
+        if (this.merged.cfg.apiTokens.some((t) => t.name.toLowerCase() === key) || list.some((t) => t.name.toLowerCase() === key)) {
+          throw new AdminError(409, `There already is an API token named "${input.name}".`);
+        }
+        list.push(stored);
+      },
+      session.u,
+      'token.create',
+      `${input.name} (${input.scopes.join(', ')})`
+    );
+    return { name: input.name, token };
+  }
+
+  async removeApiToken(name: string, session: Session): Promise<void> {
+    await this.changeTokens(
+      (list) => {
+        const i = list.findIndex((t) => t.name === name);
+        if (i < 0) {
+          const fromFile = this.envCfg.apiTokens.some((t) => t.name.toLowerCase() === name.toLowerCase());
+          throw fromFile
+            ? new AdminError(409, `API token "${name}" is set in the config file; remove it there.`)
+            : new AdminError(404, `There is no API token named "${name}".`);
+        }
+        list.splice(i, 1);
+      },
+      session.u,
+      'token.remove',
+      name
+    );
+  }
+
+  private changeTokens(change: (list: StoredToken[]) => void, user: string, action: string, detail: string): Promise<void> {
+    return this.queue(async () => {
+      const file = this.requireFile();
+      const next = structuredClone(this.stored ?? emptySettings());
+      const list = next.apiTokens ?? [];
+      change(list);
+      next.apiTokens = list;
+      const merged = mergeSettings(this.envCfg, next);
+      invalid(merged);
+      await file.write(next);
+      this.stored = next;
+      this.merged = merged;
+      for (const w of merged.tokenWarnings) this.log(`settings: ${w}`);
+      this.tokens.reconfigure(merged.cfg.apiTokens);
+      this.audit.record(user, action, detail, []);
+    });
   }
 
   // Stores a companion change and hands the result to the monitor; the rest

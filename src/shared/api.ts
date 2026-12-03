@@ -1,0 +1,63 @@
+// API tokens: what each scope allows, shared by the server (token checks,
+// OpenAPI document) and the API tokens page.
+
+export const API_SCOPES = ['read', 'blocking', 'entries', 'settings', 'maintenance', 'sync', 'backups'] as const;
+export type ApiScope = (typeof API_SCOPES)[number];
+
+export interface ApiScopeInfo {
+  scope: ApiScope;
+  label: string;
+  description: string;
+}
+
+export const API_SCOPE_INFO: readonly ApiScopeInfo[] = [
+  {
+    scope: 'read',
+    label: 'Read',
+    description: 'Status, stats, the query log, lists, local DNS, the settings diff, sync jobs, backups list, Unbound and dnsdist stats, activity.',
+  },
+  { scope: 'blocking', label: 'Blocking', description: 'Turn blocking on or off, with an optional timer.' },
+  { scope: 'entries', label: 'Lists and local DNS', description: 'Add, change, enable, delete and sync allow/deny entries, adlists, groups, clients and local DNS records.' },
+  { scope: 'settings', label: 'Settings', description: 'Apply Pi-hole setting changes across instances.' },
+  { scope: 'maintenance', label: 'Maintenance', description: 'Restart DNS and update gravity.' },
+  { scope: 'sync', label: 'Sync jobs', description: 'Create, change, delete and run sync jobs.' },
+  {
+    scope: 'backups',
+    label: 'Backups',
+    description: 'Run, download, restore and delete backups, and download Teleporter exports. Exports and backups hold Pi-hole secrets.',
+  },
+];
+
+// Tokens start with this, so a token is recognised on sight (and by secret scanners).
+export const API_TOKEN_PREFIX = 'pft_';
+
+export interface ApiTokenView {
+  name: string;
+  scopes: ApiScope[];
+  source: 'env' | 'app';
+  // ISO times; null when not known (config file tokens) or never.
+  created: string | null;
+  createdBy: string | null;
+  expires: string | null;
+  expired: boolean;
+  // Since the app started.
+  lastUsed: string | null;
+}
+
+export interface ApiTokenSettingsView {
+  tokens: ApiTokenView[];
+  warnings: string[];
+}
+
+export interface ApiTokenInput {
+  name: string;
+  scopes: ApiScope[];
+  // Days until it stops working; null = never.
+  expiresInDays: number | null;
+}
+
+// The token itself, shown once.
+export interface ApiTokenCreated {
+  name: string;
+  token: string;
+}

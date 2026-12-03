@@ -19,19 +19,21 @@ import {
   upstreamLabelOf,
   type NormalizedSummary,
 } from '../fleet/stats.js';
+import { type ApiRegistry, documented } from '../api/registry.js';
 import { checkInstances, type Ctx, instancesSchema, parseBody, userOf, wrap } from './context.js';
 
 type Raw = Record<string, unknown>;
 
 
-export function overviewRouter(ctx: Ctx): Router {
+export function overviewRouter(ctx: Ctx, registry: ApiRegistry): Router {
   const r = express.Router();
+  const api = documented(r, registry, 'Overview');
 
-  r.get('/instances', (_req, res) => {
+  api.get('/instances', { scope: 'read', summary: 'List the Pi-hole instances' }, (_req, res) => {
     res.json(ctx.fleet.list());
   });
 
-  r.get('/status', wrap(async (_req, res) => {
+  api.get('/status', { scope: 'read', summary: 'Status of each instance: reachable, blocking, versions, gravity' }, wrap(async (_req, res) => {
     const results = await ctx.fleet.runAll(async (c) => {
       const [blocking, summary, version, messages] = await Promise.all([
         c.getBlocking(),
@@ -61,7 +63,17 @@ export function overviewRouter(ctx: Ctx): Router {
     res.json(status);
   }));
 
-  r.get('/stats', wrap(async (req, res) => {
+  api.get(
+    '/stats',
+    {
+      scope: 'read',
+      summary: 'Combined stats: totals, top domains, blocked domains, clients, upstreams and history',
+      query: [
+        { name: 'range', description: 'Time range, as on the dashboard (for example 24h). Default 24h.' },
+        { name: 'count', description: 'Entries per top list, 1 to 50. Default 10.' },
+      ],
+    },
+    wrap(async (req, res) => {
     const requested = typeof req.query.range === 'string' ? req.query.range : '24h';
     const range = Object.hasOwn(RANGES, requested) ? requested : '24h';
     const count = Math.min(Math.max(Number(req.query.count ?? 10) || 10, 1), 50);
@@ -117,7 +129,7 @@ export function overviewRouter(ctx: Ctx): Router {
     timer: z.number().int().positive().max(7 * 86400).nullable().default(null),
     instances: instancesSchema,
   });
-  r.post('/blocking', wrap(async (req, res) => {
+  api.post('/blocking', { scope: 'blocking', summary: 'Turn blocking on or off, optionally for a number of seconds', body: blockingSchema }, wrap(async (req, res) => {
     const body = parseBody(blockingSchema, req, res);
     if (!body || !checkInstances(ctx, body.instances, res)) return;
     const results = await ctx.fleet.runAll((c) => c.setBlocking(body.blocking, body.timer), body.instances);
@@ -132,7 +144,7 @@ export function overviewRouter(ctx: Ctx): Router {
 
   const targetSchema = z.object({ instances: instancesSchema });
 
-  r.post('/actions/restartdns', wrap(async (req, res) => {
+  api.post('/actions/restartdns', { scope: 'maintenance', summary: 'Restart DNS, one instance at a time with a health check in between', body: targetSchema }, wrap(async (req, res) => {
     const body = parseBody(targetSchema, req, res);
     if (!body || !checkInstances(ctx, body.instances, res)) return;
     const results = await ctx.fleet.runSequential((c) => c.restartDns(), body.instances, { healthCheck: true });
@@ -142,7 +154,16 @@ export function overviewRouter(ctx: Ctx): Router {
 
   // Runs gravity one instance at a time and streams the output as NDJSON:
   // {"instance":"a","line":"..."} … {"instance":"a","done":true,"ok":true}
-  r.post('/actions/gravity', wrap(async (req, res) => {
+  api.post(
+    '/actions/gravity',
+    {
+      scope: 'maintenance',
+      summary: 'Update gravity, one instance at a time',
+      description: 'Streams the output as NDJSON: {"instance","line"} lines, then {"instance","done":true,"ok"} per instance.',
+      body: targetSchema,
+      response: 'ndjson',
+    },
+    wrap(async (req, res) => {
     const body = parseBody(targetSchema, req, res);
     if (!body || !checkInstances(ctx, body.instances, res)) return;
     res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
@@ -173,7 +194,7 @@ export function overviewRouter(ctx: Ctx): Router {
     res.end();
   }));
 
-  r.get('/teleporter/:instance', wrap(async (req, res) => {
+  api.get('/teleporter/:instance', { scope: 'backups', summary: 'Download a Teleporter export of one instance (holds its secrets)', response: 'zip' }, wrap(async (req, res) => {
     const name = String(req.params.instance);
     if (!checkInstances(ctx, [name], res)) return;
     const c = ctx.fleet.get(name);
@@ -191,7 +212,7 @@ export function overviewRouter(ctx: Ctx): Router {
     }
   }));
 
-  r.get('/audit', (_req, res) => {
+  api.get('/audit', { scope: 'read', summary: 'Recent activity (the Activity page)' }, (_req, res) => {
     res.json(ctx.audit.list());
   });
 

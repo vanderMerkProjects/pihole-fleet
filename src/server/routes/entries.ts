@@ -25,6 +25,7 @@ import {
 import { errorResult } from '../fleet/fleet.js';
 import { field } from '../../shared/safe.js';
 import type { PiholeClient } from '../pihole/client.js';
+import { type ApiRegistry, documented } from '../api/registry.js';
 import { checkInstances, type Ctx, instancesSchema, mapLimit, parseBody, userOf, wrap } from './context.js';
 
 export interface Adapter<E extends object> {
@@ -185,8 +186,9 @@ export async function applyOnInstance<E extends object>(
   return stats;
 }
 
-export function entriesRouter(ctx: Ctx): Router {
+export function entriesRouter(ctx: Ctx, registry: ApiRegistry): Router {
   const r = express.Router();
+  const api = documented(r, registry, 'Lists');
 
   for (const a of adapters) {
     const readAll = async () => {
@@ -200,7 +202,7 @@ export function entriesRouter(ctx: Ctx): Router {
       return buildMatrix(ctx.fleet.names(), data, errors, a.keyOf, a.compareFields);
     };
 
-    r.get(`/${a.path}`, wrap(async (_req, res) => {
+    api.get(`/${a.path}`, { scope: 'read', summary: `${a.path}: every entry, compared across instances` }, wrap(async (_req, res) => {
       res.json(await readAll());
     }));
 
@@ -209,7 +211,7 @@ export function entriesRouter(ctx: Ctx): Router {
       instances: instancesSchema,
       createMissingGroups: z.boolean().default(false),
     });
-    r.post(`/${a.path}/apply`, wrap(async (req, res) => {
+    api.post(`/${a.path}/apply`, { scope: 'entries', summary: `${a.path}: add or change entries`, body: applySchema }, wrap(async (req, res) => {
       const body = parseBody(applySchema, req, res);
       if (!body || !checkInstances(ctx, body.instances, res)) return;
       const results = await ctx.fleet.runAll(
@@ -224,7 +226,7 @@ export function entriesRouter(ctx: Ctx): Router {
       keys: z.array(z.string().min(1)).min(1).max(5000),
       instances: instancesSchema,
     });
-    r.post(`/${a.path}/delete`, wrap(async (req, res) => {
+    api.post(`/${a.path}/delete`, { scope: 'entries', summary: `${a.path}: delete entries by key`, body: deleteSchema }, wrap(async (req, res) => {
       const body = parseBody(deleteSchema, req, res);
       if (!body || !checkInstances(ctx, body.instances, res)) return;
       const keys = new Set(body.keys);
@@ -245,7 +247,7 @@ export function entriesRouter(ctx: Ctx): Router {
       enabled: z.boolean(),
       instances: instancesSchema,
     });
-    r.post(`/${a.path}/set-enabled`, wrap(async (req, res) => {
+    api.post(`/${a.path}/set-enabled`, { scope: 'entries', summary: `${a.path}: enable or disable entries`, body: enabledSchema }, wrap(async (req, res) => {
       const body = parseBody(enabledSchema, req, res);
       if (!body || !checkInstances(ctx, body.instances, res)) return;
       if (!a.compareFields.includes('enabled' as keyof object)) {
@@ -272,7 +274,7 @@ export function entriesRouter(ctx: Ctx): Router {
       instances: instancesSchema,
       createMissingGroups: z.boolean().default(true),
     });
-    r.post(`/${a.path}/sync`, wrap(async (req, res) => {
+    api.post(`/${a.path}/sync`, { scope: 'entries', summary: `${a.path}: copy entries from one instance to others`, body: syncSchema }, wrap(async (req, res) => {
       const body = parseBody(syncSchema, req, res);
       if (!body || !checkInstances(ctx, [body.source, ...(body.instances ?? [])], res)) return;
       const keys = new Set(body.keys);

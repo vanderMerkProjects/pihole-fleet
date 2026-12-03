@@ -6,6 +6,7 @@ import { z } from 'zod';
 import type { SettingsDiff } from '../../shared/types.js';
 import { buildSettingsRows } from '../fleet/diff.js';
 import { applySettingsPlanLocked, planSettings, readFlatConfig } from '../fleet/settings.js';
+import { type ApiRegistry, documented } from '../api/registry.js';
 import { checkInstances, type Ctx, instancesSchema, parseBody, userOf, wrap } from './context.js';
 
 // Never let a request-supplied path walk into object internals.
@@ -50,10 +51,11 @@ function planKey(perInstance: Record<string, { path: string; from: unknown; to: 
   return JSON.stringify(norm);
 }
 
-export function settingsRouter(ctx: Ctx): Router {
+export function settingsRouter(ctx: Ctx, registry: ApiRegistry): Router {
   const r = express.Router();
+  const api = documented(r, registry, 'Settings');
 
-  r.get('/settings', wrap(async (_req, res) => {
+  api.get('/settings', { scope: 'read', summary: 'Pi-hole settings compared across instances (secrets redacted)' }, wrap(async (_req, res) => {
     const { flat, errors } = await readFlatConfig(ctx.fleet);
     const body: SettingsDiff = {
       instances: ctx.fleet.names(),
@@ -63,7 +65,7 @@ export function settingsRouter(ctx: Ctx): Router {
     res.json(body);
   }));
 
-  r.post('/settings/preview', wrap(async (req, res) => {
+  api.post('/settings/preview', { scope: 'read', summary: 'Preview setting changes: what would change on each instance', body: previewSchema }, wrap(async (req, res) => {
     const body = parseBody(previewSchema, req, res);
     if (!body) return;
     const sources = body.changes.map((c) => c.fromInstance).filter((s): s is string => Boolean(s));
@@ -72,7 +74,15 @@ export function settingsRouter(ctx: Ctx): Router {
     res.json(await planSettings(ctx.fleet, body.changes, targets));
   }));
 
-  r.post('/settings/apply', wrap(async (req, res) => {
+  api.post(
+    '/settings/apply',
+    {
+      scope: 'settings',
+      summary: 'Apply setting changes, one instance at a time',
+      description: 'Send the preview\'s per-instance changes as `expected`; the apply is refused (409) when the plan changed since.',
+      body: applySchema,
+    },
+    wrap(async (req, res) => {
     const body = parseBody(applySchema, req, res);
     if (!body) return;
     const sources = body.changes.map((c) => c.fromInstance).filter((s): s is string => Boolean(s));

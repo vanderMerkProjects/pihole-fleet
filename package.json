@@ -13,6 +13,7 @@
     "build": "tsc -p tsconfig.server.json && vite build",
     "start": "node dist/server/index.js",
     "hash-password": "node dist/server/hash-password.js",
+    "new-token": "node dist/server/new-token.js",
     "lint": "eslint . && biome lint",
     "typecheck": "tsc -p tsconfig.server.json --noEmit && tsc -p tsconfig.web.json --noEmit && tsc -p tsconfig.test.json --noEmit",
     "test": "vitest run test/unit",

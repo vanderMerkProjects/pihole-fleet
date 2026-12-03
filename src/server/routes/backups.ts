@@ -5,19 +5,21 @@ import express, { type Router } from 'express';
 import { z } from 'zod';
 import { TELEPORTER_GRAVITY_TABLES } from '../../shared/types.js';
 import type { BackupService } from '../backups/service.js';
+import { type ApiRegistry, documented } from '../api/registry.js';
 import { checkInstances, type Ctx, instancesSchema, parseBody, userOf, wrap } from './context.js';
 
 const destinationsSchema = z.array(z.string().min(1)).min(1).optional();
 
-export function backupsRouter(ctx: Ctx, backups: BackupService): Router {
+export function backupsRouter(ctx: Ctx, backups: BackupService, registry: ApiRegistry): Router {
   const r = express.Router();
+  const api = documented(r, registry, 'Backups');
 
-  r.get('/backups', wrap(async (_req, res) => {
+  api.get('/backups', { scope: 'read', summary: 'Backup destinations and the backups stored there' }, wrap(async (_req, res) => {
     res.json(await backups.overview(ctx.cfg.backups.errors));
   }));
 
   const runSchema = z.object({ instances: instancesSchema, destinations: destinationsSchema });
-  r.post('/backups/run', wrap(async (req, res) => {
+  api.post('/backups/run', { scope: 'backups', summary: 'Back up now', body: runSchema }, wrap(async (req, res) => {
     const body = parseBody(runSchema, req, res);
     if (!body || !checkInstances(ctx, body.instances, res)) return;
     try {
@@ -27,7 +29,18 @@ export function backupsRouter(ctx: Ctx, backups: BackupService): Router {
     }
   }));
 
-  r.get('/backups/download', wrap(async (req, res) => {
+  api.get(
+    '/backups/download',
+    {
+      scope: 'backups',
+      summary: 'Download a backup (a Teleporter archive, which holds Pi-hole secrets)',
+      query: [
+        { name: 'destination', description: 'Destination id.', required: true },
+        { name: 'name', description: 'Backup name, as listed.', required: true },
+      ],
+      response: 'zip',
+    },
+    wrap(async (req, res) => {
     const destination = typeof req.query.destination === 'string' ? req.query.destination : '';
     const name = typeof req.query.name === 'string' ? req.query.name : '';
     try {
@@ -53,7 +66,7 @@ export function backupsRouter(ctx: Ctx, backups: BackupService): Router {
         .default(Object.fromEntries(TELEPORTER_GRAVITY_TABLES.map((t) => [t, true])) as never),
     }),
   });
-  r.post('/backups/restore', wrap(async (req, res) => {
+  api.post('/backups/restore', { scope: 'backups', summary: 'Restore a backup into an instance', body: restoreSchema }, wrap(async (req, res) => {
     const body = parseBody(restoreSchema, req, res);
     if (!body || !checkInstances(ctx, [body.instance], res)) return;
     try {
@@ -65,7 +78,7 @@ export function backupsRouter(ctx: Ctx, backups: BackupService): Router {
   }));
 
   const deleteSchema = z.object({ destination: z.string().min(1), name: z.string().min(1).max(300) });
-  r.post('/backups/delete', wrap(async (req, res) => {
+  api.post('/backups/delete', { scope: 'backups', summary: 'Delete a stored backup', body: deleteSchema }, wrap(async (req, res) => {
     const body = parseBody(deleteSchema, req, res);
     if (!body) return;
     try {
