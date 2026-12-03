@@ -36,6 +36,7 @@ import { AuditLog } from './audit.js';
 import type { DestinationConfig, StoredBackups } from './backups/config.js';
 import { createDestination } from './backups/service.js';
 import { CfAccessVerifier } from './auth/cfaccess.js';
+import { CompanionMonitor } from './companions/monitor.js';
 import { OidcTestStaleError, type OidcTestHooks } from './auth/index.js';
 import type { AuthMethod, Session } from './auth/session.js';
 import {
@@ -89,6 +90,8 @@ export class Runtime implements AdminApi {
   private serial: Promise<unknown> = Promise.resolve();
   readonly audit: AuditLog;
   readonly setupCode: string | null;
+  // Outlives app rebuilds, with the stats history it keeps.
+  private readonly companions: CompanionMonitor;
 
   private constructor(
     private readonly envCfg: AppConfig,
@@ -97,6 +100,7 @@ export class Runtime implements AdminApi {
     private readonly opts: RuntimeOptions
   ) {
     this.audit = new AuditLog(envCfg.limits.auditLogSize);
+    this.companions = new CompanionMonitor(envCfg.companions);
     this.merged = mergeSettings(envCfg, stored);
     for (const w of this.merged.warnings) this.log(`settings: ${w}`);
     if (!hasSignIn(this.merged.cfg)) {
@@ -173,12 +177,14 @@ export class Runtime implements AdminApi {
       sessions: previous?.auth().sessions,
       admin: this.file ? this : undefined,
       oidcTest: this.file ? this.oidcHooks : undefined,
+      companions: this.companions,
     });
     this.handler = this.built.app;
     return this.built.app;
   }
 
   async stop(): Promise<void> {
+    this.companions.stop();
     const b = this.built;
     if (!b) return;
     b.sync.stop();

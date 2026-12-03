@@ -42,3 +42,17 @@ sync:
       mode: one-way
       source: primary
       schedule: { type: cron, expression: "*/15 * * * *" }
+
+# Unbound and dnsdist stats (optional). All options: docs/companions.md
+# companions:
+#   prometheus:
+#     url: http://prometheus:9090        # only for `prometheus:` endpoints
+#   endpoints:
+#     - name: unbound-primary
+#       kind: unbound
+#       instances: [primary]             # the Pi-holes it serves; leave out for all
+#       scrape: { url: http://192.168.1.2:9167/metrics }
+#     - name: dnsdist
+#       kind: dnsdist
+#       instances: [primary, secondary]
+#       prometheus: { labels: { job: dnsdist, instance: "192.168.1.2:8083" } }

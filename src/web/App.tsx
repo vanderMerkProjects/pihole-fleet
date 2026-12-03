@@ -6,6 +6,7 @@ import { Logo } from './components';
 import { type Instance, InstancesContext } from './instances';
 import { latestOnly } from './latest';
 import { Activity } from './pages/Activity';
+import { Companions } from './pages/Companions';
 import { Dashboard } from './pages/Dashboard';
 import { DnsRecords } from './pages/DnsRecords';
 import { EntriesPage } from './pages/Entries';
@@ -19,6 +20,25 @@ import { SignIn } from './pages/SignIn';
 import { Sync } from './pages/Sync';
 import { Tools } from './pages/Tools';
 
+type Features = { companions: boolean };
+
+// A failed feature check keeps what was known and tries again a few times,
+// so a passing hiccup doesn't hide a page until the next reload.
+function retryFeatures(latest: () => boolean, set: (f: Features) => void, attempt = 1): void {
+  if (attempt > 5) return;
+  setTimeout(() => {
+    if (!latest()) return;
+    getJson<Features>('/api/features').then(
+      (f) => {
+        if (latest()) set(f);
+      },
+      () => {
+        retryFeatures(latest, set, attempt + 1);
+      }
+    );
+  }, 5000 * attempt);
+}
+
 const NO_METHODS: MeResponse = { authenticated: false, methods: { local: false, oidc: null, cfAccess: false } };
 
 export function App() {
@@ -29,6 +49,8 @@ export function App() {
   // an action with the default selection would mean "all instances" while
   // the user can't see which those are.
   const [inventoryLoaded, setInventoryLoaded] = useState(false);
+  // Unbound/dnsdist endpoints are configured: show their page.
+  const [hasCompanions, setHasCompanions] = useState(false);
   const navigate = useNavigate();
   const location = useLocation();
 
@@ -41,9 +63,14 @@ export function App() {
   const loadInventory = useCallback(async () => {
     const latest = startInventory();
     try {
-      const list = await getJson<Instance[]>('/api/instances');
+      const [list, features] = await Promise.all([
+        getJson<Instance[]>('/api/instances'),
+        getJson<Features>('/api/features').catch(() => null),
+      ]);
       if (!latest()) return;
       setInstances(list);
+      if (features) setHasCompanions(features.companions);
+      else retryFeatures(latest, (f) => { setHasCompanions(f.companions); });
       setInventoryError(null);
       setInventoryLoaded(true);
     } catch (e) {
@@ -62,6 +89,7 @@ export function App() {
       sessionRef.current = session;
       startInventory(); // invalidates requests from the previous session
       setInstances([]);
+      setHasCompanions(false);
       setInventoryLoaded(false);
       setInventoryError(null);
     }
@@ -132,6 +160,7 @@ export function App() {
             <NavLink to="/" end>
               Dashboard
             </NavLink>
+            {hasCompanions && <NavLink to="/companions">Unbound &amp; dnsdist</NavLink>}
             <div className="nav-section">Lists</div>
             <NavLink to="/domains">Allow / deny</NavLink>
             <NavLink to="/lists">Adlists</NavLink>
@@ -189,6 +218,7 @@ export function App() {
           {inventoryLoaded && instances.length > 0 && !adminPage && (
           <Routes>
             <Route path="/" element={<Dashboard />} />
+            <Route path="/companions" element={<Companions />} />
             {/* Keyed by kind so filters and selection reset when switching pages. */}
             <Route path="/domains" element={<EntriesPage key="domains" kind="domains" />} />
             <Route path="/lists" element={<EntriesPage key="lists" kind="lists" />} />
