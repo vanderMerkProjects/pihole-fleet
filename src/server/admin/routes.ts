@@ -1,9 +1,10 @@
-// API for the Sign-in and Instances pages (under /api, so signed in and
+// API for the Sign-in, Instances and Backup settings pages (under /api, so signed in and
 // CSRF-checked). Responses never contain secrets.
 
 import express, { type NextFunction, type Request, type Response, type Router } from 'express';
 import { z } from 'zod';
 import type { Session } from '../auth/session.js';
+import { destinationIdSchema, scheduleSchema } from '../backups/config.js';
 import { DEFAULT_ALLOWLIST_CLAIM } from '../config.js';
 import { parseBody } from '../routes/context.js';
 import { AdminError, type AdminApi } from './api.js';
@@ -48,6 +49,71 @@ const instanceSchema = z.object({
   password: z.string().max(1000).optional(),
   insecureTls: z.boolean(),
   dnsAddress: z.string().trim().max(300).optional(),
+});
+
+// An empty secret field means "keep the stored one".
+const secret = z
+  .string()
+  .max(4000)
+  .optional()
+  .transform((v) => (v === '' ? undefined : v));
+
+const httpUrl = z
+  .string()
+  .trim()
+  .url()
+  .max(2000)
+  .refine((u) => /^https?:\/\//i.test(u), 'Use an http:// or https:// URL');
+
+function withoutUserinfo(u: string): boolean {
+  try {
+    const url = new URL(u);
+    return !url.username && !url.password;
+  } catch {
+    return false;
+  }
+}
+
+const destinationSchema = z.discriminatedUnion('type', [
+  z.object({ id: destinationIdSchema, type: z.literal('local'), path: z.string().trim().min(1).max(1000) }),
+  z.object({
+    id: destinationIdSchema,
+    type: z.literal('s3'),
+    endpoint: z
+      .union([httpUrl.refine(withoutUserinfo, 'Put the keys in their own fields, not in the endpoint URL'), z.literal('')])
+      .optional()
+      .transform((v) => v || undefined),
+    region: z.string().trim().max(100),
+    bucket: z.string().trim().min(1).max(255),
+    prefix: z.string().trim().max(500),
+    accessKeyId: secret,
+    secretAccessKey: secret,
+    forcePathStyle: z.boolean(),
+    insecureTls: z.boolean(),
+  }),
+  z.object({
+    id: destinationIdSchema,
+    type: z.literal('webdav'),
+    // Credentials in the URL would be shown back on the page.
+    url: httpUrl.refine(withoutUserinfo, 'Put the username and password in their own fields, not in the URL'),
+    username: z.string().trim().max(500).optional(),
+    password: secret,
+    insecureTls: z.boolean(),
+  }),
+]);
+
+const keep = z.number().int().min(1).max(100_000);
+
+const policySchema = z.object({
+  schedule: scheduleSchema.optional(),
+  instances: z.array(z.string().trim().min(1).max(64)).max(500).optional(),
+  retention: z
+    .object({
+      keepLast: keep.optional(),
+      keepDays: z.number().int().min(1).max(36_500).nullable().optional(),
+      keepPreSync: keep.optional(),
+    })
+    .optional(),
 });
 
 type Handler = (req: Request, res: Response, session: Session) => Promise<void>;
@@ -147,6 +213,52 @@ export function adminRouter(admin: AdminApi): Router {
   }));
   r.delete('/admin/instances/:name', handle(async (req, res, s) => {
     await admin.removeInstance(String(req.params.name), s);
+    ok(res);
+  }));
+
+  r.get('/admin/backups', handle(async (_req, res) => {
+    res.json(admin.backupSettings());
+  }));
+  r.post('/admin/backups/destinations/test', handle(async (req, res) => {
+    const body = parseBody(destinationSchema, req, res);
+    if (!body) return;
+    await admin.testBackupDestination(body);
+    ok(res);
+  }));
+  // Testing changed settings of a stored destination: credentials left out
+  // are the stored ones.
+  r.post('/admin/backups/destinations/:id/test', handle(async (req, res) => {
+    const body = parseBody(destinationSchema, req, res);
+    if (!body) return;
+    await admin.testBackupDestination(body, String(req.params.id));
+    ok(res);
+  }));
+  r.post('/admin/backups/destinations', handle(async (req, res, s) => {
+    const body = parseBody(destinationSchema, req, res);
+    if (!body) return;
+    await admin.addBackupDestination(body, s);
+    ok(res);
+  }));
+  r.put('/admin/backups/destinations/:id', handle(async (req, res, s) => {
+    const body = parseBody(destinationSchema, req, res);
+    if (!body) return;
+    await admin.updateBackupDestination(String(req.params.id), body, s);
+    ok(res);
+  }));
+  r.delete('/admin/backups/destinations/:id', handle(async (req, res, s) => {
+    await admin.removeBackupDestination(String(req.params.id), s);
+    ok(res);
+  }));
+  r.put('/admin/backups/builtin', handle(async (req, res, s) => {
+    const body = parseBody(z.object({ enabled: z.boolean() }), req, res);
+    if (!body) return;
+    await admin.setBuiltInDestination(body.enabled, s);
+    ok(res);
+  }));
+  r.put('/admin/backups/settings', handle(async (req, res, s) => {
+    const body = parseBody(policySchema, req, res);
+    if (!body) return;
+    await admin.saveBackupPolicy(body, s);
     ok(res);
   }));
 

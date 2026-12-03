@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { own } from '../../shared/safe.js';
 import {
   type BackupItem,
@@ -15,6 +16,7 @@ import {
   noneSelected,
   requestInstances,
   ResultsPanel,
+  scheduleText,
   type Selection,
   useBusy,
 } from '../components';
@@ -27,14 +29,8 @@ function size(bytes: number): string {
   return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 }
 
-function scheduleText(o: BackupsOverview): string {
-  const s = o.schedule;
-  if (s.type === 'manual') return 'No schedule (on demand and before sync runs)';
-  if (s.type === 'interval') return `Every ${String(s.minutes)} min`;
-  return `Cron ${s.expression}${s.timezone ? ` (${s.timezone})` : ''}`;
-}
-
-export function Backups() {
+// `managed`: settings can be changed in the app (Backup settings page).
+export function Backups({ managed }: { managed: boolean }) {
   const [overview, setOverview] = useState<BackupsOverview | null>(null);
   const [filter, setFilter] = useState('');
   const [lastRun, setLastRun] = useState<BackupRun | null>(null);
@@ -85,9 +81,16 @@ export function Backups() {
     <>
       <header className="page-head">
         <h1>Backups</h1>
-        <button type="button" onClick={() => void run(load)} disabled={busy}>
-          Refresh
-        </button>
+        <div className="row gap">
+          {managed && (
+            <Link className="button" to="/backup-settings">
+              Backup settings
+            </Link>
+          )}
+          <button type="button" onClick={() => void run(load)} disabled={busy}>
+            Refresh
+          </button>
+        </div>
       </header>
       <ErrorBox error={error} />
       {overview && overview.configErrors.length > 0 && (
@@ -106,8 +109,15 @@ export function Backups() {
 
       {noDestinations && (
         <div className="card muted">
-          No backup destinations are configured. Set <code>DATA_DIR</code> (backups then go to its <code>backups</code>{' '}
-          folder), <code>BACKUP_DIR</code>, <code>BACKUP_S3_*</code> or <code>BACKUP_WEBDAV_*</code>, or define{' '}
+          No backup destinations are configured.{' '}
+          {managed ? (
+            <>
+              Add one on the <Link to="/backup-settings">Backup settings</Link> page, or set
+            </>
+          ) : (
+            'Set'
+          )}{' '}
+          <code>BACKUP_DIR</code>, <code>BACKUP_S3_*</code> or <code>BACKUP_WEBDAV_*</code>, or define{' '}
           <code>backups.destinations</code> in the config file.
         </div>
       )}
@@ -127,7 +137,7 @@ export function Backups() {
             <dl>
               <dt>Schedule</dt>
               <dd>
-                {scheduleText(overview)}
+                {scheduleText(overview.schedule, 'No schedule (on demand and before sync runs)')}
                 {overview.nextRun && <div className="tiny muted">next {new Date(overview.nextRun).toLocaleString()}</div>}
               </dd>
               <dt>Keeping</dt>

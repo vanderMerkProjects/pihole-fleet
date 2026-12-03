@@ -15,7 +15,7 @@ import type { AuditLog } from '../audit.js';
 import { errorResult, type Fleet } from '../fleet/fleet.js';
 import { PiholeApiError } from '../pihole/client.js';
 import { readGravityOutput } from '../pihole/gravity.js';
-import type { BackupsConfig } from './config.js';
+import type { BackupsConfig, DestinationConfig } from './config.js';
 import { decrypt, encrypt } from './crypto.js';
 import { type Destination, LocalDestination, S3Destination, WebDavDestination } from './destinations.js';
 import { type BackupReason, buildName, canonicalName, instanceSlug, newBackupId, parseName, reasonClass } from './naming.js';
@@ -26,11 +26,21 @@ export interface RestoreParts {
   gravity: Record<string, boolean>;
 }
 
+export function createDestination(d: DestinationConfig): Destination {
+  if (d.type === 'local') return new LocalDestination(d.id, d.path);
+  if (d.type === 's3') return new S3Destination(d.id, d);
+  return new WebDavDestination(d.id, d);
+}
+
 export class BackupService {
   readonly destinations: Destination[];
   private timer: { stop(): void; next(): Date | null } | null = null;
   private lastRun: BackupRun | null = null;
   private running = 0;
+  // Set while new settings are being stored (and for good once stopped): a
+  // backup started then would run next to the rebuilt service, whose folder
+  // queues don't know about it.
+  private suspended = false;
   // Per destination and instance folder: the last queued upload + retention.
   // Overlapping backups of one instance (a manual run during a scheduled one)
   // take turns, so two retention passes can't each remove the other's new
@@ -42,11 +52,7 @@ export class BackupService {
     private readonly fleet: Fleet,
     private readonly audit: AuditLog
   ) {
-    this.destinations = cfg.destinations.map((d) => {
-      if (d.type === 'local') return new LocalDestination(d.id, d.path);
-      if (d.type === 's3') return new S3Destination(d.id, d);
-      return new WebDavDestination(d.id, d);
-    });
+    this.destinations = cfg.destinations.map(createDestination);
   }
 
   get configured(): boolean {
@@ -82,8 +88,19 @@ export class BackupService {
   }
 
   stop(): void {
+    this.suspended = true;
     this.timer?.stop();
     this.timer = null;
+  }
+
+  // Refuses new backups until resume(); runs already going are not touched
+  // (check busy first).
+  suspend(): void {
+    this.suspended = true;
+  }
+
+  resume(): void {
+    this.suspended = false;
   }
 
   private pick(ids?: string[]): Destination[] {
@@ -103,6 +120,7 @@ export class BackupService {
   // One result per instance × destination; an export that the instance
   // refuses is reported once with notPermitted.
   async backup(instances: string[], reason: BackupReason, destinationIds?: string[], user = 'system'): Promise<BackupRun> {
+    if (this.suspended) throw new Error('The backup settings were being changed, so this was not run. Try again.');
     const destinations = this.pick(destinationIds);
     if (destinations.length === 0) throw new Error('No backup destinations are configured');
     const startedAt = new Date().toISOString();

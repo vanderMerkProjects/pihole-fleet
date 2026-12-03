@@ -10,7 +10,7 @@ import {
   TELEPORTER_GRAVITY_TABLES,
 } from '../../shared/types.js';
 import { getJson, postJson } from '../api';
-import { ErrorBox, InstancePicker, Modal, noneSelected, type Selection, useBusy } from '../components';
+import { ErrorBox, InstancePicker, Modal, noneSelected, ScheduleEditor, type Selection, scheduleText, useBusy } from '../components';
 import { useInstances } from '../instances';
 import { latestOnly } from '../latest';
 
@@ -131,13 +131,6 @@ function ListText({
       )}
     </label>
   );
-}
-
-function scheduleText(j: SyncJob): string {
-  const s = j.schedule;
-  if (s.type === 'manual') return 'Manual only';
-  if (s.type === 'interval') return `Every ${s.minutes} min`;
-  return `Cron ${s.expression}${s.timezone ? ` (${s.timezone})` : ''}`;
 }
 
 function when(iso: string | null | undefined): string {
@@ -268,7 +261,7 @@ export function Sync() {
               </dd>
               <dt>Schedule</dt>
               <dd>
-                {job.enabled ? scheduleText(job) : 'Disabled'}
+                {job.enabled ? scheduleText(job.schedule) : 'Disabled'}
                 {job.nextRun && <div className="tiny muted">next {when(job.nextRun)}</div>}
               </dd>
               <dt>Last run</dt>
@@ -465,7 +458,6 @@ function JobEditor({
   };
 
   const needsSource = d.mode !== 'two-way';
-  const s = d.schedule;
 
   return (
     <Modal title={id ? 'Edit sync job' : 'New sync job'} onClose={onClose}>
@@ -531,58 +523,13 @@ function JobEditor({
 
         <fieldset className="group">
           <legend>When</legend>
-          <div className="row gap wrap">
-            <select
-              aria-label="Schedule type"
-              value={s.type}
-              onChange={(e) => {
-                const t = e.target.value;
-                set({
-                  schedule:
-                    t === 'interval'
-                      ? { type: 'interval', minutes: 15 }
-                      : t === 'cron'
-                        ? { type: 'cron', expression: '*/15 * * * *' }
-                        : { type: 'manual' },
-                });
-              }}
-            >
-              <option value="manual">Manual only</option>
-              <option value="interval">Every N minutes</option>
-              <option value="cron">Cron expression</option>
-            </select>
-            {s.type === 'interval' && (
-              <input
-                aria-label="Minutes"
-                type="number"
-                min={1}
-                value={s.minutes}
-                onChange={(e) => {
-                  set({ schedule: { type: 'interval', minutes: Number(e.target.value) || 1 } });
-                }}
-              />
-            )}
-            {s.type === 'cron' && (
-              <>
-                <input
-                  aria-label="Cron expression"
-                  className="mono"
-                  value={s.expression}
-                  onChange={(e) => {
-                    set({ schedule: { ...s, expression: e.target.value } });
-                  }}
-                />
-                <input
-                  aria-label="Time zone"
-                  placeholder="Time zone (e.g. Europe/Amsterdam)"
-                  value={s.timezone ?? ''}
-                  onChange={(e) => {
-                    set({ schedule: { ...s, timezone: e.target.value || undefined } });
-                  }}
-                />
-              </>
-            )}
-          </div>
+          <ScheduleEditor
+            value={d.schedule}
+            minMinutes={1}
+            onChange={(schedule) => {
+              set({ schedule });
+            }}
+          />
         </fieldset>
 
         {d.mode !== 'teleporter' && (

@@ -44,7 +44,8 @@ needs to be installed on the Pi-holes.
   [docs/sync.md](docs/sync.md), including a migration table from nebula-sync.
 - **Backups**: Teleporter backups on demand, on a schedule, and automatically before a sync run changes
   anything, to a local folder (mount SMB/NFS/USB), S3 or S3-compatible storage, or WebDAV. Optional encryption,
-  retention, download and selective restore. See [docs/backups.md](docs/backups.md).
+  retention, download and selective restore; destinations, schedule and retention can be set on the Backup
+  settings page. See [docs/backups.md](docs/backups.md).
 - **Tools.**
   - Teleporter backup download per instance.
   - Gravity update on all instances, with streamed output.
@@ -150,7 +151,7 @@ also accept a `_FILE` variant, for example `SESSION_SECRET_FILE` or
 | `SETTINGS_DIFF_IGNORE` | Extra glob patterns to hide from the settings diff (e.g. `dhcp.*`). |
 | `TRUST_PROXY` | Express `trust proxy` (default: off). Set to your reverse proxy's address or CIDR so login rate limiting sees real client IPs. |
 | `PIHOLE_TIMEOUT_MS` | Per-request timeout to the Pi-holes (default 15000). |
-| `DATA_DIR` | Where the settings made in the app, sync jobs, two-way sync state and run history are stored (the image uses `/data`; mount a volume). Without it, sign-in and instances can only come from the environment, sync jobs only from the config file, and two-way sync is unavailable. |
+| `DATA_DIR` | Where the settings made in the app, sync jobs, two-way sync state and run history are stored (the image uses `/data`; mount a volume). Without it, sign-in, instances and backup settings can only come from the environment, sync jobs only from the config file, and two-way sync is unavailable. |
 | `PIHOLE_CONCURRENCY` | Parallel API calls per Pi-hole (default 4). |
 | `STATS_TOP_DEPTH` | Entries read per instance to build the combined top lists (default 100). |
 | `HEALTH_TIMEOUT_SECONDS`, `HEALTH_PROBE_NAME` | How long to wait for an instance after a restart (default 60) and the name its DNS check resolves when `dnsAddress` is set (default `pi.hole`). |

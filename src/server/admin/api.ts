@@ -1,5 +1,8 @@
 import type {
   AuthSettingsView,
+  BackupDestinationInput,
+  BackupPolicyInput,
+  BackupSettingsView,
   CfAccessInput,
   InstanceInput,
   InstanceView,
@@ -40,4 +43,16 @@ export interface AdminApi {
   addInstance(input: InstanceInput, session: Session): Promise<void>;
   updateInstance(name: string, input: InstanceInput, session: Session): Promise<void>;
   removeInstance(name: string, session: Session): Promise<void>;
+
+  backupSettings(): BackupSettingsView;
+  // Writes, lists and deletes a marker file with these settings. `id` names
+  // the stored destination whose credentials fill in the ones left out.
+  testBackupDestination(input: BackupDestinationInput, id?: string): Promise<void>;
+  addBackupDestination(input: BackupDestinationInput, session: Session): Promise<void>;
+  updateBackupDestination(id: string, input: BackupDestinationInput, session: Session): Promise<void>;
+  // Backups already stored there are left in place.
+  removeBackupDestination(id: string, session: Session): Promise<void>;
+  saveBackupPolicy(input: BackupPolicyInput, session: Session): Promise<void>;
+  // Turns the built-in DATA_DIR/backups destination on or off (its backups stay).
+  setBuiltInDestination(enabled: boolean, session: Session): Promise<void>;
 }

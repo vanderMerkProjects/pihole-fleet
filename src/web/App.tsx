@@ -11,6 +11,7 @@ import { DnsRecords } from './pages/DnsRecords';
 import { EntriesPage } from './pages/Entries';
 import { Login } from './pages/Login';
 import { Backups } from './pages/Backups';
+import { BackupSettings } from './pages/BackupSettings';
 import { InstancesAdmin } from './pages/InstancesAdmin';
 import { Settings } from './pages/Settings';
 import { Setup } from './pages/Setup';
@@ -111,7 +112,7 @@ export function App() {
   }
 
   // The admin pages work without any instance (that is where they are added).
-  const adminPage = Boolean(me.managed) && ['/instances', '/signin'].includes(location.pathname);
+  const adminPage = Boolean(me.managed) && ['/instances', '/signin', '/backup-settings'].includes(location.pathname);
 
   const logout = async () => {
     await postJson('/auth/logout', {});
@@ -148,6 +149,7 @@ export function App() {
                 <div className="nav-section">Admin</div>
                 <NavLink to="/instances">Pi-hole instances</NavLink>
                 <NavLink to="/signin">Sign-in</NavLink>
+                <NavLink to="/backup-settings">Backup settings</NavLink>
               </>
             )}
           </nav>
@@ -180,6 +182,7 @@ export function App() {
             <Routes>
               <Route path="/instances" element={<InstancesAdmin onChanged={loadInventory} />} />
               <Route path="/signin" element={<SignIn me={me} onChanged={refresh} />} />
+              <Route path="/backup-settings" element={<BackupSettings />} />
               <Route path="*" element={null} />
             </Routes>
           )}
@@ -194,7 +197,7 @@ export function App() {
             <Route path="/dns" element={<DnsRecords />} />
             <Route path="/settings" element={<Settings />} />
             <Route path="/sync" element={<Sync />} />
-            <Route path="/backups" element={<Backups />} />
+            <Route path="/backups" element={<Backups managed={Boolean(me.managed)} />} />
             <Route path="/tools" element={<Tools />} />
             <Route path="/activity" element={<Activity />} />
             <Route path="*" element={<Navigate to="/" replace />} />

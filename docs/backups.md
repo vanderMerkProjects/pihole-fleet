@@ -15,12 +15,31 @@ downloaded blocklist contents), local DNS records, DHCP leases and the network d
 
 | Type | Use it for | Configure |
 | --- | --- | --- |
-| `local` | A folder — including an **SMB/NFS share or USB disk mounted into the container** | `BACKUP_DIR=/backups`, or YAML `{type: local, path}` |
-| `s3` | AWS S3 and S3-compatible stores: MinIO, Backblaze B2, Wasabi, Cloudflare R2, Garage, Ceph, rclone, … | `BACKUP_S3_*`, or YAML `{type: s3, …}` |
-| `webdav` | Nextcloud, ownCloud, Synology/QNAP WebDAV, rclone, … | `BACKUP_WEBDAV_*`, or YAML `{type: webdav, …}` |
+| `local` | A folder — including an **SMB/NFS share or USB disk mounted into the container** | Backup settings page, `BACKUP_DIR=/backups`, or YAML `{type: local, path}` |
+| `s3` | AWS S3 and S3-compatible stores: MinIO, Backblaze B2, Wasabi, Cloudflare R2, Garage, Ceph, rclone, … | Backup settings page, `BACKUP_S3_*`, or YAML `{type: s3, …}` |
+| `webdav` | Nextcloud, ownCloud, Synology/QNAP WebDAV, rclone, … | Backup settings page, `BACKUP_WEBDAV_*`, or YAML `{type: webdav, …}` |
 
-With **nothing configured** and `DATA_DIR` set, backups go to `DATA_DIR/backups` (turn that off with
-`BACKUP_DEFAULT_LOCAL=false`). Every backup is written to **all** destinations unless you pick some.
+When the environment and config file name **no destination** and `DATA_DIR` is set, backups go to
+`DATA_DIR/backups`. That built-in destination stays when you add destinations on the Backup settings page, so the
+backups already in it stay listed and pruned; turn it off there (or with `BACKUP_DEFAULT_LOCAL=false`) to stop
+using it. Every backup is written to **all** destinations unless you pick some.
+
+### Backup settings page
+
+With `DATA_DIR` set, **Admin → Backup settings** (also linked from the Backups page) adds, edits and removes
+destinations and sets the schedule, the instances to back up and retention. A destination is saved only after a
+test: the app writes, reads back, lists and deletes a small file (`.pihole-fleet-write-test-…`) there. A folder must
+already exist in the container (mount your share or disk first), so a typo can't send backups into the
+container's own file system, where the next image update would lose them. Credentials are stored
+in `DATA_DIR/app-settings.json` (owner-only) and never shown again; leave a credential field empty to keep the
+stored one. Stored S3 keys are kept only while the endpoint stays the same, and a stored WebDAV password only
+while the server and username stay the same, so they are never sent to another server.
+
+Settings from the environment or config file win: a destination with the same id, or a schedule, instance
+selection or retention value set there, is shown as *environment* and can't be changed on the page. The
+passphrase can only be set in the environment or config file. Removing a destination leaves its backups in
+place (the app just stops listing and pruning them); a destination that a sync job backs up to can't be removed
+until the job is changed.
 
 ### Environment variables
 
