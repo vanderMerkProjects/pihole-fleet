@@ -1016,7 +1016,8 @@ export class Runtime implements AdminApi {
   async removeApiToken(name: string, session: Session): Promise<void> {
     await this.changeTokens(
       (list) => {
-        const i = list.findIndex((t) => t.name === name);
+        // Names are unique ignoring case.
+        const i = list.findIndex((t) => t.name.toLowerCase() === name.toLowerCase());
         if (i < 0) {
           const fromFile = this.envCfg.apiTokens.some((t) => t.name.toLowerCase() === name.toLowerCase());
           throw fromFile

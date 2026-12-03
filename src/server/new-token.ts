@@ -6,7 +6,7 @@
 import { API_TOKEN_PREFIX } from '../shared/api.js';
 import { hashToken, newToken } from './api/tokens.js';
 
-const given = process.argv[2];
+const given: string | undefined = process.argv.at(2);
 if (given !== undefined && !given.startsWith(API_TOKEN_PREFIX)) {
   console.error(`API tokens start with ${API_TOKEN_PREFIX}.`);
   process.exit(1);

@@ -17,7 +17,8 @@ interface Operation {
   'x-scope': string;
   parameters?: Param[];
   requestBody?: { content: { 'application/json': { schema: unknown } } };
-  responses: { 200: { content: Record<string, unknown> } };
+  // One success status (200, 201 or 202), then the errors.
+  responses: Record<string, { description: string; content: Record<string, unknown> }>;
 }
 
 interface OpenApiDoc {
@@ -30,6 +31,11 @@ interface Op {
   method: string;
   path: string;
   op: Operation;
+}
+
+function successOf(op: Operation): string {
+  const [status, r] = Object.entries(op.responses).find(([s]) => s.startsWith('2')) ?? [];
+  return r ? `Answers ${status ?? ''} with ${Object.keys(r.content).join(', ')}` : '';
 }
 
 function curl(server: string, o: Op): string {
@@ -125,7 +131,7 @@ export function ApiDocs() {
                         <pre className="code">{JSON.stringify(o.op.requestBody.content['application/json'].schema, null, 2)}</pre>
                       </>
                     )}
-                    <div className="small muted">Answers with {Object.keys(o.op.responses[200].content).join(', ')}</div>
+                    <div className="small muted">{successOf(o.op)}</div>
                     <pre className="code">{curl(server, o)}</pre>
                   </div>
                 </details>

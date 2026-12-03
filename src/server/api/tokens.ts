@@ -61,10 +61,15 @@ export function loadFileTokens(raw: unknown): ApiTokenConfig[] {
   const parsed = fileTokensSchema.parse(raw);
   const tokens = parsed?.tokens ?? [];
   const seen = new Set<string>();
+  const hashes = new Set<string>();
   for (const t of tokens) {
-    const key = t.name.toLowerCase();
-    if (seen.has(key)) throw new Error(`API token name "${t.name}" is used twice in the config file`);
+    const name = String(t.name);
+    const key = name.toLowerCase();
+    if (seen.has(key)) throw new Error(`API token name "${name}" is used twice in the config file`);
+    // One token can only have one set of scopes.
+    if (hashes.has(t.sha256)) throw new Error(`API token "${name}" has the same sha256 as another token in the config file`);
     seen.add(key);
+    hashes.add(t.sha256);
   }
   return tokens.map((t) => ({
     name: t.name,
@@ -82,18 +87,27 @@ export function loadFileTokens(raw: unknown): ApiTokenConfig[] {
 export function resolveTokens(fromFile: ApiTokenConfig[], stored: StoredToken[] | undefined): { tokens: ApiTokenConfig[]; warnings: string[] } {
   const tokens = [...fromFile];
   const names = new Set(fromFile.map((t) => t.name.toLowerCase()));
+  const hashes = new Set(fromFile.map((t) => t.sha256));
   const warnings: string[] = [];
   for (const t of stored ?? []) {
     if (names.has(t.name.toLowerCase())) {
       warnings.push(`API token "${t.name}" is also set in the config file, which wins.`);
       continue;
     }
+    if (hashes.has(t.sha256)) {
+      warnings.push(`API token "${t.name}" is the same token as one in the config file, which wins.`);
+      continue;
+    }
     names.add(t.name.toLowerCase());
+    hashes.add(t.sha256);
     tokens.push({ ...t, source: 'app' });
   }
   return { tokens, warnings };
 }
 
+// SHA-256 rather than a slow password hash: a token is 256 random bits, so
+// there is nothing to guess, and the hash must stay the same to look the
+// token up (and to be written in the config file).
 export function hashToken(token: string): string {
   return createHash('sha256').update(token, 'utf8').digest('hex');
 }

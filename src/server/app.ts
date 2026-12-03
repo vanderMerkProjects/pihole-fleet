@@ -126,7 +126,7 @@ export function createApp(cfg: AppConfig, opts: AppOptions = {}): BuiltApp {
     backupsRouter(ctx, backups, registry),
     companionsRouter(companions, registry),
   ];
-  const openApi = buildOpenApi(registry, cfg.baseUrl);
+  const openApi = buildOpenApi(registry);
   const tokens = opts.tokens ?? new TokenStore(cfg.apiTokens);
   const notFound = (_req: Request, res: Response) => {
     res.status(404).json({ error: 'Not found' });

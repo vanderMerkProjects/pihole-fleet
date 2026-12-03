@@ -13,7 +13,8 @@ export function syncRouter(ctx: Ctx, sync: SyncModule, registry: ApiRegistry): R
   const r = express.Router();
   const api = documented(r, registry, 'Sync jobs');
 
-  const runSchema = z.object({ dryRun: z.boolean().optional() });
+  // No body is a real run.
+  const runSchema = z.object({ dryRun: z.boolean().optional() }).optional();
 
   const fail = (res: express.Response, err: unknown) => {
     if (err instanceof ZodError) {
@@ -32,7 +33,7 @@ export function syncRouter(ctx: Ctx, sync: SyncModule, registry: ApiRegistry): R
     res.json((await sync.ready).history(job));
   }));
 
-  api.post('/sync/jobs', { scope: 'sync', summary: 'Create a sync job', body: jobInputSchema }, wrap(async (req, res) => {
+  api.post('/sync/jobs', { scope: 'sync', summary: 'Create a sync job', body: jobInputSchema, status: 201 }, wrap(async (req, res) => {
     const service = await sync.ready;
     try {
       const job = await service.create(req.body);
@@ -70,13 +71,19 @@ export function syncRouter(ctx: Ctx, sync: SyncModule, registry: ApiRegistry): R
     {
       scope: 'sync',
       summary: 'Run a sync job',
-      description: 'A real run starts in the background (202); follow it with GET /sync. With dryRun the planned changes come back.',
+      description: 'A real run starts in the background (202); follow it with GET /sync. With dryRun the planned changes come back (200).',
       body: runSchema,
+      status: 202,
     },
     wrap(async (req, res) => {
     const service = await sync.ready;
     const id = String(req.params.id);
-    const dryRun = (req.body as { dryRun?: unknown } | undefined)?.dryRun === true;
+    const parsed = runSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'dryRun must be true or false' });
+      return;
+    }
+    const dryRun = parsed.data?.dryRun === true;
     const user = userOf(req);
     if (dryRun) {
       try {

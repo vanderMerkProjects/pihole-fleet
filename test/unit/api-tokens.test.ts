@@ -6,7 +6,8 @@ import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { API_SCOPES, type ApiTokenCreated, type ApiTokenSettingsView } from '../../src/shared/api.js';
 import type { AuditEntry, MeResponse } from '../../src/shared/types.js';
-import { hashToken, newToken, TokenStore } from '../../src/server/api/tokens.js';
+import { hashToken, newToken, resolveTokens, TokenStore } from '../../src/server/api/tokens.js';
+import { ApiRegistry } from '../../src/server/api/registry.js';
 import { loadConfig } from '../../src/server/config.js';
 import { Runtime } from '../../src/server/runtime.js';
 
@@ -65,6 +66,24 @@ describe('token store', () => {
   });
 });
 
+describe('route registry', () => {
+  it('matches whole segments only', () => {
+    const reg = new ApiRegistry();
+    reg.add({ method: 'get', path: '/sync/jobs/:id', scope: 'read', summary: '', tag: 't' });
+    reg.add({ method: 'post', path: '/sync/jobs/:id/run', scope: 'sync', summary: '', tag: 't' });
+    reg.add({ method: 'get', path: '/dns.hosts', scope: 'read', summary: '', tag: 't' });
+    expect(reg.match('GET', '/sync/jobs/a%2Fb')?.path).toBe('/sync/jobs/:id');
+    expect(reg.match('HEAD', '/sync/jobs/x/')?.path).toBe('/sync/jobs/:id');
+    expect(reg.match('POST', '/sync/jobs/x/run')?.scope).toBe('sync');
+    expect(reg.match('GET', '/sync/jobs/x/run')).toBeNull();
+    expect(reg.match('GET', '/sync/jobs/')).toBeNull();
+    expect(reg.match('GET', '/sync/jobs//')).toBeNull();
+    expect(reg.match('GET', '/dnsXhosts')).toBeNull();
+    expect(reg.match('POST', '/sync/jobs/x/run/more')).toBeNull();
+    expect(() => { reg.add({ method: 'get', path: '/dns.hosts', scope: 'read', summary: '', tag: 't' }); }).toThrow(/twice/);
+  });
+});
+
 describe('API tokens in the config file', () => {
   it('reads the sample block, and refuses a name used twice', () => {
     const dir = mkdtempSync(join(tmpdir(), 'pf-tokens-cfg-'));
@@ -83,6 +102,16 @@ describe('API tokens in the config file', () => {
     const sha256 = 'a'.repeat(64);
     writeFileSync(file, `api:\n  tokens:\n    - { name: x, scopes: [read], sha256: ${sha256} }\n    - { name: X, scopes: [read], sha256: ${sha256} }\n`);
     expect(() => loadConfig({ CONFIG_FILE: file, AUTH_DISABLED: 'true' })).toThrow(/used twice/);
+    writeFileSync(file, `api:
+  tokens:
+    - { name: x, scopes: [read], sha256: "${sha256}" }
+    - { name: y, scopes: [backups], sha256: "${sha256}" }
+`);
+    expect(() => loadConfig({ CONFIG_FILE: file, AUTH_DISABLED: 'true' })).toThrow(/same sha256/);
+    // A stored token that is the config file's token under another name is left out.
+    const fileToken = { name: 'x', scopes: ['read' as const], sha256, source: 'env' as const, created: null, createdBy: null, expires: null };
+    const stored = { name: 'other', scopes: ['backups' as const], sha256, created: '', createdBy: 'a', expires: null };
+    expect(resolveTokens([fileToken], [stored])).toEqual({ tokens: [fileToken], warnings: ['API token "other" is the same token as one in the config file, which wins.'] });
   });
 });
 
@@ -145,6 +174,11 @@ describe('API tokens', () => {
     expect(res.status).toBe(200);
     expect(res.headers.getSetCookie()).toEqual([]);
     expect(((await res.json()) as { name: string }[]).map((i) => i.name)).toEqual(['pi-a']);
+    // A run that isn't clearly a dry run is refused, not run for real.
+    const syncer = await token('syncer', ['sync']);
+    const wrong = await call('/sync/jobs/nope/run', syncer, { method: 'POST', json: { dryRun: 'yes' } });
+    expect(wrong.status).toBe(400);
+    expect((await call('/sync/jobs/nope/run', syncer, { method: 'POST', json: { dryRun: true } })).status).toBe(400);
     // POST routes that only read are in `read`.
     expect((await call('/settings/preview', reader, { method: 'POST', json: {} })).status).toBe(400);
 
@@ -207,7 +241,8 @@ describe('API tokens', () => {
   it('stops a removed token at once', async () => {
     const value = await token('short-lived', ['read']);
     expect((await call('/instances', value)).status).toBe(200);
-    expect((await c.req('/api/admin/tokens/short-lived', { method: 'DELETE' })).status).toBe(200);
+    // Names are unique ignoring case, so any case removes it.
+    expect((await c.req('/api/admin/tokens/SHORT-lived', { method: 'DELETE' })).status).toBe(200);
     expect((await call('/instances', value)).status).toBe(401);
     expect((await c.req('/api/admin/tokens/short-lived', { method: 'DELETE' })).status).toBe(404);
   });
@@ -224,6 +259,11 @@ describe('API tokens', () => {
     for (const { op } of ops) expect(API_SCOPES).toContain(op['x-scope']);
     expect(Object.keys(doc.paths)).not.toContain('/admin/tokens');
     expect(doc.paths['/blocking']?.post?.requestBody).toBeDefined();
+    const posts = new Map(ops.filter((o) => o.method === 'post').map((o) => [o.path, o.op as unknown as { responses: object }]));
+    const statuses = (path: string) => Object.keys(posts.get(path)?.responses ?? {});
+    expect(statuses('/sync/jobs')).toContain('201');
+    expect(statuses('/sync/jobs/{id}/run')).toContain('202');
+    expect(statuses('/blocking')).toContain('200');
     // Every documented GET without parameters is served.
     for (const { path, method } of ops) {
       if (method !== 'get' || path.includes('{')) continue;

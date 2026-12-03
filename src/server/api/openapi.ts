@@ -42,7 +42,7 @@ function operation(route: ApiRoute): Json {
     operationId: `${route.method}${route.path.replace(/[/:-](\w)/g, (_m, c: string) => c.toUpperCase()).replace(/\W/g, '')}`,
     'x-scope': route.scope,
     responses: {
-      200: { description: 'OK', content: { [MEDIA[route.response ?? 'json']]: {} } },
+      [String(route.status ?? 200)]: { description: route.status === 202 ? 'Accepted' : route.status === 201 ? 'Created' : 'OK', content: { [MEDIA[route.response ?? 'json']]: {} } },
       400: errorResponse('Invalid request'),
       401: errorResponse('No token, or an unknown or expired one'),
       403: errorResponse('The token lacks the scope this route needs'),
@@ -53,7 +53,7 @@ function operation(route: ApiRoute): Json {
   return op;
 }
 
-export function buildOpenApi(registry: ApiRegistry, baseUrl: string): Json {
+export function buildOpenApi(registry: ApiRegistry): Json {
   const paths = new Map<string, Map<string, Json>>();
   for (const route of registry.routes) {
     const path = route.path.replace(/:(\w+)/g, '{$1}');
@@ -72,7 +72,8 @@ export function buildOpenApi(registry: ApiRegistry, baseUrl: string): Json {
         'Tokens are made on the API tokens page or set in the config file.\n\n' +
         API_SCOPE_INFO.map((s) => `- \`${s.scope}\`: ${s.description}`).join('\n'),
     },
-    servers: [{ url: `${baseUrl}/api/v1` }],
+    // Relative: resolved against wherever the document is fetched from.
+    servers: [{ url: '/api/v1' }],
     tags,
     security: [{ token: [] }],
     components: {

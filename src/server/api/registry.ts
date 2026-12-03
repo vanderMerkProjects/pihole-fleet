@@ -25,6 +25,8 @@ export interface ApiRouteDoc {
   query?: ApiQueryParam[];
   // What a successful answer is; JSON when not given.
   response?: 'json' | 'zip' | 'ndjson' | 'binary';
+  // Its status; 200 when not given.
+  status?: 200 | 201 | 202;
 }
 
 export interface ApiRoute extends ApiRouteDoc {
@@ -38,12 +40,18 @@ type Handler = (req: Request, res: Response, next: NextFunction) => unknown;
 
 interface Compiled {
   route: ApiRoute;
-  pattern: RegExp;
+  // Path segments; null stands for a `:param`, which matches any one segment.
+  segments: (string | null)[];
 }
 
-function compile(path: string): RegExp {
-  const parts = path.split('/').map((seg) => (seg.startsWith(':') ? '[^/]+' : seg.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
-  return new RegExp(`^${parts.join('/')}/?$`);
+// "/a/b/" → ["a", "b"]: a trailing slash matches, as Express does by default.
+function segmentsOf(path: string): string[] {
+  const parts = path.split('/').slice(1);
+  return parts.at(-1) === '' ? parts.slice(0, -1) : parts;
+}
+
+function matches(pattern: (string | null)[], path: string[]): boolean {
+  return pattern.length === path.length && pattern.every((seg, i) => (seg === null ? Boolean(path.at(i)) : seg === path.at(i)));
 }
 
 export class ApiRegistry {
@@ -58,13 +66,14 @@ export class ApiRegistry {
     if (this.compiled.some((c) => c.route.method === route.method && c.route.path === route.path)) {
       throw new Error(`API route ${route.method.toUpperCase()} ${route.path} is registered twice`);
     }
-    this.compiled.push({ route, pattern: compile(route.path) });
+    this.compiled.push({ route, segments: segmentsOf(route.path).map((seg) => (seg.startsWith(':') ? null : seg)) });
   }
 
   // The registered route for a request method and path (relative to /api/v1).
   match(method: string, path: string): ApiRoute | null {
     const m = method.toLowerCase() === 'head' ? 'get' : method.toLowerCase();
-    return this.compiled.find((c) => c.route.method === m && c.pattern.test(path))?.route ?? null;
+    const segments = segmentsOf(path);
+    return this.compiled.find((c) => c.route.method === m && matches(c.segments, segments))?.route ?? null;
   }
 }
 
