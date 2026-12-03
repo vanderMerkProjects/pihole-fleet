@@ -298,20 +298,36 @@ describe('Unbound & dnsdist settings page', () => {
 
   it('refuses an endpoint tested through a Prometheus server that was changed meanwhile', async () => {
     const server = (url: string) => ({ url, auth: { type: 'header', header: 'Authorization', value: `Bearer ${PROM_TOKEN}` }, insecureTls: false });
-    expect((await c.req('/api/admin/companions/prometheus', { method: 'PUT', json: server(prometheus.url) })).status).toBe(200);
-    let release = () => undefined as void;
-    hold = new Promise<void>((r) => { release = r; });
-    const promEndpoint = { name: 'raced', kind: 'unbound', instances: [], source: { type: 'prometheus', labels: [['job', 'unbound']] } };
-    const adding = add(promEndpoint);
-    // Let the add's read start before the server changes.
-    await new Promise((r) => setTimeout(r, 100));
-    expect((await c.req('/api/admin/companions/prometheus', { method: 'PUT', json: server(prometheus2.url) })).status).toBe(200);
-    hold = null;
-    release();
-    const res = await adding;
-    expect(res.status).toBe(409);
-    expect(await error(res)).toMatch(/changed meanwhile/);
+    const setServer = async (url: string) => {
+      expect((await c.req('/api/admin/companions/prometheus', { method: 'PUT', json: server(url) })).status).toBe(200);
+    };
+    // Changes the server to `next` while `save` is reading through the current one.
+    const race = async (save: () => Promise<Response>, next: string) => {
+      let release = () => undefined as void;
+      hold = new Promise<void>((r) => { release = r; });
+      const saving = save();
+      // Let the save's read start before the server changes.
+      await new Promise((r) => setTimeout(r, 100));
+      await setServer(next);
+      hold = null;
+      release();
+      const res = await saving;
+      expect(res.status).toBe(409);
+      expect(await error(res)).toMatch(/changed meanwhile/);
+    };
+    const raced = { name: 'raced', kind: 'unbound', instances: [], source: { type: 'prometheus', labels: [['job', 'unbound']] } };
+
+    await setServer(prometheus.url);
+    await race(() => add(raced), prometheus2.url);
     expect((await view()).endpoints.some((e) => e.name === 'raced')).toBe(false);
+
+    expect((await add(raced)).status).toBe(200);
+    const edited = { ...raced, source: { type: 'prometheus', labels: [['job', 'unbound-edited']] } };
+    await race(() => c.req('/api/admin/companions/endpoints/raced', { method: 'PUT', json: edited }), prometheus.url);
+    const kept = (await view()).endpoints.find((e) => e.name === 'raced');
+    expect(kept?.fields).toEqual(raced.source);
+
+    expect((await c.req('/api/admin/companions/endpoints/raced', { method: 'DELETE' })).status).toBe(200);
     expect((await c.req('/api/admin/companions/prometheus', { method: 'DELETE' })).status).toBe(200);
   });
 
