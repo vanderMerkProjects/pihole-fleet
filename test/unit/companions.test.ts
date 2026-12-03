@@ -154,6 +154,11 @@ describe('metrics', () => {
     const q = formula('unbound', 'queries');
     expect(evaluate(q, reading(1060, page(10, 250)), reading(1000, page(100, 100)))).toBeNull();
     expect(evaluate(q, reading(1060, page(130, 190)), reading(1000, page(100, 100)))).toBeCloseTo(2);
+    // No series to compare with (labels changed): unknown, not zero. A new
+    // series next to known ones waits for its second reading.
+    const other = 'unbound_queries_total{thread="7"} 5\n';
+    expect(evaluate(q, reading(1060, other), reading(1000, page(100, 100)))).toBeNull();
+    expect(evaluate(q, reading(1060, page(130, 190) + other), reading(1000, page(100, 100)))).toBeCloseTo(2);
   });
 
   it('builds PromQL with escaped label values', () => {

@@ -216,20 +216,23 @@ const seriesKey = (s: Series) =>
 
 // Increase of a counter between two readings, series by series (Unbound has
 // one per thread). Null when the counter is missing, or when any series went
-// backwards (a restart), even if the sum still grew. A series that wasn't in
-// the earlier reading doesn't count yet.
+// backwards (a restart), even if the sum still grew, or when none of them has
+// an earlier reading. A single new series doesn't count until its second
+// reading, as with Prometheus' rate().
 function delta(prev: Reading, cur: Reading, sel: Sel): number | null {
   const before = new Map(selected(prev, sel).map((s) => [seriesKey(s), s.value]));
   const now = selected(cur, sel);
   if (before.size === 0 || now.length === 0) return null;
   let sum = 0;
+  let compared = 0;
   for (const s of now) {
     const b = before.get(seriesKey(s));
     if (b === undefined) continue;
     if (s.value < b) return null;
     sum += s.value - b;
+    compared++;
   }
-  return sum;
+  return compared ? sum : null;
 }
 
 const finite = (n: number | null): number | null => (n === null || !Number.isFinite(n) ? null : n);
