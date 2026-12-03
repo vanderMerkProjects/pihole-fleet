@@ -30,7 +30,8 @@ export function BackupSettings() {
   }, [load]);
 
   // A save in an editor closes that editor; other changes only reload, so an
-  // editor that is open keeps its draft.
+  // editor that is open keeps its draft. Add and Edit wait while a change or
+  // reload runs, so no editor opens for a destination that is being removed.
   const changed = async (from?: BackupDestinationSettingsView | 'new') => {
     setEditing((current) => (from !== undefined && current === from ? null : current));
     setPolicySaved(false);
@@ -59,7 +60,7 @@ export function BackupSettings() {
             Backups
           </Link>
           {/* One editor at a time: a save then always belongs to the open one. */}
-          <button type="button" className="primary" disabled={editing !== null} onClick={() => { setEditing('new'); }}>
+          <button type="button" className="primary" disabled={busy || editing !== null} onClick={() => { setEditing('new'); }}>
             Add destination
           </button>
         </div>
@@ -108,7 +109,7 @@ export function BackupSettings() {
                     )}
                     {d.source === 'app' && (
                       <div className="row gap end">
-                        <button type="button" disabled={editing !== null} onClick={() => { setEditing(d); }}>
+                        <button type="button" disabled={busy || editing !== null} onClick={() => { setEditing(d); }}>
                           Edit
                         </button>
                         <button type="button" className="danger" disabled={busy || editing !== null} onClick={() => void remove(d.id)}>
