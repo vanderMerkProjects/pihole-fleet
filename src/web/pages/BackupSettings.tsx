@@ -142,7 +142,8 @@ export function BackupSettings() {
       </p>
       {view && (
         <PolicyForm
-          key={JSON.stringify(view)}
+          // Starts over only when the saved policy changes, not with destinations.
+          key={JSON.stringify([view.schedule, view.instances, view.retention])}
           view={view}
           saved={policySaved}
           onSaved={() => {
@@ -282,7 +283,8 @@ function DestinationForm({
   const [username, setUsername] = useState(f?.type === 'webdav' ? (f.username ?? '') : '');
   const [password, setPassword] = useState('');
   const [insecureTls, setInsecureTls] = useState(f && f.type !== 'local' ? f.insecureTls : false);
-  const [tested, setTested] = useState(false);
+  // The fields of the last successful test: the result holds only for them.
+  const [testedFor, setTestedFor] = useState<string | null>(null);
   const { busy, error, run } = useBusy();
 
   const input = (): BackupDestinationInput => {
@@ -305,13 +307,15 @@ function DestinationForm({
   };
   const base = existing ? `/api/admin/backups/destinations/${encodeURIComponent(existing.id)}` : '/api/admin/backups/destinations';
   const test = async () => {
-    setTested(false);
-    if (await run(() => postJson(`${base}/test`, input()))) setTested(true);
+    const fields = input();
+    setTestedFor(null);
+    if (await run(() => postJson(`${base}/test`, fields))) setTestedFor(JSON.stringify(fields));
   };
+  const tested = testedFor !== null && testedFor === JSON.stringify(input());
   // Saving tests the destination again on the server.
   const save = async (e: FormEvent) => {
     e.preventDefault();
-    setTested(false);
+    setTestedFor(null);
     const ok = existing ? await run(() => sendJson('PUT', base, input())) : await run(() => postJson(base, input()));
     if (ok) onSaved();
   };
@@ -324,7 +328,8 @@ function DestinationForm({
   const keepsKey = (set: boolean | undefined) => keeps(set) && sameStore;
 
   return (
-    <Modal title={existing ? `Edit ${existing.id}` : 'Add backup destination'} onClose={onClose}>
+    // Not closed while saving: the result belongs to this dialog.
+    <Modal title={existing ? `Edit ${existing.id}` : 'Add backup destination'} onClose={busy ? () => undefined : onClose}>
       <form className="form" onSubmit={(e) => void save(e)}>
         <label>
           Id
@@ -346,7 +351,7 @@ function DestinationForm({
         )}
         <label>
           Type
-          <select value={type} onChange={(e) => { setType(e.target.value as BackupDestinationInput['type']); setTested(false); }}>
+          <select value={type} onChange={(e) => { setType(e.target.value as BackupDestinationInput['type']); }}>
             <option value="local">Folder</option>
             <option value="s3">S3 or compatible (MinIO, B2, R2, …)</option>
             <option value="webdav">WebDAV (Nextcloud, NAS, …)</option>
@@ -466,7 +471,7 @@ function DestinationForm({
         <ErrorBox error={error} />
         {tested && <p className="small">Works: a test file was written, read back, listed and deleted again.</p>}
         <div className="row gap end">
-          <button type="button" onClick={onClose}>
+          <button type="button" disabled={busy} onClick={onClose}>
             Cancel
           </button>
           <button type="button" disabled={busy} onClick={() => void test()}>

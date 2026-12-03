@@ -706,6 +706,14 @@ describe('stored backup settings', () => {
     const m = mergeSettings(base(), stored({ schedule: { type: 'cron', expression: '0 3 * * *', timezone: 'Mars/Olympus' } }));
     expect(m.cfg.backups.schedule).toEqual({ type: 'manual' });
     expect(m.backupWarnings.join(' ')).toMatch(/automatic backups are off/);
+    // A schedule from the environment still runs.
+    const withEnv = mergeSettings(
+      base({ BACKUP_SCHEDULE: '0 4 * * *' }),
+      stored({ schedule: { type: 'cron', expression: '0 3 * * *', timezone: 'Mars/Olympus' } })
+    );
+    expect(withEnv.cfg.backups.schedule).toMatchObject({ type: 'cron', expression: '0 4 * * *' });
+    expect(withEnv.backupWarnings).toHaveLength(1);
+    expect(withEnv.backupWarnings[0]).toMatch(/environment or config file is used/);
   });
 
   it('reads settings saved before backups could be set up in the app', async () => {
@@ -752,6 +760,18 @@ describe('Backup settings page', () => {
     }
     if (req.url?.includes('/broken')) {
       res.writeHead(500, { 'content-type': 'text/plain' }).end(`failed for ${req.headers.authorization ?? 'nobody'}`);
+      return;
+    }
+    if (req.method === 'PROPFIND' && req.url?.endsWith('/partial/x/')) {
+      res.writeHead(500).end();
+      return;
+    }
+    if (req.method === 'PROPFIND' && req.url?.endsWith('/partial/')) {
+      res
+        .writeHead(207, { 'content-type': 'application/xml' })
+        .end(
+          '<?xml version="1.0"?><d:multistatus xmlns:d="DAV:"><d:response><d:href>/partial/x/</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop></d:propstat></d:response></d:multistatus>'
+        );
       return;
     }
     if (req.method === 'PROPFIND') {
@@ -881,6 +901,10 @@ describe('Backup settings page', () => {
     expect(failedError).toMatch(/HTTP 500/);
     expect(failedError).not.toContain(davAuth.slice('Basic '.length));
     expect(failedError).not.toContain('dav-secret');
+    // A share where a folder can't be listed would hide its backups.
+    const partial = await edit({ ...input, url: `${dav.url}/partial` });
+    expect(partial.status).toBe(400);
+    expect(await error(partial)).toMatch(/failed for one of its folders/);
     // Another server never gets the stored password.
     seen.length = 0;
     expect((await edit({ ...input, url: `${other.url}/pihole` })).status).toBe(400);
@@ -928,6 +952,9 @@ describe('Backup settings page', () => {
     };
     const add = (json: unknown) => c.req('/api/admin/backups/destinations', { method: 'POST', json });
     expect((await add(input)).status).toBe(400); // no credentials
+    const withUserinfo = await add({ ...input, endpoint: s3.url.replace('http://', 'http://AKIDTEST:s3-secret-value@'), accessKeyId: 'a', secretAccessKey: 'b' });
+    expect(withUserinfo.status).toBe(400);
+    expect(await error(withUserinfo)).not.toContain('s3-secret-value');
     expect((await add({ ...input, accessKeyId: 'AKIDTEST', secretAccessKey: 's3-secret-value' })).status).toBe(200);
     const probe = s3Seen.at(0)?.path ?? '';
     expect(probe).toMatch(/^\/bkt\/pf\/\.pihole-fleet-write-test-[0-9a-f]{12}$/);

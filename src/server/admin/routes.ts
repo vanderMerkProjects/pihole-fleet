@@ -79,7 +79,10 @@ const destinationSchema = z.discriminatedUnion('type', [
   z.object({
     id: destinationIdSchema,
     type: z.literal('s3'),
-    endpoint: z.union([httpUrl, z.literal('')]).optional().transform((v) => v || undefined),
+    endpoint: z
+      .union([httpUrl.refine(withoutUserinfo, 'Put the keys in their own fields, not in the endpoint URL'), z.literal('')])
+      .optional()
+      .transform((v) => v || undefined),
     region: z.string().trim().max(100),
     bucket: z.string().trim().min(1).max(255),
     prefix: z.string().trim().max(500),

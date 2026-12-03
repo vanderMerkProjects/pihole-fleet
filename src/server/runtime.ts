@@ -691,6 +691,10 @@ export class Runtime implements AdminApi {
     }
     await this.changeFleet(
       (next) => {
+        // Checked again: a destination by that name may have been added meanwhile.
+        if (enabled && next.backups?.destinations.some((d) => d.id === builtIn.id)) {
+          throw new AdminError(409, `A destination added here is named "${builtIn.id}". Remove it first.`);
+        }
         const b: StoredBackups = { destinations: [], ...next.backups };
         if (enabled) delete b.builtIn;
         else b.builtIn = false;
@@ -716,11 +720,16 @@ export class Runtime implements AdminApi {
       const problem = validateCron(input.schedule.expression, input.schedule.timezone);
       if (problem) throw new AdminError(400, `Schedule: ${problem}`);
     }
-    const known = new Set(this.merged.cfg.instances.map((i) => i.name));
-    const unknown = (input.instances ?? []).filter((n) => !known.has(n));
-    if (unknown.length) throw new AdminError(400, `Unknown instance: ${unknown.join(', ')}`);
+    const refuseUnknown = () => {
+      const known = new Set(this.merged.cfg.instances.map((i) => i.name));
+      const unknown = (input.instances ?? []).filter((n) => !known.has(n));
+      if (unknown.length) throw new AdminError(400, `Unknown instance: ${unknown.join(', ')}`);
+    };
+    refuseUnknown();
     await this.changeFleet(
       (next) => {
+        // Checked again: an instance may have been removed meanwhile.
+        refuseUnknown();
         const b: StoredBackups = { destinations: [], ...next.backups };
         if (input.schedule) b.schedule = input.schedule;
         if (input.instances) {
@@ -829,7 +838,7 @@ function destinationFields(d: DestinationConfig): BackupDestinationFields {
   if (d.type === 's3') {
     return {
       type: 's3',
-      endpoint: d.endpoint ?? null,
+      endpoint: d.endpoint ? withoutCredentials(d.endpoint) : null,
       region: d.region,
       bucket: d.bucket,
       prefix: d.prefix,
@@ -849,6 +858,19 @@ function destinationSecrets(d: StoredDestination): string[] {
     return [d.password, Buffer.from(`${d.username ?? ''}:${d.password}`).toString('base64')];
   }
   return [];
+}
+
+// A URL without user name and password (for display).
+function withoutCredentials(url: string): string {
+  try {
+    const u = new URL(url);
+    if (!u.username && !u.password) return url;
+    u.username = '';
+    u.password = '';
+    return u.toString().replace(/\/$/, '');
+  } catch {
+    return url;
+  }
 }
 
 // The same S3 endpoint origin, or both on AWS (no endpoint).

@@ -420,7 +420,8 @@ export class WebDavDestination implements Destination {
       const res = await send(url, { method: 'GET', headers: this.headers() }, this.dispatcher);
       await failIfNotOk(res, `Download from ${this.id}`);
       checkReadBack(Buffer.from(await res.arrayBuffer()), this.id);
-      await this.list();
+      // Folders that can't be listed would hide their backups from the app.
+      if (!(await this.list()).complete) throw new Error(`Listing ${this.id} failed for one of its folders`);
     } finally {
       const res = await send(url, { method: 'DELETE', headers: this.headers() }, this.dispatcher);
       if (res.status !== 404) await failIfNotOk(res, `Delete on ${this.id}`);

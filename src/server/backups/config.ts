@@ -336,9 +336,12 @@ export function resolveBackups(base: BackupsBase, stored?: StoredBackups | null)
   let storedSchedule = stored?.schedule;
   if (storedSchedule?.type === 'cron') {
     const problem = validateCron(storedSchedule.expression, storedSchedule.timezone);
-    if (problem) {
+    if (problem && base.schedule === undefined) {
       warnings.push(`The stored backup schedule doesn't work (${problem}), so automatic backups are off.`);
       storedSchedule = { type: 'manual' };
+    } else if (problem) {
+      warnings.push(`The stored backup schedule doesn't work (${problem}); the one in the environment or config file is used.`);
+      storedSchedule = undefined;
     }
   }
   const [schedule, scheduleSrc] = pick<SyncSchedule>(base.schedule, storedSchedule, { type: 'manual' }, 'schedule');
