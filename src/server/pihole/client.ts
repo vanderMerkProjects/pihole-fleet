@@ -455,6 +455,14 @@ export class PiholeClient {
       ? this.get<Record<string, unknown>>('/history/database', range)
       : this.get<Record<string, unknown>>('/history');
   }
+  // Query log. Filters are passed through as Pi-hole's own parameters; the
+  // timeout is short because the page polls this in live mode.
+  getQueries(params: Record<string, string | number | undefined>) {
+    return this.request<Record<string, unknown>>('GET', '/queries', { query: params, timeoutMs: 10_000 });
+  }
+  getQuerySuggestions() {
+    return this.request<{ suggestions?: Record<string, unknown> }>('GET', '/queries/suggestions', { timeoutMs: 10_000 });
+  }
   getVersion() {
     return this.get<Record<string, unknown>>('/info/version');
   }

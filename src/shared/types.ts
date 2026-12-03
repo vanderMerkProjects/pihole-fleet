@@ -588,3 +588,68 @@ export interface CompanionHistoryView {
   // `values` follows `series`; null = no value at that time.
   points: { t: number; values: (number | null)[] }[];
 }
+
+// ── Query log ───────────────────────────────────────────────────────────────
+
+export interface QueryRow {
+  instance: string;
+  // Pi-hole's own query id: unique per instance, not across the fleet.
+  id: number;
+  // Unix time in seconds (with fractions).
+  time: number;
+  type: string;
+  domain: string;
+  // The domain blocked during CNAME inspection, if that is what blocked it.
+  cname: string | null;
+  status: string | null;
+  blocked: boolean;
+  clientIp: string;
+  clientName: string | null;
+  reply: string | null;
+  // Milliseconds; null when Pi-hole has no reply time.
+  replyMs: number | null;
+  upstream: string | null;
+  dnssec: string | null;
+}
+
+// Where each instance's next page starts: Pi-hole's cursor from the first
+// page (so new queries don't shift later pages) and how many rows of that
+// instance were already shown.
+export interface QueryPosition {
+  instance: string;
+  cursor: number;
+  start: number;
+}
+
+export interface QueryFilters {
+  domain?: string;
+  // An IP address or a client name; `*` matches any characters.
+  client?: string;
+  // One Pi-hole status (GRAVITY, FORWARDED, …).
+  status?: string;
+  type?: string;
+  // An upstream server, or Pi-hole's groups: blocklist, permitted, cache.
+  upstream?: string;
+}
+
+export interface QueryLogRequest {
+  instances?: string[];
+  length?: number;
+  filters?: QueryFilters;
+  // Omitted for the newest queries; the `next` of an earlier page for older ones.
+  page?: QueryPosition[];
+}
+
+export interface QueryLogPage {
+  rows: QueryRow[];
+  // null when every instance has run out of queries.
+  next: QueryPosition[] | null;
+  // Instances that could not be read, with the reason.
+  errors: Record<string, string>;
+}
+
+export interface QuerySuggestions {
+  status: string[];
+  type: string[];
+  upstream: string[];
+}

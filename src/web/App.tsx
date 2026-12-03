@@ -11,6 +11,7 @@ import { Dashboard } from './pages/Dashboard';
 import { DnsRecords } from './pages/DnsRecords';
 import { EntriesPage } from './pages/Entries';
 import { Login } from './pages/Login';
+import { QueryLog } from './pages/QueryLog';
 import { Backups } from './pages/Backups';
 import { BackupSettings } from './pages/BackupSettings';
 import { InstancesAdmin } from './pages/InstancesAdmin';
@@ -139,6 +140,7 @@ export function App() {
             <NavLink to="/" end>
               Dashboard
             </NavLink>
+            <NavLink to="/queries">Query log</NavLink>
             {hasCompanions && <NavLink to="/companions">Unbound &amp; dnsdist</NavLink>}
             <div className="nav-section">Lists</div>
             <NavLink to="/domains">Allow / deny</NavLink>
@@ -197,6 +199,7 @@ export function App() {
           {inventoryLoaded && instances.length > 0 && !adminPage && (
           <Routes>
             <Route path="/" element={<Dashboard />} />
+            <Route path="/queries" element={<QueryLog />} />
             <Route path="/companions" element={<Companions />} />
             {/* Keyed by kind so filters and selection reset when switching pages. */}
             <Route path="/domains" element={<EntriesPage key="domains" kind="domains" />} />
