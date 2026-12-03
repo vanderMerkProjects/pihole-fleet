@@ -858,8 +858,19 @@ ul.plain li {
   stroke: var(--s2);
   fill: var(--s2);
 }
-.line-chart polyline.s0,
-.line-chart polyline.s1,
-.line-chart polyline.s2 {
+.line-chart .s3 {
+  stroke: var(--s3);
+  fill: var(--s3);
+}
+.line-chart .s4 {
+  stroke: var(--s4);
+  fill: var(--s4);
+}
+.line-chart .s5 {
+  stroke: var(--s5);
+  fill: var(--s5);
+}
+/* Lines stay unfilled; only the dots of single points take the fill. */
+.line-chart polyline[class] {
   fill: none;
 }

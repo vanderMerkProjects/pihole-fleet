@@ -34,12 +34,16 @@ export class Prometheus {
 
   private async call(path: string, params: [string, string][]): Promise<unknown[]> {
     const text = await getText(this.url(path, params), this.target, this.timeoutMs);
-    let answer: ApiAnswer;
+    const notJson = () =>
+      new FetchError('Prometheus did not answer with JSON: check the URL (it is the server, e.g. http://prometheus:9090)');
+    let parsed: unknown;
     try {
-      answer = JSON.parse(text) as ApiAnswer;
+      parsed = JSON.parse(text);
     } catch {
-      throw new FetchError('Prometheus did not answer with JSON: check the URL (it is the server, e.g. http://prometheus:9090)');
+      throw notJson();
     }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw notJson();
+    const answer = parsed as ApiAnswer;
     if (answer.status !== 'success') throw new FetchError(`Prometheus refused the query: ${answer.error ?? 'unknown error'}`);
     return Array.isArray(answer.data?.result) ? answer.data.result : [];
   }

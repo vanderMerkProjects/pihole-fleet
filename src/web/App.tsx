@@ -20,6 +20,25 @@ import { SignIn } from './pages/SignIn';
 import { Sync } from './pages/Sync';
 import { Tools } from './pages/Tools';
 
+type Features = { companions: boolean };
+
+// A failed feature check keeps what was known and tries again a few times,
+// so a passing hiccup doesn't hide a page until the next reload.
+function retryFeatures(latest: () => boolean, set: (f: Features) => void, attempt = 1): void {
+  if (attempt > 5) return;
+  setTimeout(() => {
+    if (!latest()) return;
+    getJson<Features>('/api/features').then(
+      (f) => {
+        if (latest()) set(f);
+      },
+      () => {
+        retryFeatures(latest, set, attempt + 1);
+      }
+    );
+  }, 5000 * attempt);
+}
+
 const NO_METHODS: MeResponse = { authenticated: false, methods: { local: false, oidc: null, cfAccess: false } };
 
 export function App() {
@@ -46,11 +65,12 @@ export function App() {
     try {
       const [list, features] = await Promise.all([
         getJson<Instance[]>('/api/instances'),
-        getJson<{ companions: boolean }>('/api/features').catch(() => null),
+        getJson<Features>('/api/features').catch(() => null),
       ]);
       if (!latest()) return;
       setInstances(list);
-      setHasCompanions(features?.companions ?? false);
+      if (features) setHasCompanions(features.companions);
+      else retryFeatures(latest, (f) => { setHasCompanions(f.companions); });
       setInventoryError(null);
       setInventoryLoaded(true);
     } catch (e) {
@@ -69,6 +89,7 @@ export function App() {
       sessionRef.current = session;
       startInventory(); // invalidates requests from the previous session
       setInstances([]);
+      setHasCompanions(false);
       setInventoryLoaded(false);
       setInventoryError(null);
     }

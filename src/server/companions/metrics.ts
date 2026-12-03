@@ -199,19 +199,37 @@ export interface Reading {
 
 const matches = (s: Series, sel: Sel) => (sel.labels ?? []).every(([k, v]) => s.labels.get(k) === v);
 
+const selected = (r: Reading, sel: Sel) => (r.metrics.get(sel.name) ?? []).filter((s) => matches(s, sel));
+
 // Sum over the series `sel` selects; null when there are none.
 export function total(r: Reading, sel: Sel): number | null {
-  const list = (r.metrics.get(sel.name) ?? []).filter((s) => matches(s, sel));
+  const list = selected(r, sel);
   if (list.length === 0) return null;
   return list.reduce((a, s) => a + s.value, 0);
 }
 
-// Increase of a counter between two readings; null when missing or reset.
+const seriesKey = (s: Series) =>
+  [...s.labels]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([k, v]) => `${k}=${v}`)
+    .join('\u0000');
+
+// Increase of a counter between two readings, series by series (Unbound has
+// one per thread). Null when the counter is missing, or when any series went
+// backwards (a restart), even if the sum still grew. A series that wasn't in
+// the earlier reading doesn't count yet.
 function delta(prev: Reading, cur: Reading, sel: Sel): number | null {
-  const a = total(prev, sel);
-  const b = total(cur, sel);
-  if (a === null || b === null || b < a) return null;
-  return b - a;
+  const before = new Map(selected(prev, sel).map((s) => [seriesKey(s), s.value]));
+  const now = selected(cur, sel);
+  if (before.size === 0 || now.length === 0) return null;
+  let sum = 0;
+  for (const s of now) {
+    const b = before.get(seriesKey(s));
+    if (b === undefined) continue;
+    if (s.value < b) return null;
+    sum += s.value - b;
+  }
+  return sum;
 }
 
 const finite = (n: number | null): number | null => (n === null || !Number.isFinite(n) ? null : n);

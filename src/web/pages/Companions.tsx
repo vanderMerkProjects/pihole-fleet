@@ -3,6 +3,7 @@ import type { CompanionHistoryView, CompanionRange, CompanionUnit, CompanionView
 import { getJson } from '../api';
 import { ErrorBox, fmt, timeAgo, useBusy } from '../components';
 import { InstancesContext } from '../instances';
+import { latestOnly } from '../latest';
 
 const RANGES: [CompanionRange, string][] = [
   ['1h', 'Last hour'],
@@ -20,14 +21,26 @@ export function Companions() {
   const [list, setList] = useState<CompanionView[] | null>(null);
   const [only, setOnly] = useState('');
   const [range, setRange] = useState<CompanionRange>('24h');
-  const { busy, error, run } = useBusy();
-
+  const { busy, run } = useBusy();
+  // Only the newest answer counts, so a slow timed refresh can't put older
+  // readings over a newer manual one. A failed refresh keeps the last cards
+  // and says so; the next good one clears it.
+  const [error, setError] = useState<unknown>(null);
+  const [startLoad] = useState(latestOnly);
   const load = useCallback(async () => {
-    setList(await getJson<CompanionView[]>('/api/companions'));
-  }, []);
+    const latest = startLoad();
+    try {
+      const l = await getJson<CompanionView[]>('/api/companions');
+      if (!latest()) return;
+      setList(l);
+      setError(null);
+    } catch (e) {
+      if (latest()) setError(e);
+    }
+  }, [startLoad]);
   useEffect(() => {
     void run(load);
-    const t = setInterval(() => void load().catch(() => undefined), 30_000);
+    const t = setInterval(() => void load(), 30_000);
     return () => { clearInterval(t); };
   }, [load, run]);
 
@@ -67,13 +80,13 @@ export function Companions() {
         </p>
       )}
       {shown.map((c) => (
-        <CompanionCard key={c.name} c={c} range={c.ranges.includes(range) ? range : '24h'} />
+        <CompanionCard key={c.name} c={c} range={c.ranges.includes(range) ? range : '24h'} wanted={range} />
       ))}
     </>
   );
 }
 
-function CompanionCard({ c, range }: { c: CompanionView; range: CompanionRange }) {
+function CompanionCard({ c, range, wanted }: { c: CompanionView; range: CompanionRange; wanted: CompanionRange }) {
   const [history, setHistory] = useState<{ range: CompanionRange; view: CompanionHistoryView; at: number } | null>(null);
   const [historyError, setHistoryError] = useState<string | null>(null);
   const latest = useRef(0);
@@ -150,6 +163,11 @@ function CompanionCard({ c, range }: { c: CompanionView; range: CompanionRange }
             </tbody>
           </table>
         </div>
+      )}
+      {range !== wanted && (
+        <p className="muted small top-gap">
+          Read directly, so the app only keeps the last 24 hours: the chart shows those. Read it through Prometheus for a longer history.
+        </p>
       )}
       {historyError && <p className="warn-text small top-gap">History: {historyError}</p>}
       {h && !h.points.some((p) => p.values.some((v) => v !== null)) && <p className="muted small top-gap">No history in this range yet.</p>}
