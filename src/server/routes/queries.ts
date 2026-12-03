@@ -6,6 +6,7 @@ import { z } from 'zod';
 import { setOwn } from '../../shared/safe.js';
 import type { QueryLogPage } from '../../shared/types.js';
 import { filterParams, type InstancePage, mergePages, mergeSuggestions, parseQueries } from '../fleet/queries.js';
+import { type ApiRegistry, documented } from '../api/registry.js';
 import { checkInstances, type Ctx, instancesSchema, parseBody, wrap } from './context.js';
 
 const filter = z.string().trim().max(255).optional();
@@ -27,10 +28,19 @@ const bodySchema = z.object({
     .optional(),
 });
 
-export function queriesRouter(ctx: Ctx): Router {
+export function queriesRouter(ctx: Ctx, registry: ApiRegistry): Router {
   const r = express.Router();
+  const api = documented(r, registry, 'Query log');
 
-  r.post('/queries', wrap(async (req, res) => {
+  api.post(
+    '/queries',
+    {
+      scope: 'read',
+      summary: 'The newest queries of the selected instances, merged, with filters',
+      description: 'For older queries, send the `next` value of the previous answer as `page`.',
+      body: bodySchema,
+    },
+    wrap(async (req, res) => {
     const body = parseBody(bodySchema, req, res);
     if (!body || !checkInstances(ctx, body.instances, res)) return;
     const positions = body.page ? new Map(body.page.map((p) => [p.instance, p])) : null;
@@ -69,7 +79,7 @@ export function queriesRouter(ctx: Ctx): Router {
     res.json(page);
   }));
 
-  r.get('/queries/suggestions', wrap(async (_req, res) => {
+  api.get('/queries/suggestions', { scope: 'read', summary: 'Values for the query log filters' }, wrap(async (_req, res) => {
     const results = await ctx.fleet.runAll((c) => c.getQuerySuggestions());
     res.json(mergeSuggestions(results.flatMap((x) => (x.ok ? [x.data] : []))));
   }));

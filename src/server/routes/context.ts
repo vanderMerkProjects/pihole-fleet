@@ -18,7 +18,8 @@ export const instancesSchema = z
   .optional();
 
 export function userOf(req: Request): string {
-  return req.session?.u ?? 'unknown';
+  if (req.session) return req.session.u;
+  return req.apiToken ? `token:${req.apiToken.name}` : 'unknown';
 }
 
 // Validates the body with zod; responds 400 on failure.

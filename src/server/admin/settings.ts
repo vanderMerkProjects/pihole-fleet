@@ -2,7 +2,7 @@
 // settings and Unbound & dnsdist settings pages), stored in
 // DATA_DIR/app-settings.json. The file holds secrets (password hash, session
 // secret, OIDC client secret, Pi-hole app passwords, backup storage and
-// companion credentials), so it is
+// companion credentials, API token hashes), so it is
 // written owner-only and its values never go back to the browser.
 //
 // Environment and YAML configuration always win: a sign-in method or an
@@ -18,6 +18,7 @@ import { type AppConfig, DEFAULT_ALLOWLIST_CLAIM, type InstanceConfig, type Oidc
 import { replaceFile } from '../fsutil.js';
 import { resolveBackups, storedBackupsSchema } from '../backups/config.js';
 import { type CompanionSources, resolveCompanions, storedCompanionsSchema } from '../companions/config.js';
+import { resolveTokens, storedTokenSchema } from '../api/tokens.js';
 
 const oidcSchema = z.object({
   issuer: z.string().url(),
@@ -58,6 +59,8 @@ const storedSchema = z.object({
   backups: storedBackupsSchema.optional(),
   // Missing in settings saved before companions could be set up in the app.
   companions: storedCompanionsSchema.optional(),
+  // Missing in settings saved before API tokens existed.
+  apiTokens: z.array(storedTokenSchema).optional(),
 });
 
 export type StoredSettings = z.infer<typeof storedSchema>;
@@ -148,6 +151,8 @@ export interface Merged {
   backupWarnings: string[];
   // The part of `warnings` about companions.
   companionWarnings: string[];
+  // The part of `warnings` about API tokens.
+  tokenWarnings: string[];
 }
 
 // Combines the environment/YAML configuration with the stored settings.
@@ -191,6 +196,9 @@ export function mergeSettings(envCfg: AppConfig, stored: StoredSettings | null):
   }
   warnings.push(...companionWarnings);
 
+  const tokens = resolveTokens(envCfg.apiTokens, stored?.apiTokens);
+  warnings.push(...tokens.warnings);
+
   if (oidc && oidc.allowedEmails.length === 0 && oidc.allowedGroups.length === 0) {
     warnings.push(
       `SSO has no allowed accounts (matched on the "${oidc.allowlistClaim}" claim) or groups, so every account the identity provider signs in gets access. ` +
@@ -210,6 +218,7 @@ export function mergeSettings(envCfg: AppConfig, stored: StoredSettings | null):
       instances,
       backups: backups.config,
       companions: companions.config,
+      apiTokens: tokens.tokens,
       auth: { ...a, local, oidc, cfAccess, disabled: noLoginSrc !== null, sessionSecret },
     },
     sources: {
@@ -224,6 +233,7 @@ export function mergeSettings(envCfg: AppConfig, stored: StoredSettings | null):
     warnings,
     backupWarnings: backups.warnings,
     companionWarnings,
+    tokenWarnings: tokens.warnings,
   };
 }
 

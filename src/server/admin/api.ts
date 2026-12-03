@@ -12,6 +12,7 @@ import type {
   LocalLoginInput,
   OidcInput,
 } from '../../shared/types.js';
+import type { ApiTokenCreated, ApiTokenInput, ApiTokenSettingsView } from '../../shared/api.js';
 import type { Session } from '../auth/session.js';
 
 // A refusal to show the user, with its HTTP status.
@@ -70,4 +71,9 @@ export interface AdminApi {
   savePrometheus(input: CompanionTargetInput, session: Session): Promise<void>;
   // Refused while stored endpoints read from it.
   removePrometheus(session: Session): Promise<void>;
+
+  apiTokens(): ApiTokenSettingsView;
+  // Returns the token itself, which is not stored and can't be shown again.
+  createApiToken(input: ApiTokenInput, session: Session): Promise<ApiTokenCreated>;
+  removeApiToken(name: string, session: Session): Promise<void>;
 }

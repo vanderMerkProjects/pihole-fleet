@@ -18,6 +18,7 @@ import { z } from 'zod';
 import { field, own } from '../shared/safe.js';
 import { type BackupsBase, type BackupsConfig, loadBackupsBase, resolveBackups } from './backups/config.js';
 import { type CompanionsConfig, loadCompanions } from './companions/config.js';
+import { type ApiTokenConfig, loadFileTokens } from './api/tokens.js';
 import { readOperatorFile, secretEnv } from './secrets.js';
 
 export interface InstanceConfig {
@@ -104,6 +105,9 @@ export interface AppConfig {
   backupsBase: BackupsBase;
   // Unbound and dnsdist endpoints whose stats are shown (optional).
   companions: CompanionsConfig;
+  // API tokens (by their hash) from the config file, and after merging,
+  // those created in the app.
+  apiTokens: ApiTokenConfig[];
 }
 
 // Keys that are expected to differ between instances (network identity, paths,
@@ -157,6 +161,7 @@ const yamlSchema = z
     sync: z.object({ jobs: z.array(z.unknown()).optional() }).optional(),
     backups: z.unknown().optional(),
     companions: z.unknown().optional(),
+    api: z.unknown().optional(),
   })
   .passthrough();
 
@@ -342,6 +347,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     backups: resolveBackups(backupsBase).config,
     backupsBase,
     companions: loadCompanions(fileCfg.companions, env),
+    apiTokens: loadFileTokens(fileCfg.api),
   };
 }
 

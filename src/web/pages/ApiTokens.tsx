@@ -1,0 +1,243 @@
+import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { NavLink } from 'react-router-dom';
+import {
+  API_SCOPE_INFO,
+  type ApiScope,
+  type ApiTokenCreated,
+  type ApiTokenInput,
+  type ApiTokenSettingsView,
+  type ApiTokenView,
+} from '../../shared/api.js';
+import { getJson, postJson, sendJson } from '../api';
+import { ErrorBox, Modal, useBusy } from '../components';
+
+const EXPIRY: { label: string; days: number | null }[] = [
+  { label: '30 days', days: 30 },
+  { label: '90 days', days: 90 },
+  { label: '1 year', days: 365 },
+  { label: 'Never', days: null },
+];
+
+function day(iso: string | null): string {
+  return iso ? new Date(iso).toLocaleDateString() : '—';
+}
+
+function scopeLabel(scope: ApiScope): string {
+  return API_SCOPE_INFO.find((s) => s.scope === scope)?.label ?? scope;
+}
+
+// API tokens for scripts and other tools (/api/v1). Tokens from the config
+// file are listed read-only; the others are stored by the app, as a hash.
+export function ApiTokens() {
+  const [view, setView] = useState<ApiTokenSettingsView | null>(null);
+  const [adding, setAdding] = useState(false);
+  const [created, setCreated] = useState<ApiTokenCreated | null>(null);
+  const { busy, error, run } = useBusy();
+
+  const load = useCallback(async () => {
+    const v = await run(() => getJson<ApiTokenSettingsView>('/api/admin/tokens'));
+    if (v) setView(v);
+  }, [run]);
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const remove = async (t: ApiTokenView) => {
+    if (!window.confirm(`Remove the token "${t.name}"? Anything using it stops working at once.`)) return;
+    if (await run(() => sendJson('DELETE', `/api/admin/tokens/${encodeURIComponent(t.name)}`))) await load();
+  };
+
+  return (
+    <>
+      <header className="page-head">
+        <h1>API tokens</h1>
+        <button type="button" className="primary" disabled={busy || !view} onClick={() => { setAdding(true); }}>
+          New token
+        </button>
+      </header>
+      <ErrorBox error={error} />
+      {view && view.warnings.length > 0 && (
+        <div className="note small">
+          {view.warnings.map((w) => (
+            <div key={w}>{w}</div>
+          ))}
+        </div>
+      )}
+      {view && view.tokens.length === 0 && <div className="card muted">No tokens yet.</div>}
+      {view && view.tokens.length > 0 && (
+        <div className="table-wrap card">
+          <table>
+            <thead>
+              <tr>
+                <th>Name</th>
+                <th>Scopes</th>
+                <th>Created</th>
+                <th>Expires</th>
+                <th>Last used</th>
+                <th>Set by</th>
+                <th />
+              </tr>
+            </thead>
+            <tbody>
+              {view.tokens.map((t) => (
+                <tr key={t.name}>
+                  <td>
+                    <b>{t.name}</b>
+                  </td>
+                  <td>
+                    {t.scopes.map((s) => (
+                      <span key={s} className="tag">
+                        {scopeLabel(s)}
+                      </span>
+                    ))}
+                  </td>
+                  <td className="nowrap" title={t.createdBy ? `by ${t.createdBy}` : undefined}>
+                    {day(t.created)}
+                  </td>
+                  <td className="nowrap">{t.expired ? <span className="tag deny">expired</span> : t.expires ? day(t.expires) : 'never'}</td>
+                  <td className="nowrap" title="Since the app started">
+                    {t.lastUsed ? new Date(t.lastUsed).toLocaleString() : '—'}
+                  </td>
+                  <td>{t.source === 'env' ? <span className="tag">config file</span> : <span className="tag allow">this app</span>}</td>
+                  <td className="nowrap">
+                    {t.source === 'app' && (
+                      <div className="row gap end">
+                        <button type="button" className="danger" disabled={busy} onClick={() => void remove(t)}>
+                          Remove
+                        </button>
+                      </div>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      <p className="muted small">
+        Send a token as <span className="mono">Authorization: Bearer pft_…</span> to <span className="mono">/api/v1</span>. Each
+        route needs one scope; see the <NavLink to="/api-docs">API docs</NavLink>.
+      </p>
+      {adding && (
+        <TokenForm
+          names={view?.tokens.map((t) => t.name.toLowerCase()) ?? []}
+          onClose={() => { setAdding(false); }}
+          onCreated={(c) => {
+            setAdding(false);
+            setCreated(c);
+            void load();
+          }}
+        />
+      )}
+      {created && <CreatedToken created={created} onClose={() => { setCreated(null); }} />}
+    </>
+  );
+}
+
+function TokenForm({ names, onClose, onCreated }: { names: string[]; onClose: () => void; onCreated: (c: ApiTokenCreated) => void }) {
+  const [name, setName] = useState('');
+  const [scopes, setScopes] = useState<ApiScope[]>(['read']);
+  const [days, setDays] = useState<number | null>(90);
+  const { busy, error, run } = useBusy();
+  const taken = names.includes(name.trim().toLowerCase());
+  // Stays open while the token is being made, so its answer has a form to close.
+  const close = () => {
+    if (!busy) onClose();
+  };
+
+  const toggle = (s: ApiScope, on: boolean) => {
+    setScopes((cur) => (on ? [...cur, s] : cur.filter((x) => x !== s)));
+  };
+  const save = async (e: FormEvent) => {
+    e.preventDefault();
+    const input: ApiTokenInput = { name: name.trim(), scopes, expiresInDays: days };
+    const c = await run(() => postJson<ApiTokenCreated>('/api/admin/tokens', input));
+    if (c) onCreated(c);
+  };
+
+  return (
+    <Modal title="New API token" onClose={close}>
+      <form className="form" onSubmit={(e) => void save(e)}>
+        <label>
+          Name
+          <input
+            value={name}
+            onChange={(e) => { setName(e.target.value); }}
+            pattern="[A-Za-z0-9][A-Za-z0-9 ._\-]{0,63}"
+            title="1 to 64 letters, digits, spaces, dots, dashes or underscores"
+            placeholder="home-assistant"
+            maxLength={64}
+            required
+          />
+        </label>
+        {taken && <p className="small">There already is a token with this name.</p>}
+        <fieldset className="group">
+          <legend>Scopes</legend>
+          {API_SCOPE_INFO.map((s) => (
+            <label key={s.scope} className="inline">
+              <input type="checkbox" checked={scopes.includes(s.scope)} onChange={(e) => { toggle(s.scope, e.target.checked); }} />{' '}
+              <span>
+                <b>{s.label}</b> <span className="muted small">{s.description}</span>
+              </span>
+            </label>
+          ))}
+        </fieldset>
+        <label>
+          Expires after
+          <select
+            value={days === null ? 'never' : String(days)}
+            onChange={(e) => { setDays(e.target.value === 'never' ? null : Number(e.target.value)); }}
+          >
+            {EXPIRY.map((x) => (
+              <option key={x.label} value={x.days === null ? 'never' : String(x.days)}>
+                {x.label}
+              </option>
+            ))}
+          </select>
+        </label>
+        <ErrorBox error={error} />
+        <div className="row gap end">
+          <button type="button" onClick={close} disabled={busy}>
+            Cancel
+          </button>
+          <button type="submit" className="primary" disabled={busy || scopes.length === 0 || taken}>
+            Create token
+          </button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
+function CreatedToken({ created, onClose }: { created: ApiTokenCreated; onClose: () => void }) {
+  const [copied, setCopied] = useState<boolean | null>(null);
+  // Browsers offer the clipboard only on https (and localhost).
+  const canCopy = 'clipboard' in navigator && window.isSecureContext;
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(created.token);
+      setCopied(true);
+    } catch {
+      setCopied(false);
+    }
+  };
+  return (
+    <Modal title={`Token "${created.name}"`} onClose={onClose}>
+      <div className="form">
+        <p>Copy the token now. It is not stored, so it can't be shown again.</p>
+        <input className="mono" readOnly value={created.token} onFocus={(e) => { e.target.select(); }} aria-label="API token" />
+        {(!canCopy || copied === false) && <p className="small">Select the token and copy it with Ctrl+C (or ⌘C).</p>}
+        <div className="row gap end">
+          {canCopy && (
+            <button type="button" onClick={() => void copy()}>
+              {copied ? 'Copied' : 'Copy'}
+            </button>
+          )}
+          <button type="button" className="primary" onClick={onClose}>
+            Done
+          </button>
+        </div>
+      </div>
+    </Modal>
+  );
+}

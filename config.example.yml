@@ -43,6 +43,15 @@ sync:
       source: primary
       schedule: { type: cron, expression: "*/15 * * * *" }
 
+# API tokens for /api/v1 (optional). Only the hash is kept here; make a token
+# and its hash with `node dist/server/new-token.js`. All options: docs/api.md
+# api:
+#   tokens:
+#     - name: home-assistant
+#       scopes: [read, blocking]
+#       sha256: "0000000000000000000000000000000000000000000000000000000000000000"  # quoted
+#       expires: "2027-12-31T00:00:00Z"  # optional
+
 # Unbound and dnsdist stats (optional). All options: docs/companions.md
 # companions:
 #   prometheus:
@@ -56,3 +65,4 @@ sync:
 #       kind: dnsdist
 #       instances: [primary, secondary]
 #       prometheus: { labels: { job: dnsdist, instance: "192.168.1.2:8083" } }
+

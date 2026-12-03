@@ -915,3 +915,47 @@ table.query-log button.link:hover {
   color: var(--accent);
   text-decoration: underline;
 }
+
+/* API docs */
+pre.code {
+  font-family: var(--mono);
+  font-size: 12px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 0.5rem 0.7rem;
+  overflow: auto;
+  max-height: 24rem;
+  margin: 0.4rem 0;
+}
+.api-ops {
+  padding: 0;
+}
+.api-op + .api-op {
+  border-top: 1px solid var(--border);
+}
+.api-op summary {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0.5rem 0.8rem;
+  cursor: pointer;
+  flex-wrap: wrap;
+}
+.api-op-body {
+  padding: 0 0.8rem 0.8rem;
+}
+.api-op .method {
+  font-family: var(--mono);
+  font-weight: 600;
+  font-size: 12px;
+  min-width: 3.6rem;
+  color: var(--accent);
+}
+.api-op .method.post,
+.api-op .method.put {
+  color: var(--warn);
+}
+.api-op .method.delete {
+  color: var(--bad);
+}

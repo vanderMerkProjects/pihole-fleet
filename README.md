@@ -60,6 +60,9 @@ needs to be installed on the Pi-holes.
   - Teleporter backup download per instance.
   - Gravity update on all instances, with streamed output.
   - Rolling DNS restart.
+- **API** with tokens for scripts and home automation: read-only tokens, or tokens that may also
+  toggle blocking, change lists, run sync jobs or make backups. An API docs page and an OpenAPI
+  document describe every route. See [docs/api.md](docs/api.md).
 - **Activity log** of every change, kept in the UI and written to stdout as JSON.
 - **Login.** Any combination of a local admin account, **OpenID Connect SSO**
   (Authentik, Authelia, Keycloak, Google, …) and **Cloudflare Access**, set up on
@@ -146,7 +149,7 @@ also accept a `_FILE` variant, for example `SESSION_SECRET_FILE` or
 | Variable | Purpose |
 | --- | --- |
 | `PIHOLE_INSTANCES` | `name\|url\|password,…` (the same format as other homelab tools). Passwords containing a comma go in the YAML file instead. |
-| `CONFIG_FILE` | Optional YAML file with `instances`, `settingsDiff.ignore`, sync jobs, backups and Unbound/dnsdist endpoints (`companions`). |
+| `CONFIG_FILE` | Optional YAML file with `instances`, `settingsDiff.ignore`, sync jobs, backups, Unbound/dnsdist endpoints (`companions`) and API tokens (`api.tokens`, see [docs/api.md](docs/api.md)). |
 | `BASE_URL` | The public URL. Used for the OIDC redirect; an `https://` URL also turns on `Secure` cookies. |
 | `PORT` | The listen port (default `8080`). |
 | `SESSION_SECRET` | Required for local and OIDC login set in the environment; at least 32 characters. With `DATA_DIR`, the app otherwise generates one and stores it. |

@@ -8,6 +8,7 @@ import { own } from '../../shared/safe.js';
 import type { DnsRecordEntry } from '../../shared/types.js';
 import { buildMatrix, nestPath, parseCnameRecord, parseHostRecord } from '../fleet/diff.js';
 import type { PiholeClient } from '../pihole/client.js';
+import { type ApiRegistry, documented } from '../api/registry.js';
 import { checkInstances, type Ctx, instancesSchema, parseBody, userOf, wrap } from './context.js';
 
 const LABEL = /^[A-Za-z0-9_][A-Za-z0-9_-]{0,62}$/;
@@ -152,13 +153,16 @@ async function deleteKeys(c: PiholeClient, kind: Kind, keys: Set<string>) {
 // are changed one at a time and each must answer again before the next.
 const ROLLING = { healthCheck: true };
 
-export function dnsRouter(ctx: Ctx): Router {
+const kindLabel = (kind: Kind) => (kind === 'hosts' ? 'host records' : 'CNAME records');
+
+export function dnsRouter(ctx: Ctx, registry: ApiRegistry): Router {
   const r = express.Router();
+  const api = documented(r, registry, 'Local DNS');
 
   for (const kind of Object.keys(KINDS) as Kind[]) {
     const k = kindDef(kind);
 
-    r.get(`/dns/${kind}`, wrap(async (_req, res) => {
+    api.get(`/dns/${kind}`, { scope: 'read', summary: `Local DNS ${kindLabel(kind)}: every record, compared across instances` }, wrap(async (_req, res) => {
       const data: Record<string, DnsRecordEntry[]> = {};
       const errors: Record<string, string> = {};
       for (const result of await ctx.fleet.runAll((c) => readRecords(c, kind))) {
@@ -182,7 +186,7 @@ export function dnsRouter(ctx: Ctx): Router {
         .max(2000),
       instances: instancesSchema,
     });
-    r.post(`/dns/${kind}/apply`, wrap(async (req, res) => {
+    api.post(`/dns/${kind}/apply`, { scope: 'entries', summary: `Local DNS ${kindLabel(kind)}: add or change records`, body: applySchema }, wrap(async (req, res) => {
       const body = parseBody(applySchema, req, res);
       if (!body || !checkInstances(ctx, body.instances, res)) return;
       const records = body.records.map((raw) => k.parse(k.normalize(raw)));
@@ -192,7 +196,7 @@ export function dnsRouter(ctx: Ctx): Router {
     }));
 
     const deleteSchema = z.object({ keys: z.array(z.string().min(1)).min(1), instances: instancesSchema });
-    r.post(`/dns/${kind}/delete`, wrap(async (req, res) => {
+    api.post(`/dns/${kind}/delete`, { scope: 'entries', summary: `Local DNS ${kindLabel(kind)}: delete records by key`, body: deleteSchema }, wrap(async (req, res) => {
       const body = parseBody(deleteSchema, req, res);
       if (!body || !checkInstances(ctx, body.instances, res)) return;
       const keys = new Set(body.keys);
@@ -206,7 +210,7 @@ export function dnsRouter(ctx: Ctx): Router {
       source: z.string().min(1),
       instances: instancesSchema,
     });
-    r.post(`/dns/${kind}/sync`, wrap(async (req, res) => {
+    api.post(`/dns/${kind}/sync`, { scope: 'entries', summary: `Local DNS ${kindLabel(kind)}: copy records from one instance to others`, body: syncSchema }, wrap(async (req, res) => {
       const body = parseBody(syncSchema, req, res);
       if (!body || !checkInstances(ctx, [body.source, ...(body.instances ?? [])], res)) return;
       const keys = new Set(body.keys);

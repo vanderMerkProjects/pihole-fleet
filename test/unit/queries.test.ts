@@ -8,6 +8,7 @@ import { filterParams, mergePages, mergeSuggestions, parseQueries } from '../../
 import { PiholeClient } from '../../src/server/pihole/client.js';
 import type { Ctx } from '../../src/server/routes/context.js';
 import { queriesRouter } from '../../src/server/routes/queries.js';
+import { ApiRegistry } from '../../src/server/api/registry.js';
 
 const row = (instance: string, id: number, time: number): QueryRow => ({
   instance,
@@ -180,7 +181,7 @@ beforeAll(async () => {
     clients.map((c) => new PiholeClient({ name: c.name, url: c.url.replace('PORT', port), password: '', insecureTls: false }))
   );
   const ctx = { fleet, cfg: {}, audit: {} } as unknown as Ctx;
-  app.use('/api', queriesRouter(ctx));
+  app.use('/api', queriesRouter(ctx, new ApiRegistry()));
   api = `http://127.0.0.1:${port}/api`;
 });
 

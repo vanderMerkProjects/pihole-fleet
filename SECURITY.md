@@ -13,6 +13,11 @@ configuration, so treat it like the Pi-hole admin interface itself.
   token. Without any sign-in method the app either refuses to start or, with
   `DATA_DIR`, serves only the first-run setup (below). No sign-in at all has to
   be chosen explicitly (`AUTH_DISABLED=true` or on the setup page).
+- `/api/v1` takes API tokens only (`Authorization: Bearer pft_…`), never a
+  session, so it needs no CSRF token and sets no cookies; `AUTH_DISABLED` doesn't
+  open it. A token reaches only the routes its scopes allow, and never the admin
+  routes (instances, sign-in, settings pages, tokens). Only a SHA-256 hash of each
+  token is stored; the token itself is shown once.
 - First-run setup needs a one-time code that is printed in the container log, so
   whoever reaches the port first can't claim the app. Wrong codes are limited to
   10 per 10 minutes for all clients together.

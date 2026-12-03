@@ -8,6 +8,7 @@ import { destinationIdSchema, scheduleSchema } from '../backups/config.js';
 import { HEADER_NAME, labelPairsSchema } from '../companions/config.js';
 import { DEFAULT_ALLOWLIST_CLAIM } from '../config.js';
 import { parseBody } from '../routes/context.js';
+import { scopesSchema, tokenNameSchema } from '../api/tokens.js';
 import { AdminError, type AdminApi } from './api.js';
 
 const CF_HEADER = 'cf-access-jwt-assertion';
@@ -143,6 +144,12 @@ const companionSchema = z.object({
     companionTargetSchema.extend({ type: z.literal('scrape') }),
     z.object({ type: z.literal('prometheus'), labels: labelPairsSchema }),
   ]),
+});
+
+const tokenSchema = z.object({
+  name: tokenNameSchema,
+  scopes: scopesSchema,
+  expiresInDays: z.number().int().min(1).max(3650).nullable(),
 });
 
 type Handler = (req: Request, res: Response, session: Session) => Promise<void>;
@@ -338,6 +345,20 @@ export function adminRouter(admin: AdminApi): Router {
   }));
   r.delete('/admin/companions/prometheus', handle(async (_req, res, s) => {
     await admin.removePrometheus(s);
+    ok(res);
+  }));
+
+  // API tokens: managed with a session only, never with a token.
+  r.get('/admin/tokens', handle(async (_req, res) => {
+    res.json(admin.apiTokens());
+  }));
+  r.post('/admin/tokens', handle(async (req, res, s) => {
+    const body = parseBody(tokenSchema, req, res);
+    if (!body) return;
+    res.status(201).json(await admin.createApiToken(body, s));
+  }));
+  r.delete('/admin/tokens/:name', handle(async (req, res, s) => {
+    await admin.removeApiToken(String(req.params.name), s);
     ok(res);
   }));
 

@@ -3,12 +3,18 @@
 // with gravity and rolling restarts); the UI polls GET /sync for progress.
 
 import express, { type Router } from 'express';
-import { ZodError } from 'zod';
+import { z, ZodError } from 'zod';
 import type { SyncModule } from '../sync/index.js';
+import { type ApiRegistry, documented } from '../api/registry.js';
+import { jobInputSchema } from '../sync/jobs.js';
 import { type Ctx, userOf, wrap } from './context.js';
 
-export function syncRouter(ctx: Ctx, sync: SyncModule): Router {
+export function syncRouter(ctx: Ctx, sync: SyncModule, registry: ApiRegistry): Router {
   const r = express.Router();
+  const api = documented(r, registry, 'Sync jobs');
+
+  // No body is a real run.
+  const runSchema = z.object({ dryRun: z.boolean().optional() }).optional();
 
   const fail = (res: express.Response, err: unknown) => {
     if (err instanceof ZodError) {
@@ -18,16 +24,16 @@ export function syncRouter(ctx: Ctx, sync: SyncModule): Router {
     res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
   };
 
-  r.get('/sync', wrap(async (_req, res) => {
+  api.get('/sync', { scope: 'read', summary: 'Sync jobs with their state and last runs' }, wrap(async (_req, res) => {
     res.json((await sync.ready).overview());
   }));
 
-  r.get('/sync/runs', wrap(async (req, res) => {
+  api.get('/sync/runs', { scope: 'read', summary: 'Run history', query: [{ name: 'job', description: 'Only runs of this job id.' }] }, wrap(async (req, res) => {
     const job = typeof req.query.job === 'string' ? req.query.job : undefined;
     res.json((await sync.ready).history(job));
   }));
 
-  r.post('/sync/jobs', wrap(async (req, res) => {
+  api.post('/sync/jobs', { scope: 'sync', summary: 'Create a sync job', body: jobInputSchema, status: 201 }, wrap(async (req, res) => {
     const service = await sync.ready;
     try {
       const job = await service.create(req.body);
@@ -38,7 +44,7 @@ export function syncRouter(ctx: Ctx, sync: SyncModule): Router {
     }
   }));
 
-  r.post('/sync/jobs/:id', wrap(async (req, res) => {
+  api.post('/sync/jobs/:id', { scope: 'sync', summary: 'Change a sync job', body: jobInputSchema }, wrap(async (req, res) => {
     const service = await sync.ready;
     try {
       const job = await service.update(String(req.params.id), req.body);
@@ -49,7 +55,7 @@ export function syncRouter(ctx: Ctx, sync: SyncModule): Router {
     }
   }));
 
-  r.post('/sync/jobs/:id/delete', wrap(async (req, res) => {
+  api.post('/sync/jobs/:id/delete', { scope: 'sync', summary: 'Delete a sync job' }, wrap(async (req, res) => {
     const service = await sync.ready;
     try {
       await service.remove(String(req.params.id));
@@ -60,10 +66,24 @@ export function syncRouter(ctx: Ctx, sync: SyncModule): Router {
     }
   }));
 
-  r.post('/sync/jobs/:id/run', wrap(async (req, res) => {
+  api.post(
+    '/sync/jobs/:id/run',
+    {
+      scope: 'sync',
+      summary: 'Run a sync job',
+      description: 'A real run starts in the background (202); follow it with GET /sync. With dryRun the planned changes come back (200).',
+      body: runSchema,
+      status: [202, 200],
+    },
+    wrap(async (req, res) => {
     const service = await sync.ready;
     const id = String(req.params.id);
-    const dryRun = (req.body as { dryRun?: unknown } | undefined)?.dryRun === true;
+    const parsed = runSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'dryRun must be true or false' });
+      return;
+    }
+    const dryRun = parsed.data?.dryRun === true;
     const user = userOf(req);
     if (dryRun) {
       try {
