@@ -758,6 +758,11 @@ describe('Backup settings page', () => {
       res.writeHead(401, { 'content-type': 'text/plain' }).end(`denied for ${req.headers.authorization ?? 'nobody'}`);
       return;
     }
+    if (req.url?.includes('/long')) {
+      // The echoed token straddles the 300-character cut of error messages.
+      res.writeHead(500, { 'content-type': 'text/plain' }).end(`${'y'.repeat(290)}${req.headers.authorization ?? ''}`);
+      return;
+    }
     if (req.url?.includes('/broken')) {
       res.writeHead(500, { 'content-type': 'text/plain' }).end(`failed for ${req.headers.authorization ?? 'nobody'}`);
       return;
@@ -901,6 +906,9 @@ describe('Backup settings page', () => {
     expect(failedError).toMatch(/HTTP 500/);
     expect(failedError).not.toContain(davAuth.slice('Basic '.length));
     expect(failedError).not.toContain('dav-secret');
+    const cut = await edit({ ...input, url: `${dav.url}/long` });
+    expect(cut.status).toBe(400);
+    expect(await error(cut)).not.toContain('Basic bWU6');
     // A share where a folder can't be listed would hide its backups.
     const partial = await edit({ ...input, url: `${dav.url}/partial` });
     expect(partial.status).toBe(400);

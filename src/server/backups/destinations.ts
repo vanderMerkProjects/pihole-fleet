@@ -80,9 +80,13 @@ async function send(
   return res;
 }
 
-async function failIfNotOk(res: Awaited<ReturnType<typeof send>>, what: string): Promise<void> {
+// `secrets` are taken out of the response before it is shortened: a
+// credential the server echoes and the cut splits would not be found later.
+async function failIfNotOk(res: Awaited<ReturnType<typeof send>>, what: string, secrets: readonly string[] = []): Promise<void> {
   if (res.ok) return;
-  const text = (await res.text().catch(() => '')).slice(0, 300);
+  let text = await res.text().catch(() => '');
+  for (const secret of secrets) if (secret) text = text.split(secret).join('…');
+  text = text.slice(0, 300);
   throw new Error(`${what} failed: HTTP ${res.status}${text ? ` — ${text}` : ''}`);
 }
 
@@ -200,12 +204,14 @@ export class S3Destination implements Destination {
   private readonly dispatcher?: Dispatcher;
   private readonly base: string; // URL of the bucket, ending in '/'
   private readonly prefix: string;
+  private readonly secrets: string[];
 
   constructor(
     readonly id: string,
     private readonly o: S3Options
   ) {
     this.dispatcher = dispatcherFor(o.insecureTls);
+    this.secrets = [o.secretAccessKey, o.accessKeyId];
     const endpoint = (o.endpoint ?? `https://s3.${o.region}.amazonaws.com`).replace(/\/+$/, '');
     if (o.forcePathStyle) {
       this.base = `${endpoint}/${encodeURIComponent(o.bucket)}/`;
@@ -242,13 +248,13 @@ export class S3Destination implements Destination {
 
   async put(name: string, data: Buffer): Promise<void> {
     if (!parseName(name)) throw new Error('Invalid backup name');
-    await failIfNotOk(await this.request('PUT', this.objectUrl(this.prefix + name), data), `Upload to ${this.id}`);
+    await failIfNotOk(await this.request('PUT', this.objectUrl(this.prefix + name), data), `Upload to ${this.id}`, this.secrets);
   }
 
   async get(name: string): Promise<Buffer> {
     if (!parseName(name)) throw new Error('Invalid backup name');
     const res = await this.request('GET', this.objectUrl(this.prefix + name));
-    await failIfNotOk(res, `Download from ${this.id}`);
+    await failIfNotOk(res, `Download from ${this.id}`, this.secrets);
     return Buffer.from(await res.arrayBuffer());
   }
 
@@ -260,7 +266,7 @@ export class S3Destination implements Destination {
       const params = new URLSearchParams({ 'list-type': '2', prefix });
       if (token) params.set('continuation-token', token);
       const res = await this.request('GET', `${this.base}?${params.toString()}`);
-      await failIfNotOk(res, `Listing ${this.id}`);
+      await failIfNotOk(res, `Listing ${this.id}`, this.secrets);
       const doc = xml.parse(await res.text()) as {
         ListBucketResult?: { Contents?: { Key?: string; Size?: string }[]; IsTruncated?: string; NextContinuationToken?: string };
       };
@@ -279,20 +285,20 @@ export class S3Destination implements Destination {
   async remove(name: string): Promise<void> {
     if (!parseName(name)) throw new Error('Invalid backup name');
     const res = await this.request('DELETE', this.objectUrl(this.prefix + name));
-    if (res.status !== 404) await failIfNotOk(res, `Delete on ${this.id}`);
+    if (res.status !== 404) await failIfNotOk(res, `Delete on ${this.id}`, this.secrets);
   }
 
   async probe(): Promise<void> {
     const url = this.objectUrl(this.prefix + probeName());
-    await failIfNotOk(await this.request('PUT', url, PROBE_DATA), `Upload to ${this.id}`);
+    await failIfNotOk(await this.request('PUT', url, PROBE_DATA), `Upload to ${this.id}`, this.secrets);
     try {
       const res = await this.request('GET', url);
-      await failIfNotOk(res, `Download from ${this.id}`);
+      await failIfNotOk(res, `Download from ${this.id}`, this.secrets);
       checkReadBack(Buffer.from(await res.arrayBuffer()), this.id);
       await this.list();
     } finally {
       const res = await this.request('DELETE', url);
-      if (res.status !== 404) await failIfNotOk(res, `Delete on ${this.id}`);
+      if (res.status !== 404) await failIfNotOk(res, `Delete on ${this.id}`, this.secrets);
     }
   }
 }
@@ -311,6 +317,8 @@ export class WebDavDestination implements Destination {
   private readonly dispatcher?: Dispatcher;
   private readonly base: string; // folder URL ending in '/'
   private readonly basePath: string;
+  // Sent as Basic credentials, which an error page may echo.
+  private readonly secrets: string[];
 
   constructor(
     readonly id: string,
@@ -318,6 +326,7 @@ export class WebDavDestination implements Destination {
   ) {
     this.dispatcher = dispatcherFor(o.insecureTls);
     this.base = o.url.endsWith('/') ? o.url : `${o.url}/`;
+    this.secrets = o.password ? [o.password, Buffer.from(`${o.username ?? ''}:${o.password}`).toString('base64')] : [];
     this.basePath = decodeURIComponent(new URL(this.base).pathname);
   }
 
@@ -342,7 +351,7 @@ export class WebDavDestination implements Destination {
   private async mkcol(url: string): Promise<void> {
     const res = await send(url, { method: 'MKCOL', headers: this.headers() }, this.dispatcher);
     if (res.ok || res.status === 405 || res.status === 301) return;
-    await failIfNotOk(res, `Creating folder on ${this.id}`);
+    await failIfNotOk(res, `Creating folder on ${this.id}`, this.secrets);
   }
 
   async put(name: string, data: Buffer): Promise<void> {
@@ -350,20 +359,20 @@ export class WebDavDestination implements Destination {
     await this.mkcol(this.base);
     await this.mkcol(this.url(`${name.split('/').at(0) ?? ''}/`));
     const res = await send(this.url(name), { method: 'PUT', headers: this.headers({ 'Content-Type': 'application/octet-stream' }), body: data }, this.dispatcher);
-    await failIfNotOk(res, `Upload to ${this.id}`);
+    await failIfNotOk(res, `Upload to ${this.id}`, this.secrets);
   }
 
   async get(name: string): Promise<Buffer> {
     if (!parseName(name)) throw new Error('Invalid backup name');
     const res = await send(this.url(name), { method: 'GET', headers: this.headers() }, this.dispatcher);
-    await failIfNotOk(res, `Download from ${this.id}`);
+    await failIfNotOk(res, `Download from ${this.id}`, this.secrets);
     return Buffer.from(await res.arrayBuffer());
   }
 
   private async propfind(url: string): Promise<{ href: string; size: number; collection: boolean }[] | null> {
     const res = await send(url, { method: 'PROPFIND', headers: this.headers({ Depth: '1', 'Content-Type': 'application/xml' }) }, this.dispatcher);
     if (res.status === 404) return null;
-    await failIfNotOk(res, `Listing ${this.id}`);
+    await failIfNotOk(res, `Listing ${this.id}`, this.secrets);
     type Prop = { getcontentlength?: string; resourcetype?: { collection?: unknown } | string };
     const doc = xml.parse(await res.text()) as {
       multistatus?: { response?: { href?: string; propstat?: { prop?: Prop } | { prop?: Prop }[] }[] };
@@ -408,23 +417,23 @@ export class WebDavDestination implements Destination {
   async remove(name: string): Promise<void> {
     if (!parseName(name)) throw new Error('Invalid backup name');
     const res = await send(this.url(name), { method: 'DELETE', headers: this.headers() }, this.dispatcher);
-    if (res.status !== 404) await failIfNotOk(res, `Delete on ${this.id}`);
+    if (res.status !== 404) await failIfNotOk(res, `Delete on ${this.id}`, this.secrets);
   }
 
   async probe(): Promise<void> {
     await this.mkcol(this.base);
     const url = this.url(probeName());
     const put = await send(url, { method: 'PUT', headers: this.headers({ 'Content-Type': 'application/octet-stream' }), body: PROBE_DATA }, this.dispatcher);
-    await failIfNotOk(put, `Upload to ${this.id}`);
+    await failIfNotOk(put, `Upload to ${this.id}`, this.secrets);
     try {
       const res = await send(url, { method: 'GET', headers: this.headers() }, this.dispatcher);
-      await failIfNotOk(res, `Download from ${this.id}`);
+      await failIfNotOk(res, `Download from ${this.id}`, this.secrets);
       checkReadBack(Buffer.from(await res.arrayBuffer()), this.id);
       // Folders that can't be listed would hide their backups from the app.
       if (!(await this.list()).complete) throw new Error(`Listing ${this.id} failed for one of its folders`);
     } finally {
       const res = await send(url, { method: 'DELETE', headers: this.headers() }, this.dispatcher);
-      if (res.status !== 404) await failIfNotOk(res, `Delete on ${this.id}`);
+      if (res.status !== 404) await failIfNotOk(res, `Delete on ${this.id}`, this.secrets);
     }
   }
 }

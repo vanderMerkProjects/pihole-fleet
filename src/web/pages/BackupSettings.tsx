@@ -29,8 +29,9 @@ export function BackupSettings() {
     void load();
   }, [load]);
 
-  const changed = async () => {
-    setEditing(null);
+  // After a save in an editor, only that editor closes: another may be open by now.
+  const changed = async (from?: BackupDestinationSettingsView | 'new') => {
+    setEditing((current) => (from === undefined || current === from ? null : current));
     setPolicySaved(false);
     await load();
   };
@@ -154,9 +155,10 @@ export function BackupSettings() {
       )}
       {editing && (
         <DestinationForm
+          key={editing === 'new' ? 'new' : editing.id}
           existing={editing === 'new' ? null : editing}
           onClose={() => { setEditing(null); }}
-          onSaved={() => void changed()}
+          onSaved={() => void changed(editing)}
         />
       )}
     </>
