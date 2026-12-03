@@ -100,7 +100,8 @@ export function ApiDocs() {
                     <span className="tag">{o.op['x-scope']}</span>
                   </summary>
                   <div className="api-op-body">
-                    {o.op.description && <p className="pre small">{o.op.description}</p>}
+                    {/* Markdown in the document; shown as plain text. */}
+                    {o.op.description && <p className="pre small">{o.op.description.replaceAll('`', '')}</p>}
                     {o.op.parameters && (
                       <table>
                         <tbody>
