@@ -57,7 +57,8 @@ export function BackupSettings() {
           <Link className="button" to="/backups">
             Backups
           </Link>
-          <button type="button" className="primary" onClick={() => { setEditing('new'); }}>
+          {/* One editor at a time: a save then always belongs to the open one. */}
+          <button type="button" className="primary" disabled={editing !== null} onClick={() => { setEditing('new'); }}>
             Add destination
           </button>
         </div>
@@ -106,7 +107,7 @@ export function BackupSettings() {
                     )}
                     {d.source === 'app' && (
                       <div className="row gap end">
-                        <button type="button" onClick={() => { setEditing(d); }}>
+                        <button type="button" disabled={editing !== null} onClick={() => { setEditing(d); }}>
                           Edit
                         </button>
                         <button type="button" className="danger" disabled={busy} onClick={() => void remove(d.id)}>
