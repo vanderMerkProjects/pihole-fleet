@@ -72,24 +72,30 @@ describe('parseQueries', () => {
 
 describe('mergePages', () => {
   it('merges newest first and continues each instance where it stopped', () => {
-    const a = { instance: 'a', rows: [row('a', 5, 50), row('a', 4, 40), row('a', 3, 30)], cursor: 5, start: 0, requested: 3 };
-    const b = { instance: 'b', rows: [row('b', 9, 45), row('b', 8, 40)], cursor: 9, start: 0, requested: 3 };
-    const m = mergePages([a, b], 3);
+    const a = { instance: 'a', rows: [row('a', 5, 50), row('a', 4, 40), row('a', 3, 30)], cursor: 5, requested: 3 };
+    const b = { instance: 'b', rows: [row('b', 9, 45), row('b', 8, 40)], cursor: 9, requested: 3 };
+    const c = { instance: 'c', rows: [row('c', 20, 1)], cursor: 20, requested: 1 };
+    const m = mergePages([a, b, c], 3);
     expect(m.rows.map((r) => `${r.instance}${String(r.id)}`)).toEqual(['a5', 'b9', 'a4']);
-    // b returned fewer rows than asked for, but one is still unshown.
+    // Each continues below its oldest shown row; b returned fewer rows than
+    // asked for, but one is still unshown; c showed nothing and starts over.
     expect(m.positions).toEqual([
-      { instance: 'a', cursor: 5, start: 2 },
-      { instance: 'b', cursor: 9, start: 1 },
+      { instance: 'a', cursor: 3 },
+      { instance: 'b', cursor: 8 },
+      { instance: 'c', cursor: 20 },
     ]);
   });
 
   it('breaks ties by instance order and drops instances with nothing left', () => {
-    const a = { instance: 'a', rows: [row('a', 1, 10)], cursor: 1, start: 4, requested: 2 };
-    const b = { instance: 'b', rows: [row('b', 1, 10)], cursor: 1, start: 0, requested: 2 };
-    const c = { instance: 'c', rows: [], cursor: null, start: 0, requested: 2 };
+    const a = { instance: 'a', rows: [row('a', 1, 10)], cursor: 1, requested: 2 };
+    const b = { instance: 'b', rows: [row('b', 1, 10)], cursor: 1, requested: 2 };
+    const c = { instance: 'c', rows: [], cursor: null, requested: 2 };
     const m = mergePages([a, b, c], 5);
     expect(m.rows.map((r) => r.instance)).toEqual(['a', 'b']);
     expect(m.positions).toEqual([]);
+    // Id 1 shown: nothing can be older, even after a full page.
+    const d = { instance: 'd', rows: [row('d', 2, 20), row('d', 1, 10)], cursor: 2, requested: 2 };
+    expect(mergePages([d], 2).positions).toEqual([]);
   });
 });
 
@@ -106,7 +112,7 @@ describe('mergeSuggestions', () => {
 });
 
 // Fake Pi-holes: each answers /api/queries from its own list (newest id
-// first), with Pi-hole's cursor/start paging and a domain filter.
+// first), with Pi-hole's cursor (newest id to show) and a domain filter.
 interface Fake {
   rows: { id: number; time: number; domain: string }[];
   down?: boolean;
@@ -143,13 +149,12 @@ beforeAll(async () => {
       return;
     }
     const length = Number(req.query.length ?? 100);
-    const start = Number(req.query.start ?? 0);
     const cursor = req.query.cursor === undefined ? f.rows.at(0)?.id ?? null : Number(req.query.cursor);
     const domain = typeof req.query.domain === 'string' ? req.query.domain : undefined;
     const list = f.rows.filter((r) => cursor !== null && r.id <= cursor && (!domain || r.domain === domain));
     res.json({
       cursor,
-      queries: list.slice(start, start + length).map((r) => ({
+      queries: list.slice(0, length).map((r) => ({
         ...r,
         type: 'A',
         status: 'FORWARDED',
@@ -193,7 +198,7 @@ describe('POST /queries', () => {
     const seen: string[] = [];
     let page: QueryPosition[] | undefined;
     for (let i = 0; i < 10; i++) {
-      const { status, page: p } = await post({ length: 3, page });
+      const { status, page: p } = await post({ limit: 3, page });
       expect(status).toBe(200);
       seen.push(...p.rows.map((r) => `${r.instance}${String(r.id)}`));
       if (!p.next) break;
@@ -205,22 +210,47 @@ describe('POST /queries', () => {
   it('shows one instance on its own and passes filters to Pi-hole', async () => {
     const a = fakes.get('a') as Fake;
     a.seen.length = 0;
-    const { page } = await post({ instances: ['a'], length: 10, filters: { domain: 'odd.example', client: 'laptop.lan' } });
+    const { page } = await post({ instances: ['a'], limit: 10, filters: { domain: 'odd.example', client: 'laptop.lan' } });
     expect(page.rows.map((r) => r.id)).toEqual([5, 3, 1]);
     expect(page.next).toBeNull();
     expect(a.seen.at(0)).toMatchObject({ domain: 'odd.example', client_name: 'laptop.lan', length: '10' });
     expect(fakes.get('b')?.seen.some((q) => q.domain === 'odd.example')).toBe(false);
   });
 
-  it('reports an instance that fails and retries it on the next page', async () => {
+  it('does not skip queries whose status changes between pages', async () => {
+    const a = fakes.get('a') as Fake;
+    const first = await post({ instances: ['a'], limit: 1, filters: { domain: 'odd.example' } });
+    expect(first.page.rows.map((r) => r.id)).toEqual([5]);
+    // Query 5 no longer matches the filter by the time the next page loads.
+    const five = a.rows.find((r) => r.id === 5);
+    if (!five) throw new Error('fixture');
+    five.domain = 'even.example';
+    try {
+      const second = await post({ instances: ['a'], limit: 1, filters: { domain: 'odd.example' }, page: first.page.next });
+      expect(second.page.rows.map((r) => r.id)).toEqual([3]);
+    } finally {
+      five.domain = 'odd.example';
+    }
+  });
+
+  it('holds older queries back until every instance answers', async () => {
     const b = fakes.get('b') as Fake;
-    const first = await post({ instances: ['a', 'b'], length: 2 });
+    const first = await post({ instances: ['a', 'b'], limit: 2 });
     b.down = true;
     try {
-      const second = await post({ instances: ['a', 'b'], length: 2, page: first.page.next });
+      const second = await post({ instances: ['a', 'b'], limit: 2, page: first.page.next });
       expect(second.page.errors).toEqual({ b: 'FTL is down' });
-      expect(second.page.rows.every((r) => r.instance === 'a')).toBe(true);
-      expect(second.page.next).toContainEqual({ instance: 'b', cursor: 13, start: 1 });
+      expect(second.page.rows).toEqual([]);
+      expect(second.page.next).toEqual(first.page.next);
+    } finally {
+      b.down = false;
+    }
+    // The newest page leaves a failed instance out and shows the others.
+    b.down = true;
+    try {
+      const newest = await post({ instances: ['a', 'b'], limit: 2 });
+      expect(newest.page.errors).toEqual({ b: 'FTL is down' });
+      expect(newest.page.rows.map((r) => r.instance)).toEqual(['a', 'a']);
     } finally {
       b.down = false;
     }
@@ -239,8 +269,8 @@ describe('POST /queries', () => {
 
   it('refuses unknown instances and bad paging input', async () => {
     expect((await post({ instances: ['nope'] })).status).toBe(400);
-    expect((await post({ page: [{ instance: 'nope', cursor: 1, start: 0 }] })).status).toBe(400);
-    expect((await post({ page: [{ instance: 'a', cursor: -1, start: 0 }] })).status).toBe(400);
-    expect((await post({ length: 5000 })).status).toBe(400);
+    expect((await post({ page: [{ instance: 'nope', cursor: 1 }] })).status).toBe(400);
+    expect((await post({ page: [{ instance: 'a', cursor: 0 }] })).status).toBe(400);
+    expect((await post({ limit: 5000 })).status).toBe(400);
   });
 });

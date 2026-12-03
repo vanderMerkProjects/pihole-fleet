@@ -612,13 +612,12 @@ export interface QueryRow {
   dnssec: string | null;
 }
 
-// Where each instance's next page starts: Pi-hole's cursor from the first
-// page (so new queries don't shift later pages) and how many rows of that
-// instance were already shown.
+// Where each instance's next page starts: the newest query id it may show,
+// just below the oldest one already shown. Ids don't change when a query's
+// status does, so a filter can't make a page skip or repeat queries.
 export interface QueryPosition {
   instance: string;
   cursor: number;
-  start: number;
 }
 
 export interface QueryFilters {
@@ -634,7 +633,8 @@ export interface QueryFilters {
 
 export interface QueryLogRequest {
   instances?: string[];
-  length?: number;
+  // Rows per page.
+  limit?: number;
   filters?: QueryFilters;
   // Omitted for the newest queries; the `next` of an earlier page for older ones.
   page?: QueryPosition[];
@@ -644,7 +644,9 @@ export interface QueryLogPage {
   rows: QueryRow[];
   // null when every instance has run out of queries.
   next: QueryPosition[] | null;
-  // Instances that could not be read, with the reason.
+  // Instances that could not be read, with the reason. For older queries a
+  // failure loads nothing and `next` stays where it was, so a retry neither
+  // skips that instance's queries nor shows them out of order.
   errors: Record<string, string>;
 }
 

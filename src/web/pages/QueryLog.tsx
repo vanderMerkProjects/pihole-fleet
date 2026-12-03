@@ -52,6 +52,8 @@ export function QueryLog() {
   // Rows that came in with the latest live refresh, shown highlighted.
   const [fresh, setFresh] = useState<Set<string>>(new Set());
   const [loading, setLoading] = useState(false);
+  // The last "Load older" was held back because a Pi-hole didn't answer.
+  const [held, setHeld] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const [suggestions, setSuggestions] = useState<QuerySuggestions | null>(null);
   const [start] = useState(latestOnly);
@@ -70,26 +72,23 @@ export function QueryLog() {
   const request = useCallback(
     (more?: QueryLogPage): QueryLogRequest => ({
       instances: view ? [view] : undefined,
-      length,
+      limit: length,
       filters,
       page: more?.next ?? undefined,
     }),
     [view, length, filters]
   );
 
-  // Newest queries. In live mode this replaces the list on every refresh:
-  // Pi-hole updates a query once its answer arrives, so earlier rows change too.
-  const loadNewest = useCallback(
-    async (markFresh: boolean) => {
+  // Every load (refresh, live tick, older page, new filters) goes through
+  // here: only the newest request's answer is used.
+  const fetchPage = useCallback(
+    async (body: QueryLogRequest, apply: (p: QueryLogPage) => void) => {
       const latest = start();
       setLoading(true);
       try {
-        const p = await postJson<QueryLogPage>('/api/queries', request());
+        const p = await postJson<QueryLogPage>('/api/queries', body);
         if (!latest()) return;
-        const keys = p.rows.map(keyOf);
-        setFresh(markFresh ? new Set(keys.filter((k) => !shown.current.has(k))) : new Set());
-        shown.current = new Set(keys);
-        setPage(p);
+        apply(p);
         setError(null);
       } catch (e) {
         if (latest()) setError(e);
@@ -97,31 +96,41 @@ export function QueryLog() {
         if (latest()) setLoading(false);
       }
     },
-    [request, start]
+    [start]
   );
 
-  const loadOlder = async () => {
-    if (!page?.next) return;
-    const latest = start();
-    setLoading(true);
-    try {
-      const p = await postJson<QueryLogPage>('/api/queries', request(page));
-      if (!latest()) return;
+  // Newest queries. In live mode this replaces the list on every refresh:
+  // Pi-hole updates a query once its answer arrives, so earlier rows change too.
+  const loadNewest = useCallback(
+    (markFresh: boolean) =>
+      fetchPage(request(), (p) => {
+        const keys = p.rows.map(keyOf);
+        setFresh(markFresh ? new Set(keys.filter((k) => !shown.current.has(k))) : new Set());
+        shown.current = new Set(keys);
+        setHeld(false);
+        setPage(p);
+      }),
+    [fetchPage, request]
+  );
+
+  const loadOlder = () => {
+    const current = page;
+    if (!current?.next) return;
+    void fetchPage(request(current), (p) => {
       const rows = p.rows.filter((r) => !shown.current.has(keyOf(r)));
       for (const r of rows) shown.current.add(keyOf(r));
       setFresh(new Set());
-      setPage({ rows: [...page.rows, ...rows], next: p.next, errors: p.errors });
-      setError(null);
-    } catch (e) {
-      if (latest()) setError(e);
-    } finally {
-      if (latest()) setLoading(false);
-    }
+      setHeld(p.rows.length === 0 && Object.keys(p.errors).length > 0);
+      setPage({ rows: [...current.rows, ...rows], next: p.next, errors: p.errors });
+    });
   };
 
-  // A new view or filter starts over from the newest queries.
+  // A new view or filter starts over from the newest queries. The old rows go
+  // at once, so "Load older" can never continue them under the new filter.
   useEffect(() => {
     shown.current = new Set();
+    setPage(null);
+    setFresh(new Set());
     void loadNewest(false);
   }, [loadNewest]);
 
@@ -314,9 +323,12 @@ export function QueryLog() {
 
       {!live && page?.next && (
         <div className="row top-gap">
-          <button type="button" onClick={() => void loadOlder()} disabled={loading}>
+          <button type="button" onClick={loadOlder} disabled={loading}>
             Load older queries
           </button>
+          {held && (
+            <span className="muted small">Older queries load once every Pi-hole answers, so they stay in order.</span>
+          )}
         </div>
       )}
       {!page && loading && <div className="muted top-gap">Loading…</div>}

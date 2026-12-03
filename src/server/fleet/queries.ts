@@ -89,10 +89,10 @@ export function parseQueries(instance: string, body: unknown): { rows: QueryRow[
 export interface InstancePage {
   instance: string;
   rows: QueryRow[];
-  // Pi-hole's cursor for this instance; null when it has no queries at all.
+  // The newest id this read covered (the request's cursor, or Pi-hole's on
+  // the first page); null when the instance has no queries at all.
   cursor: number | null;
-  // Offset this page was read from, and how many rows were asked for.
-  start: number;
+  // How many rows were asked for.
   requested: number;
 }
 
@@ -125,8 +125,11 @@ export function mergePages(
   for (const { page, taken } of state) {
     if (page.cursor === null) continue;
     // Fewer rows than asked for, and all of them shown: nothing older is left.
-    const exhausted = page.rows.length < page.requested && taken === page.rows.length;
-    if (!exhausted) positions.push({ instance: page.instance, cursor: page.cursor, start: page.start + taken });
+    if (page.rows.length < page.requested && taken === page.rows.length) continue;
+    // Continue below the oldest row shown, or where this read started.
+    const cursor = taken > 0 ? (page.rows.at(taken - 1)?.id ?? 1) - 1 : page.cursor;
+    // Ids start at 1, and Pi-hole reads cursor 0 as "no cursor".
+    if (cursor >= 1) positions.push({ instance: page.instance, cursor });
   }
   return { rows, positions };
 }
