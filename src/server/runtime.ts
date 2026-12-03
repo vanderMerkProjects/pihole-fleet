@@ -1,12 +1,13 @@
 // Owns what can change while the app runs: the stored settings (Sign-in,
-// Instances and Backup settings pages, first-run setup) and the app built
-// from them.
+// Instances, Backup settings and Unbound & dnsdist settings pages, first-run
+// setup) and the app built from them.
 //
 //  - No sign-in method anywhere and no stored settings yet: setup mode (see
 //    admin/setup.ts) until someone with the setup code finishes it.
 //  - A sign-in change replaces only the Auth (sessions are kept).
 //  - An instance or backup settings change rebuilds fleet, sync and backups,
 //    but only while nothing is running on the fleet.
+//  - A companion change only reconfigures the companion monitor.
 
 import { createHash } from 'node:crypto';
 import { isAbsolute } from 'node:path';
@@ -21,6 +22,11 @@ import type {
   BackupPolicyInput,
   BackupSettingsView,
   CfAccessInput,
+  CompanionAuthFields,
+  CompanionEndpointInput,
+  CompanionSettingsView,
+  CompanionTargetFields,
+  CompanionTargetInput,
   InstanceInput,
   InstanceView,
   LocalLoginInput,
@@ -36,7 +42,16 @@ import { AuditLog } from './audit.js';
 import type { DestinationConfig, StoredBackups } from './backups/config.js';
 import { createDestination } from './backups/service.js';
 import { CfAccessVerifier } from './auth/cfaccess.js';
+import {
+  type CompanionEndpoint,
+  type StoredCompanionEndpoint,
+  type StoredCompanions,
+  type StoredCompanionTarget,
+  storedEndpoint,
+  storedTarget,
+} from './companions/config.js';
 import { CompanionMonitor } from './companions/monitor.js';
+import { Prometheus } from './companions/prometheus.js';
 import { OidcTestStaleError, type OidcTestHooks } from './auth/index.js';
 import type { AuthMethod, Session } from './auth/session.js';
 import {
@@ -100,8 +115,9 @@ export class Runtime implements AdminApi {
     private readonly opts: RuntimeOptions
   ) {
     this.audit = new AuditLog(envCfg.limits.auditLogSize);
-    this.companions = new CompanionMonitor(envCfg.companions);
     this.merged = mergeSettings(envCfg, stored);
+    // With the stored endpoints too.
+    this.companions = new CompanionMonitor(this.merged.cfg.companions);
     for (const w of this.merged.warnings) this.log(`settings: ${w}`);
     if (!hasSignIn(this.merged.cfg)) {
       this.setupCode = opts.setupCode ?? newSetupCode();
@@ -756,6 +772,229 @@ export class Runtime implements AdminApi {
     );
   }
 
+  // ── Companion settings ────────────────────────────────────────────────────
+
+  companionSettings(): CompanionSettingsView {
+    const c = this.merged.cfg.companions;
+    const src = this.merged.sources.companions;
+    const stored = this.stored?.companions;
+    return {
+      prometheus:
+        c.prometheus && src.prometheus
+          ? {
+              source: src.prometheus,
+              url: c.prometheus.url,
+              fields: src.prometheus === 'app' && stored?.prometheus ? targetFields(stored.prometheus) : null,
+            }
+          : null,
+      endpoints: c.endpoints.map((e) => {
+        const source = src.endpoints.get(e.name) ?? 'env';
+        const mine = source === 'app' ? stored?.endpoints.find((x) => x.name === e.name) : undefined;
+        return {
+          name: e.name,
+          kind: e.kind,
+          instances: [...e.instances],
+          source,
+          read: e.source.type,
+          target: e.source.type === 'scrape' ? e.source.url : e.source.labels.map(([k, v]) => `${k}="${v}"`).join(', '),
+          fields: mine
+            ? mine.source.type === 'scrape'
+              ? { type: 'scrape', ...targetFields(mine.source) }
+              : { type: 'prometheus', labels: mine.source.labels.map(([k, v]) => [k, v]) }
+            : null,
+        };
+      }),
+      warnings: [...this.merged.companionWarnings],
+    };
+  }
+
+  private storedCompanion(name: string): StoredCompanionEndpoint | undefined {
+    return this.stored?.companions?.endpoints.find((e) => e.name === name);
+  }
+
+  // The endpoint to store for this input. Credentials left out are taken
+  // from `existing` while it reads the same server with the same header or
+  // user name, so they never go anywhere else.
+  private companionConfig(input: CompanionEndpointInput, existing?: StoredCompanionEndpoint): StoredCompanionEndpoint {
+    const known = new Set(this.merged.cfg.instances.map((i) => i.name));
+    const unknown = input.instances.filter((n) => !known.has(n));
+    if (unknown.length) throw new AdminError(400, `Unknown instance: ${unknown.join(', ')}`);
+    const s = input.source;
+    const prev = existing?.source.type === 'scrape' ? existing.source : undefined;
+    return {
+      name: input.name.trim(),
+      kind: input.kind,
+      instances: [...new Set(input.instances)],
+      source: s.type === 'scrape' ? { type: 'scrape', ...targetConfig(s, prev) } : { type: 'prometheus', labels: s.labels.map(([k, v]) => [k.trim(), v]) },
+    };
+  }
+
+  // Which Prometheus server is set (null: none), to tell whether it changed.
+  private prometheusKey(): string | null {
+    const p = this.merged.cfg.companions.prometheus;
+    return p ? JSON.stringify([p.url, p.headers, p.insecureTls]) : null;
+  }
+
+  // Reads the endpoint once with these settings: it must answer with the
+  // kind's metrics (a service that is down is fine). Returns the Prometheus
+  // server it was read through, for a save to check it is still the same.
+  private async probeCompanion(e: StoredCompanionEndpoint): Promise<string | null> {
+    // Taken before the read: the server may change while it runs.
+    const prometheus = this.merged.cfg.companions.prometheus;
+    const server = this.prometheusKey();
+    if (e.source.type === 'prometheus' && !prometheus) throw new AdminError(400, 'Set the Prometheus server first');
+    const endpoint: CompanionEndpoint = storedEndpoint(e);
+    const monitor = new CompanionMonitor({ prometheus, endpoints: [endpoint] });
+    await monitor.scrapeAll();
+    const view = (await monitor.list()).at(0);
+    if (view?.state === 'error') throw new AdminError(400, `Could not read ${e.kind} stats with these settings: ${view.error ?? 'no answer'}`);
+    return server;
+  }
+
+  async testCompanion(input: CompanionEndpointInput, name?: string): Promise<void> {
+    await this.probeCompanion(this.companionConfig(input, name ? this.storedCompanion(name) : undefined));
+  }
+
+  async addCompanion(input: CompanionEndpointInput, session: Session): Promise<void> {
+    const e = this.companionConfig(input);
+    const taken = () => this.merged.sources.companions.endpoints.has(e.name) || this.storedCompanion(e.name) !== undefined;
+    if (taken()) throw new AdminError(409, `There already is a companion named "${e.name}"`);
+    const server = await this.probeCompanion(e);
+    await this.changeCompanions(
+      (next) => {
+        // Checked again: another add may have finished while this one was testing.
+        if (taken()) throw new AdminError(409, `There already is a companion named "${e.name}"`);
+        this.refuseChangedPrometheus(e, server);
+        next.endpoints = [...next.endpoints, e];
+      },
+      session.u,
+      'companions.add',
+      `${e.name} (${e.kind})`
+    );
+  }
+
+  // The Prometheus server may have been changed or removed while the
+  // endpoint was tested through it.
+  private refuseChangedPrometheus(e: StoredCompanionEndpoint, testedWith: string | null): void {
+    if (e.source.type === 'prometheus' && this.prometheusKey() !== testedWith) {
+      throw new AdminError(409, 'The Prometheus server was changed meanwhile. Test the endpoint again.');
+    }
+  }
+
+  private companionFromEnv(name: string, verb: string): void {
+    if (this.merged.sources.companions.endpoints.get(name) === 'env') {
+      throw new AdminError(409, `"${name}" is set in the environment or config file; ${verb} it there`);
+    }
+  }
+
+  async updateCompanion(name: string, input: CompanionEndpointInput, session: Session): Promise<void> {
+    this.companionFromEnv(name, 'change');
+    const existing = this.storedCompanion(name);
+    if (!existing) throw new AdminError(404, `Unknown companion "${name}"`);
+    if (input.name.trim() !== name) {
+      throw new AdminError(400, 'A companion keeps its name (its history goes with it). Add a new one instead.');
+    }
+    const e = this.companionConfig(input, existing);
+    const server = await this.probeCompanion(e);
+    await this.changeCompanions(
+      (next) => {
+        if (!next.endpoints.some((x) => x.name === name)) throw new AdminError(404, `Unknown companion "${name}"`);
+        this.refuseChangedPrometheus(e, server);
+        next.endpoints = next.endpoints.map((x) => (x.name === name ? e : x));
+      },
+      session.u,
+      'companions.update',
+      `${name} (${e.kind})`
+    );
+  }
+
+  async removeCompanion(name: string, session: Session): Promise<void> {
+    this.companionFromEnv(name, 'remove');
+    if (!this.storedCompanion(name)) throw new AdminError(404, `Unknown companion "${name}"`);
+    await this.changeCompanions(
+      (next) => {
+        next.endpoints = next.endpoints.filter((x) => x.name !== name);
+      },
+      session.u,
+      'companions.remove',
+      name
+    );
+  }
+
+  private prometheusFromEnv(): void {
+    if (this.merged.sources.companions.prometheus === 'env') {
+      throw new AdminError(409, 'The Prometheus server is set in the environment or config file; change it there');
+    }
+  }
+
+  private prometheusConfig(input: CompanionTargetInput): StoredCompanionTarget {
+    return targetConfig(input, this.stored?.companions?.prometheus);
+  }
+
+  // Asks the server for `vector(1)`.
+  private async probePrometheus(t: StoredCompanionTarget): Promise<void> {
+    try {
+      await new Prometheus(storedTarget(t), 10_000).check();
+    } catch (err) {
+      throw new AdminError(400, `Prometheus did not answer: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  async testPrometheus(input: CompanionTargetInput): Promise<void> {
+    this.prometheusFromEnv();
+    await this.probePrometheus(this.prometheusConfig(input));
+  }
+
+  async savePrometheus(input: CompanionTargetInput, session: Session): Promise<void> {
+    this.prometheusFromEnv();
+    const t = this.prometheusConfig(input);
+    await this.probePrometheus(t);
+    await this.changeCompanions(
+      (next) => {
+        next.prometheus = t;
+      },
+      session.u,
+      'companions.prometheus',
+      t.url
+    );
+  }
+
+  async removePrometheus(session: Session): Promise<void> {
+    this.prometheusFromEnv();
+    if (!this.stored?.companions?.prometheus) throw new AdminError(404, 'No Prometheus server is set here');
+    await this.changeCompanions(
+      (next) => {
+        // Endpoints from the environment may rely on this server too.
+        const users = this.merged.cfg.companions.endpoints.filter((e) => e.source.type === 'prometheus').map((e) => e.name);
+        if (users.length) throw new AdminError(409, `These companions read from Prometheus: ${users.join(', ')}. Change or remove them first.`);
+        delete next.prometheus;
+      },
+      session.u,
+      'companions.prometheus.remove',
+      'Prometheus server removed'
+    );
+  }
+
+  // Stores a companion change and hands the result to the monitor; the rest
+  // of the app is left alone.
+  private changeCompanions(change: (next: StoredCompanions) => void, user: string, action: string, detail: string): Promise<void> {
+    return this.queue(async () => {
+      const file = this.requireFile();
+      const next = structuredClone(this.stored ?? emptySettings());
+      const companions: StoredCompanions = { endpoints: [], ...next.companions };
+      change(companions);
+      next.companions = companions;
+      const merged = mergeSettings(this.envCfg, next);
+      invalid(merged);
+      await file.write(next);
+      this.stored = next;
+      this.merged = merged;
+      for (const w of merged.companionWarnings) this.log(`settings: ${w}`);
+      this.companions.reconfigure(merged.cfg.companions);
+      this.audit.record(user, action, detail, []);
+    });
+  }
+
   // Stores a change to the instances or backup settings and rebuilds fleet,
   // sync and backups. Only while nothing runs on the fleet: a sync or rolling
   // change in progress would otherwise keep writing through the old fleet.
@@ -892,3 +1131,38 @@ function sameOrigin(a: string, b: string): boolean {
     return false;
   }
 }
+
+// The target to store for this input. A left-out header value or password is
+// the one of `prev`, while that reads the same server (origin) with the same
+// header or user name.
+function targetConfig(input: CompanionTargetInput, prev: StoredCompanionTarget | undefined): StoredCompanionTarget {
+  const url = input.url.trim();
+  const same = prev !== undefined && sameOrigin(prev.url, url) ? prev.auth : undefined;
+  const a = input.auth;
+  let auth: StoredCompanionTarget['auth'];
+  if (a.type === 'header') {
+    const header = a.header.trim();
+    const kept = same?.type === 'header' && same.header.toLowerCase() === header.toLowerCase() ? same.value : undefined;
+    const value = a.value || kept;
+    if (!value) throw new AdminError(400, `Enter the value for the ${header} header`);
+    auth = { type: 'header', header, value };
+  } else if (a.type === 'basic') {
+    const username = a.username.trim();
+    const kept = same?.type === 'basic' && same.username === username ? same.password : undefined;
+    const password = a.password || kept;
+    auth = { type: 'basic', username, ...(password === undefined ? {} : { password }) };
+  }
+  return { url, ...(auth ? { auth } : {}), insecureTls: input.insecureTls };
+}
+
+// The editable fields of a stored target; credentials only as "set".
+function targetFields(t: StoredCompanionTarget): CompanionTargetFields {
+  const a = t.auth;
+  const auth: CompanionAuthFields = !a
+    ? { type: 'none' }
+    : a.type === 'header'
+      ? { type: 'header', header: a.header, valueSet: Boolean(a.value) }
+      : { type: 'basic', username: a.username, passwordSet: Boolean(a.password) };
+  return { url: t.url, auth, insecureTls: t.insecureTls };
+}
+

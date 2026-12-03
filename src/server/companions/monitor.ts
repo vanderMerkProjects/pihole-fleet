@@ -50,7 +50,8 @@ class ScrapeState {
   samples: Sample[] = [];
   running = false;
   constructor(
-    readonly endpoint: CompanionEndpoint,
+    // Replaced when only its Pi-holes change: the readings stay.
+    public endpoint: CompanionEndpoint,
     readonly key: string
   ) {}
 }
@@ -107,7 +108,12 @@ export class CompanionMonitor {
       if (e.source.type !== 'scrape') continue;
       const key = keyOf(e, cfg.prometheus);
       const old = this.states.get(e.name);
-      next.set(e.name, old && old.key === key ? old : new ScrapeState(e, key));
+      if (old && old.key === key) {
+        old.endpoint = e;
+        next.set(e.name, old);
+      } else {
+        next.set(e.name, new ScrapeState(e, key));
+      }
     }
     this.states = next;
   }

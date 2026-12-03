@@ -96,7 +96,8 @@ describe('companion config', () => {
     expect(e({})).toThrow(/exactly one/);
     expect(e({ scrape: { url: 'ftp://h/metrics' } })).toThrow(/http/);
     expect(e({ scrape: { url: 'http://me:pw@h/metrics' } })).toThrow(/credentials/);
-    expect(e({ prometheus: { labels: { instance: 'h' } } })).toThrow(/Prometheus/);
+    // Without a server it is only a warning: the server may be set in the app.
+    expect(e({ prometheus: { labels: { instance: 'h' } } })).not.toThrow();
     expect(e({ prometheus: { labels: { 'bad-name': 'h' } } })).toThrow(/label name/);
     expect(() =>
       loadCompanions({ endpoints: [{ name: 'x', kind: 'unbound', scrape: { url: 'http://h/m' } }, { name: 'x', kind: 'dnsdist', scrape: { url: 'http://h/m' } }] }, {})

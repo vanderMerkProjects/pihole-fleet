@@ -655,3 +655,61 @@ export interface QuerySuggestions {
   type: string[];
   upstream: string[];
 }
+
+// ── Companion settings (Unbound & dnsdist settings page) ───────────────────
+
+// Credentials for a companion endpoint or the Prometheus server. In input, a
+// left-out value or password keeps the stored one while the server (origin)
+// and the header name or user name stay the same.
+export type CompanionAuthInput =
+  | { type: 'none' }
+  | { type: 'header'; header: string; value?: string }
+  | { type: 'basic'; username: string; password?: string };
+
+export interface CompanionTargetInput {
+  url: string;
+  auth: CompanionAuthInput;
+  insecureTls: boolean;
+}
+
+export interface CompanionEndpointInput {
+  name: string;
+  kind: CompanionKind;
+  // The Pi-holes it serves; empty = the whole fleet.
+  instances: string[];
+  source: ({ type: 'scrape' } & CompanionTargetInput) | { type: 'prometheus'; labels: [string, string][] };
+}
+
+// Stored credentials are only shown as set.
+export type CompanionAuthFields =
+  | { type: 'none' }
+  | { type: 'header'; header: string; valueSet: boolean }
+  | { type: 'basic'; username: string; passwordSet: boolean };
+
+export interface CompanionTargetFields {
+  url: string;
+  auth: CompanionAuthFields;
+  insecureTls: boolean;
+}
+
+export type CompanionEndpointFields =
+  | ({ type: 'scrape' } & CompanionTargetFields)
+  | { type: 'prometheus'; labels: [string, string][] };
+
+export interface CompanionEndpointSettingsView {
+  name: string;
+  kind: CompanionKind;
+  instances: string[];
+  source: 'env' | 'app';
+  read: 'scrape' | 'prometheus';
+  // The URL, or the Prometheus label matchers.
+  target: string;
+  // Only for endpoints stored by the app.
+  fields: CompanionEndpointFields | null;
+}
+
+export interface CompanionSettingsView {
+  prometheus: { source: 'env' | 'app'; url: string; fields: CompanionTargetFields | null } | null;
+  endpoints: CompanionEndpointSettingsView[];
+  warnings: string[];
+}

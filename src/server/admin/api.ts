@@ -4,6 +4,9 @@ import type {
   BackupPolicyInput,
   BackupSettingsView,
   CfAccessInput,
+  CompanionEndpointInput,
+  CompanionSettingsView,
+  CompanionTargetInput,
   InstanceInput,
   InstanceView,
   LocalLoginInput,
@@ -55,4 +58,16 @@ export interface AdminApi {
   saveBackupPolicy(input: BackupPolicyInput, session: Session): Promise<void>;
   // Turns the built-in DATA_DIR/backups destination on or off (its backups stay).
   setBuiltInDestination(enabled: boolean, session: Session): Promise<void>;
+
+  companionSettings(): CompanionSettingsView;
+  // Reads the endpoint once with these settings. `name` names the stored
+  // endpoint whose credentials fill in the ones left out.
+  testCompanion(input: CompanionEndpointInput, name?: string): Promise<void>;
+  addCompanion(input: CompanionEndpointInput, session: Session): Promise<void>;
+  updateCompanion(name: string, input: CompanionEndpointInput, session: Session): Promise<void>;
+  removeCompanion(name: string, session: Session): Promise<void>;
+  testPrometheus(input: CompanionTargetInput): Promise<void>;
+  savePrometheus(input: CompanionTargetInput, session: Session): Promise<void>;
+  // Refused while stored endpoints read from it.
+  removePrometheus(session: Session): Promise<void>;
 }

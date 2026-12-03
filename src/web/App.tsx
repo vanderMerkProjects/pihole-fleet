@@ -14,6 +14,7 @@ import { Login } from './pages/Login';
 import { QueryLog } from './pages/QueryLog';
 import { Backups } from './pages/Backups';
 import { BackupSettings } from './pages/BackupSettings';
+import { CompanionSettings } from './pages/CompanionSettings';
 import { InstancesAdmin } from './pages/InstancesAdmin';
 import { Settings } from './pages/Settings';
 import { Setup } from './pages/Setup';
@@ -141,7 +142,7 @@ export function App() {
   }
 
   // The admin pages work without any instance (that is where they are added).
-  const adminPage = Boolean(me.managed) && ['/instances', '/signin', '/backup-settings'].includes(location.pathname);
+  const adminPage = Boolean(me.managed) && ['/instances', '/signin', '/backup-settings', '/companion-settings'].includes(location.pathname);
 
   const logout = async () => {
     await postJson('/auth/logout', {});
@@ -181,6 +182,7 @@ export function App() {
                 <NavLink to="/instances">Pi-hole instances</NavLink>
                 <NavLink to="/signin">Sign-in</NavLink>
                 <NavLink to="/backup-settings">Backup settings</NavLink>
+                <NavLink to="/companion-settings">Unbound &amp; dnsdist settings</NavLink>
               </>
             )}
           </nav>
@@ -214,6 +216,7 @@ export function App() {
               <Route path="/instances" element={<InstancesAdmin onChanged={loadInventory} />} />
               <Route path="/signin" element={<SignIn me={me} onChanged={refresh} />} />
               <Route path="/backup-settings" element={<BackupSettings />} />
+              <Route path="/companion-settings" element={<CompanionSettings onChanged={loadInventory} />} />
               <Route path="*" element={null} />
             </Routes>
           )}

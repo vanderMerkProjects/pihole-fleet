@@ -54,7 +54,8 @@ needs to be installed on the Pi-holes.
 - **Unbound and dnsdist stats** (optional): queries, cache hit rate, latency, errors and dnsdist
   backends for the resolvers and load balancers next to your Pi-holes, with a history chart. Each
   endpoint is read directly from its `/metrics` page or from Prometheus, and can serve one Pi-hole,
-  several, or the whole fleet. See [docs/companions.md](docs/companions.md).
+  several, or the whole fleet. Set them up on the Unbound & dnsdist settings page or in the config
+  file. See [docs/companions.md](docs/companions.md).
 - **Tools.**
   - Teleporter backup download per instance.
   - Gravity update on all instances, with streamed output.
@@ -160,7 +161,7 @@ also accept a `_FILE` variant, for example `SESSION_SECRET_FILE` or
 | `SETTINGS_DIFF_IGNORE` | Extra glob patterns to hide from the settings diff (e.g. `dhcp.*`). |
 | `TRUST_PROXY` | Express `trust proxy` (default: off). Set to your reverse proxy's address or CIDR so login rate limiting sees real client IPs. |
 | `PIHOLE_TIMEOUT_MS` | Per-request timeout to the Pi-holes (default 15000). |
-| `PROMETHEUS_URL` | The Prometheus server for Unbound and dnsdist endpoints read from Prometheus (wins over `companions.prometheus.url`). The endpoints themselves go in the YAML file; see [docs/companions.md](docs/companions.md). |
+| `PROMETHEUS_URL` | The Prometheus server for Unbound and dnsdist endpoints read from Prometheus (wins over `companions.prometheus.url`). The endpoints go in the YAML file or on the Unbound & dnsdist settings page; see [docs/companions.md](docs/companions.md). |
 | `DATA_DIR` | Where the settings made in the app, sync jobs, two-way sync state and run history are stored (the image uses `/data`; mount a volume). Without it, sign-in, instances and backup settings can only come from the environment, sync jobs only from the config file, and two-way sync is unavailable. |
 | `PIHOLE_CONCURRENCY` | Parallel API calls per Pi-hole (default 4). |
 | `STATS_TOP_DEPTH` | Entries read per instance to build the combined top lists (default 100). |

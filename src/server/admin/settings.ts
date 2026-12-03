@@ -1,7 +1,8 @@
-// Settings managed in the app (first-run setup, Sign-in, Instances and Backup
-// settings pages), stored in DATA_DIR/app-settings.json. The file holds
-// secrets (password hash, session secret, OIDC client secret, Pi-hole app
-// passwords, backup storage credentials), so it is
+// Settings managed in the app (first-run setup, Sign-in, Instances, Backup
+// settings and Unbound & dnsdist settings pages), stored in
+// DATA_DIR/app-settings.json. The file holds secrets (password hash, session
+// secret, OIDC client secret, Pi-hole app passwords, backup storage and
+// companion credentials), so it is
 // written owner-only and its values never go back to the browser.
 //
 // Environment and YAML configuration always win: a sign-in method or an
@@ -16,6 +17,7 @@ import { z } from 'zod';
 import { type AppConfig, DEFAULT_ALLOWLIST_CLAIM, type InstanceConfig, type OidcConfig } from '../config.js';
 import { replaceFile } from '../fsutil.js';
 import { resolveBackups, storedBackupsSchema } from '../backups/config.js';
+import { type CompanionSources, resolveCompanions, storedCompanionsSchema } from '../companions/config.js';
 
 const oidcSchema = z.object({
   issuer: z.string().url(),
@@ -54,6 +56,8 @@ const storedSchema = z.object({
   instances: z.array(instanceSchema),
   // Missing in settings saved before backups could be set up in the app.
   backups: storedBackupsSchema.optional(),
+  // Missing in settings saved before companions could be set up in the app.
+  companions: storedCompanionsSchema.optional(),
 });
 
 export type StoredSettings = z.infer<typeof storedSchema>;
@@ -131,6 +135,7 @@ export interface Sources {
   sessionSecret: Source | null;
   // Per instance name.
   instances: Map<string, Source>;
+  companions: CompanionSources;
 }
 
 export interface Merged {
@@ -141,6 +146,8 @@ export interface Merged {
   warnings: string[];
   // The part of `warnings` about backup settings.
   backupWarnings: string[];
+  // The part of `warnings` about companions.
+  companionWarnings: string[];
 }
 
 // Combines the environment/YAML configuration with the stored settings.
@@ -174,12 +181,15 @@ export function mergeSettings(envCfg: AppConfig, stored: StoredSettings | null):
   const backups = resolveBackups(envCfg.backupsBase, stored?.backups);
   warnings.push(...backups.warnings);
 
-  for (const e of envCfg.companions.endpoints) {
+  const companions = resolveCompanions(envCfg.companions, stored?.companions);
+  const companionWarnings = [...companions.warnings];
+  for (const e of companions.config.endpoints) {
     const unknown = e.instances.filter((n) => !instanceSources.has(n));
     if (unknown.length) {
-      warnings.push(`Companion "${e.name}" names Pi-hole instance(s) that don't exist: ${unknown.join(', ')}.`);
+      companionWarnings.push(`Companion "${e.name}" names Pi-hole instance(s) that don't exist: ${unknown.join(', ')}.`);
     }
   }
+  warnings.push(...companionWarnings);
 
   if (oidc && oidc.allowedEmails.length === 0 && oidc.allowedGroups.length === 0) {
     warnings.push(
@@ -199,6 +209,7 @@ export function mergeSettings(envCfg: AppConfig, stored: StoredSettings | null):
       ...envCfg,
       instances,
       backups: backups.config,
+      companions: companions.config,
       auth: { ...a, local, oidc, cfAccess, disabled: noLoginSrc !== null, sessionSecret },
     },
     sources: {
@@ -208,9 +219,11 @@ export function mergeSettings(envCfg: AppConfig, stored: StoredSettings | null):
       noLogin: noLoginSrc,
       sessionSecret: secretSrc,
       instances: instanceSources,
+      companions: companions.sources,
     },
     warnings,
     backupWarnings: backups.warnings,
+    companionWarnings,
   };
 }
 

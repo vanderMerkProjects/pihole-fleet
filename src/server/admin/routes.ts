@@ -1,10 +1,11 @@
-// API for the Sign-in, Instances and Backup settings pages (under /api, so signed in and
+// API for the Sign-in, Instances, Backup settings and Unbound & dnsdist settings pages (under /api, so signed in and
 // CSRF-checked). Responses never contain secrets.
 
 import express, { type NextFunction, type Request, type Response, type Router } from 'express';
 import { z } from 'zod';
 import type { Session } from '../auth/session.js';
 import { destinationIdSchema, scheduleSchema } from '../backups/config.js';
+import { HEADER_NAME, labelPairsSchema } from '../companions/config.js';
 import { DEFAULT_ALLOWLIST_CLAIM } from '../config.js';
 import { parseBody } from '../routes/context.js';
 import { AdminError, type AdminApi } from './api.js';
@@ -114,6 +115,34 @@ const policySchema = z.object({
       keepPreSync: keep.optional(),
     })
     .optional(),
+});
+
+// Companion endpoints and the Prometheus server. Credentials are values (never
+// file paths: those would let the page send any server file as a header).
+const companionTargetSchema = z.object({
+  url: httpUrl.refine(withoutUserinfo, 'Put credentials in their own fields, not in the URL'),
+  auth: z.discriminatedUnion('type', [
+    z.object({ type: z.literal('none') }),
+    z.object({ type: z.literal('header'), header: z.string().trim().regex(HEADER_NAME, 'Not a valid header name').max(200), value: secret }),
+    z.object({ type: z.literal('basic'), username: z.string().trim().min(1).max(500), password: secret }),
+  ]),
+  insecureTls: z.boolean(),
+});
+
+const companionSchema = z.object({
+  // `.` and `..` would be read as path segments in the endpoint's URL.
+  name: z
+    .string()
+    .trim()
+    .min(1)
+    .max(64)
+    .refine((n) => n !== '.' && n !== '..', 'Choose another name'),
+  kind: z.enum(['unbound', 'dnsdist']),
+  instances: z.array(z.string().trim().min(1).max(64)).max(500),
+  source: z.discriminatedUnion('type', [
+    companionTargetSchema.extend({ type: z.literal('scrape') }),
+    z.object({ type: z.literal('prometheus'), labels: labelPairsSchema }),
+  ]),
 });
 
 type Handler = (req: Request, res: Response, session: Session) => Promise<void>;
@@ -259,6 +288,56 @@ export function adminRouter(admin: AdminApi): Router {
     const body = parseBody(policySchema, req, res);
     if (!body) return;
     await admin.saveBackupPolicy(body, s);
+    ok(res);
+  }));
+
+  r.get('/admin/companions', handle(async (_req, res) => {
+    res.json(admin.companionSettings());
+  }));
+  r.post('/admin/companions/endpoints/test', handle(async (req, res) => {
+    const body = parseBody(companionSchema, req, res);
+    if (!body) return;
+    await admin.testCompanion(body);
+    ok(res);
+  }));
+  // Testing changed settings of a stored endpoint: credentials left out are
+  // the stored ones.
+  r.post('/admin/companions/endpoints/:name/test', handle(async (req, res) => {
+    const body = parseBody(companionSchema, req, res);
+    if (!body) return;
+    await admin.testCompanion(body, String(req.params.name));
+    ok(res);
+  }));
+  r.post('/admin/companions/endpoints', handle(async (req, res, s) => {
+    const body = parseBody(companionSchema, req, res);
+    if (!body) return;
+    await admin.addCompanion(body, s);
+    ok(res);
+  }));
+  r.put('/admin/companions/endpoints/:name', handle(async (req, res, s) => {
+    const body = parseBody(companionSchema, req, res);
+    if (!body) return;
+    await admin.updateCompanion(String(req.params.name), body, s);
+    ok(res);
+  }));
+  r.delete('/admin/companions/endpoints/:name', handle(async (req, res, s) => {
+    await admin.removeCompanion(String(req.params.name), s);
+    ok(res);
+  }));
+  r.post('/admin/companions/prometheus/test', handle(async (req, res) => {
+    const body = parseBody(companionTargetSchema, req, res);
+    if (!body) return;
+    await admin.testPrometheus(body);
+    ok(res);
+  }));
+  r.put('/admin/companions/prometheus', handle(async (req, res, s) => {
+    const body = parseBody(companionTargetSchema, req, res);
+    if (!body) return;
+    await admin.savePrometheus(body, s);
+    ok(res);
+  }));
+  r.delete('/admin/companions/prometheus', handle(async (_req, res, s) => {
+    await admin.removePrometheus(s);
     ok(res);
   }));
 
