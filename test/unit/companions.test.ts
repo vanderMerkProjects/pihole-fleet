@@ -9,6 +9,7 @@ import { loadConfig } from '../../src/server/config.js';
 import { loadCompanions } from '../../src/server/companions/config.js';
 import { evaluate, kindDef, metricNames, parseMetrics, promql, type Reading } from '../../src/server/companions/metrics.js';
 import { CompanionMonitor } from '../../src/server/companions/monitor.js';
+import { Prometheus } from '../../src/server/companions/prometheus.js';
 
 // Made-up readings in the formats of unbound_exporter and dnsdist.
 function unboundPage(n: { queries: number; hits: number; misses: number; servfail: number; up?: number; sum?: number; count?: number }): string {
@@ -145,6 +146,19 @@ describe('metrics', () => {
     expect(evaluate(formula('unbound', 'queries'), a, b)).toBeNull();
     // A metric the exporter doesn't have is "no value", not an error.
     expect(evaluate(formula('unbound', 'prefetches'), b, a)).toBeNull();
+  });
+
+  it('notices a restart in one thread even when the sum still grows', () => {
+    const page = (t0: number, t1: number) =>
+      `unbound_queries_total{thread="0"} ${String(t0)}\nunbound_queries_total{thread="1"} ${String(t1)}\n`;
+    const q = formula('unbound', 'queries');
+    expect(evaluate(q, reading(1060, page(10, 250)), reading(1000, page(100, 100)))).toBeNull();
+    expect(evaluate(q, reading(1060, page(130, 190)), reading(1000, page(100, 100)))).toBeCloseTo(2);
+    // No series to compare with (labels changed): unknown, not zero. A new
+    // series next to known ones waits for its second reading.
+    const other = 'unbound_queries_total{thread="7"} 5\n';
+    expect(evaluate(q, reading(1060, other), reading(1000, page(100, 100)))).toBeNull();
+    expect(evaluate(q, reading(1060, page(130, 190) + other), reading(1000, page(100, 100)))).toBeCloseTo(2);
   });
 
   it('builds PromQL with escaped label values', () => {
@@ -368,5 +382,28 @@ describe('Prometheus endpoints', () => {
     expect(u?.error).toBe('Prometheus has no data for instance="gone:9167"');
     expect(d?.state).toBe('error');
     expect(d?.error).toBe('Prometheus has no data for instance="gone:9101"');
+  });
+
+  it('reports a JSON answer that is not a Prometheus response', async () => {
+    const url = await serve((_req, res) => {
+      res.end('null');
+    });
+    const p = new Prometheus({ url, headers: [], insecureTls: false, secrets: [] }, 5000);
+    await expect(p.query('up')).rejects.toThrow(/did not answer with JSON/);
+  });
+
+  it("does not call a target healthy when it has none of its kind's metrics", async () => {
+    const url = await serve((req, res) => {
+      // Only `up` matches: the labels point at some other exporter.
+      const q = new URL(req.url ?? '/', 'http://x').searchParams.get('query') ?? '';
+      const result = q.startsWith('max(up') ? [{ metric: {}, value: [1, '1'] }] : [];
+      res.end(JSON.stringify({ status: 'success', data: { resultType: 'vector', result } }));
+    });
+    const mon = new CompanionMonitor(
+      loadCompanions({ prometheus: { url }, endpoints: [{ name: 'u', kind: 'unbound', prometheus: { labels: { job: 'node' } } }] }, {})
+    );
+    const [u] = await mon.list();
+    expect(u?.state).toBe('error');
+    expect(u?.error).toBe('Prometheus scrapes this target, but it has no unbound metrics: check the labels');
   });
 });

@@ -186,14 +186,14 @@ export class CompanionMonitor {
     const labels = e.source.labels;
     const def = kindDef(e.kind);
     const window = 300;
-    const one = async (expr: string) => (await p.query(expr))[0]?.value ?? null;
+    const one = async (expr: string): Promise<number | null> => (await p.query(expr)).at(0)?.value ?? null;
     try {
       const [targetUp, serviceUp, version, values, backends] = await Promise.all([
         one(`max(${selector('up', labels)})`),
         def.up ? one(`min(${selector(def.up, labels)})`) : Promise.resolve(null),
         def.version
           ? p.query(`max by (${def.version.label}) (${selector(def.version.metric, labels)})`).then((r) => {
-              const first = r[0];
+              const first = r.at(0);
               return first ? (own(first.metric, def.version?.label ?? '') ?? null) : null;
             })
           : Promise.resolve(null),
@@ -204,13 +204,18 @@ export class CompanionMonitor {
       v.version = version;
       v.stats = def.stats.map((d, i) => stat(d, values.at(i) ?? null));
       v.backends = backends;
-      const anything = values.some((x) => x !== null) || targetUp !== null;
-      if (!anything) {
+      // A target that is up but has none of this kind's metrics is the wrong
+      // target (labels), not a healthy one.
+      const kindData = values.some((x) => x !== null) || serviceUp !== null || version !== null || backends.length > 0;
+      if (!kindData && targetUp === null) {
         v.state = 'error';
         v.error = `Prometheus has no data for ${labels.map(([k, val]) => `${k}="${val}"`).join(', ')}`;
       } else if (targetUp === 0) {
         v.state = 'down';
         v.error = 'Prometheus can’t scrape this target (up = 0)';
+      } else if (!kindData) {
+        v.state = 'error';
+        v.error = `Prometheus scrapes this target, but it has no ${e.kind} metrics: check the labels`;
       } else if (serviceUp === 0) {
         v.state = 'down';
         v.error = 'The exporter runs, but can’t reach Unbound';
