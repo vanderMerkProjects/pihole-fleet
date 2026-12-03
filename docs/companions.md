@@ -37,7 +37,16 @@ little traffic, a single slow lookup can raise it for a while.
 
 ## Configuration
 
-Endpoints are set in the YAML file (`CONFIG_FILE`) under `companions:`:
+When the app stores its settings (`DATA_DIR` is set), the **Unbound & dnsdist settings** page
+adds, edits and removes endpoints and sets the Prometheus server. Each save reads the endpoint
+first: it must answer with the kind's metrics. Credentials entered there are stored in
+`DATA_DIR/app-settings.json` (owner-only) and shown only as set. A credential left empty on an
+edit is kept, but only while the URL stays on the same server and the header or user name stays
+the same. An endpoint keeps its name, since its history goes with it.
+
+Endpoints and the Prometheus server can also be set in the YAML file (`CONFIG_FILE`) under
+`companions:`. These are read-only on the page, and they win over one stored in the app with
+the same name (for the Prometheus server: over the stored one).
 
 ```yaml
 companions:
