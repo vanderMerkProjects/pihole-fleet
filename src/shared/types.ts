@@ -531,3 +531,60 @@ export interface BackupsOverview {
   configErrors: string[];
   lastRun: BackupRun | null;
 }
+
+// ── Companion services (Unbound, dnsdist) ──────────────────────────────────
+
+export type CompanionKind = 'unbound' | 'dnsdist';
+
+// How a value is shown: per second (rates), percent, milliseconds, bytes,
+// seconds (durations) or a plain count.
+export type CompanionUnit = 'perSecond' | 'percent' | 'ms' | 'bytes' | 'seconds' | 'count';
+
+export interface CompanionStatView {
+  id: string;
+  label: string;
+  unit: CompanionUnit;
+  // null: not available (yet), e.g. the exporter doesn't report it, or a
+  // rate before the second reading.
+  value: number | null;
+}
+
+// A dnsdist backend (downstream server).
+export interface CompanionBackendView {
+  name: string;
+  address: string | null;
+  up: boolean | null;
+  latencyMs: number | null;
+  queriesPerSecond: number | null;
+}
+
+export type CompanionRange = '1h' | '24h' | '7d';
+
+export interface CompanionView {
+  name: string;
+  kind: CompanionKind;
+  // The Pi-holes it serves; empty = the whole fleet.
+  instances: string[];
+  source: 'scrape' | 'prometheus';
+  // ok: answering; down: reachable, but reports its service down (or
+  // Prometheus can't scrape it); error: no reading (see `error`); waiting:
+  // not read yet.
+  state: 'ok' | 'down' | 'error' | 'waiting';
+  error: string | null;
+  // When the values were read (Unix seconds).
+  checkedAt: number | null;
+  version: string | null;
+  stats: CompanionStatView[];
+  backends: CompanionBackendView[];
+  // History ranges this endpoint can show.
+  ranges: CompanionRange[];
+}
+
+export interface CompanionHistoryView {
+  range: CompanionRange;
+  // Seconds between points.
+  step: number;
+  series: { id: string; label: string; unit: CompanionUnit }[];
+  // `values` follows `series`; null = no value at that time.
+  points: { t: number; values: (number | null)[] }[];
+}

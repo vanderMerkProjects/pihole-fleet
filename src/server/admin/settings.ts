@@ -174,6 +174,13 @@ export function mergeSettings(envCfg: AppConfig, stored: StoredSettings | null):
   const backups = resolveBackups(envCfg.backupsBase, stored?.backups);
   warnings.push(...backups.warnings);
 
+  for (const e of envCfg.companions.endpoints) {
+    const unknown = e.instances.filter((n) => !instanceSources.has(n));
+    if (unknown.length) {
+      warnings.push(`Companion "${e.name}" names Pi-hole instance(s) that don't exist: ${unknown.join(', ')}.`);
+    }
+  }
+
   if (oidc && oidc.allowedEmails.length === 0 && oidc.allowedGroups.length === 0) {
     warnings.push(
       `SSO has no allowed accounts (matched on the "${oidc.allowlistClaim}" claim) or groups, so every account the identity provider signs in gets access. ` +

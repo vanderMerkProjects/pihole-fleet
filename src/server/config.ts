@@ -17,6 +17,7 @@ import { parse as parseYaml } from 'yaml';
 import { z } from 'zod';
 import { field, own } from '../shared/safe.js';
 import { type BackupsBase, type BackupsConfig, loadBackupsBase, resolveBackups } from './backups/config.js';
+import { type CompanionsConfig, loadCompanions } from './companions/config.js';
 import { readOperatorFile, secretEnv } from './secrets.js';
 
 export interface InstanceConfig {
@@ -101,6 +102,8 @@ export interface AppConfig {
   // The environment and config file part of `backups`, which stored settings
   // are applied to.
   backupsBase: BackupsBase;
+  // Unbound and dnsdist endpoints whose stats are shown (optional).
+  companions: CompanionsConfig;
 }
 
 // Keys that are expected to differ between instances (network identity, paths,
@@ -153,6 +156,7 @@ const yamlSchema = z
     dataDir: z.string().optional(),
     sync: z.object({ jobs: z.array(z.unknown()).optional() }).optional(),
     backups: z.unknown().optional(),
+    companions: z.unknown().optional(),
   })
   .passthrough();
 
@@ -337,6 +341,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     syncJobs: fileCfg.sync?.jobs ?? [],
     backups: resolveBackups(backupsBase).config,
     backupsBase,
+    companions: loadCompanions(fileCfg.companions, env),
   };
 }
 

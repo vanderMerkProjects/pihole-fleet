@@ -6,6 +6,7 @@ import { Logo } from './components';
 import { type Instance, InstancesContext } from './instances';
 import { latestOnly } from './latest';
 import { Activity } from './pages/Activity';
+import { Companions } from './pages/Companions';
 import { Dashboard } from './pages/Dashboard';
 import { DnsRecords } from './pages/DnsRecords';
 import { EntriesPage } from './pages/Entries';
@@ -29,6 +30,8 @@ export function App() {
   // an action with the default selection would mean "all instances" while
   // the user can't see which those are.
   const [inventoryLoaded, setInventoryLoaded] = useState(false);
+  // Unbound/dnsdist endpoints are configured: show their page.
+  const [hasCompanions, setHasCompanions] = useState(false);
   const navigate = useNavigate();
   const location = useLocation();
 
@@ -41,9 +44,13 @@ export function App() {
   const loadInventory = useCallback(async () => {
     const latest = startInventory();
     try {
-      const list = await getJson<Instance[]>('/api/instances');
+      const [list, features] = await Promise.all([
+        getJson<Instance[]>('/api/instances'),
+        getJson<{ companions: boolean }>('/api/features').catch(() => null),
+      ]);
       if (!latest()) return;
       setInstances(list);
+      setHasCompanions(features?.companions ?? false);
       setInventoryError(null);
       setInventoryLoaded(true);
     } catch (e) {
@@ -132,6 +139,7 @@ export function App() {
             <NavLink to="/" end>
               Dashboard
             </NavLink>
+            {hasCompanions && <NavLink to="/companions">Unbound &amp; dnsdist</NavLink>}
             <div className="nav-section">Lists</div>
             <NavLink to="/domains">Allow / deny</NavLink>
             <NavLink to="/lists">Adlists</NavLink>
@@ -189,6 +197,7 @@ export function App() {
           {inventoryLoaded && instances.length > 0 && !adminPage && (
           <Routes>
             <Route path="/" element={<Dashboard />} />
+            <Route path="/companions" element={<Companions />} />
             {/* Keyed by kind so filters and selection reset when switching pages. */}
             <Route path="/domains" element={<EntriesPage key="domains" kind="domains" />} />
             <Route path="/lists" element={<EntriesPage key="lists" kind="lists" />} />

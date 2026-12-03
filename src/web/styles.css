@@ -808,3 +808,58 @@ ul.plain {
 ul.plain li {
   padding: 0.2rem 0;
 }
+
+/* Unbound & dnsdist */
+.card.companion {
+  margin-bottom: 0.8rem;
+}
+.card.companion.down {
+  border-color: var(--bad);
+}
+.card.companion h2 {
+  margin: 0;
+}
+.companion-stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+  gap: 0.6rem 1rem;
+  margin: 0.6rem 0 0;
+}
+.companion-stats dd {
+  font-size: 1.15rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.companion-charts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 1rem;
+}
+.line-chart svg {
+  width: 100%;
+  height: 80px;
+  display: block;
+  border-bottom: 1px solid var(--border);
+}
+.line-chart polyline {
+  fill: none;
+  stroke-width: 1.6;
+  vector-effect: non-scaling-stroke;
+}
+.line-chart .s0 {
+  stroke: var(--s0);
+  fill: var(--s0);
+}
+.line-chart .s1 {
+  stroke: var(--s1);
+  fill: var(--s1);
+}
+.line-chart .s2 {
+  stroke: var(--s2);
+  fill: var(--s2);
+}
+.line-chart polyline.s0,
+.line-chart polyline.s1,
+.line-chart polyline.s2 {
+  fill: none;
+}

@@ -22,6 +22,8 @@ import { syncRouter } from './routes/sync.js';
 import { SyncModule } from './sync/index.js';
 import { BackupService } from './backups/service.js';
 import { backupsRouter } from './routes/backups.js';
+import { CompanionMonitor } from './companions/monitor.js';
+import { companionsRouter } from './routes/companions.js';
 
 export interface AppOptions {
   cfJwks?: JWTVerifyGetKey;
@@ -31,6 +33,8 @@ export interface AppOptions {
   // The Sign-in and Instances pages; without it those routes don't exist.
   admin?: AdminApi;
   oidcTest?: OidcTestHooks;
+  // Kept across rebuilds, so the stats history survives settings changes.
+  companions?: CompanionMonitor;
 }
 
 export interface BuiltApp {
@@ -38,6 +42,7 @@ export interface BuiltApp {
   fleet: Fleet;
   sync: SyncModule;
   backups: BackupService;
+  companions: CompanionMonitor;
   auth(): Auth;
   // Switches to a new sign-in configuration (same sessions) without
   // touching the fleet, sync or backups.
@@ -71,6 +76,8 @@ export function createApp(cfg: AppConfig, opts: AppOptions = {}): BuiltApp {
   const backups = new BackupService(cfg.backups, fleet, ctx.audit);
   backups.start();
   const sync = new SyncModule(cfg, fleet, ctx.audit, backups);
+  const companions = opts.companions ?? new CompanionMonitor(cfg.companions);
+  companions.start();
 
   const app = express();
   app.disable('x-powered-by');
@@ -95,12 +102,17 @@ export function createApp(cfg: AppConfig, opts: AppOptions = {}): BuiltApp {
     res.set('Cache-Control', 'no-store');
     next();
   });
+  // Optional parts that are set up, so the app shows their pages.
+  api.get('/features', (_req, res) => {
+    res.json({ companions: companions.configured });
+  });
   api.use(overviewRouter(ctx));
   api.use(entriesRouter(ctx));
   api.use(dnsRouter(ctx));
   api.use(settingsRouter(ctx));
   api.use(syncRouter(ctx, sync));
   api.use(backupsRouter(ctx, backups));
+  api.use(companionsRouter(companions));
   if (opts.admin) api.use(adminRouter(opts.admin));
   api.use((_req, res) => {
     res.status(404).json({ error: 'Not found' });
@@ -115,6 +127,7 @@ export function createApp(cfg: AppConfig, opts: AppOptions = {}): BuiltApp {
     fleet,
     sync,
     backups,
+    companions,
     auth: () => current.auth,
     replaceAuth(next: AppConfig) {
       const old = current.auth;
