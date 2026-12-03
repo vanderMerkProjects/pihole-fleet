@@ -12,6 +12,7 @@ import type {
 } from '../../shared/types.js';
 import { getJson, postJson, sendJson } from '../api';
 import { ErrorBox, InstancePicker, Modal, type Selection, useBusy } from '../components';
+import { useInstances } from '../instances';
 
 const kindLabel = (k: CompanionKind) => (k === 'unbound' ? 'Unbound' : 'dnsdist');
 
@@ -356,6 +357,10 @@ function EndpointForm({
   const [name, setName] = useState(existing?.name ?? '');
   const [kind, setKind] = useState<CompanionKind>(existing?.kind ?? 'unbound');
   const [instances, setInstances] = useState<Selection>(existing?.instances.length ? existing.instances : null);
+  // Pi-holes that were removed since are left out (the picker doesn't show
+  // them either); none left means choosing again, not "all".
+  const known = useInstances().map((i) => i.name);
+  const chosen = instances === null ? null : instances.filter((n) => known.includes(n));
   const [read, setRead] = useState<'scrape' | 'prometheus'>(f?.type ?? 'scrape');
   const scrape = f?.type === 'scrape' ? f : null;
   const [target, setTarget] = useState(() => targetState(scrape));
@@ -366,7 +371,7 @@ function EndpointForm({
   const input = (): CompanionEndpointInput => ({
     name,
     kind,
-    instances: instances ?? [],
+    instances: chosen ?? [],
     source:
       read === 'scrape'
         ? { type: 'scrape', ...targetInput(target) }
@@ -462,7 +467,7 @@ function EndpointForm({
           <button type="button" disabled={busy} onClick={() => void test()}>
             Test
           </button>
-          <button type="submit" className="primary" disabled={busy || instances?.length === 0}>
+          <button type="submit" className="primary" disabled={busy || chosen?.length === 0}>
             {busy ? 'Checking…' : 'Save'}
           </button>
         </div>

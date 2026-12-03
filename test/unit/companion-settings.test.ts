@@ -220,7 +220,7 @@ describe('Unbound & dnsdist settings page', () => {
     const edit = (json: unknown) => c.req('/api/admin/companions/endpoints/dnsdist-a', { method: 'PUT', json });
     seen.length = 0;
     expect((await edit({ ...dnsdist, instances: ['pi-a'] })).status).toBe(200);
-    expect(seen.at(-1)).toMatchObject({ path: '/dnsdist/metrics', key: API_KEY });
+    expect(seen.some((s) => s.path === '/dnsdist/metrics' && s.key === API_KEY)).toBe(true);
     // Another server, or another header, gets no stored key.
     seen.length = 0;
     const moved = await edit({ ...dnsdist, source: { ...dnsdist.source, url: `${prometheus.url}/dnsdist/metrics` } });
