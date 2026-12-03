@@ -29,9 +29,10 @@ export function BackupSettings() {
     void load();
   }, [load]);
 
-  // After a save in an editor, only that editor closes: another may be open by now.
+  // A save in an editor closes that editor; other changes only reload, so an
+  // editor that is open keeps its draft.
   const changed = async (from?: BackupDestinationSettingsView | 'new') => {
-    setEditing((current) => (from === undefined || current === from ? null : current));
+    setEditing((current) => (from !== undefined && current === from ? null : current));
     setPolicySaved(false);
     await load();
   };
@@ -100,7 +101,7 @@ export function BackupSettings() {
                   <td className="nowrap">
                     {d.source === 'default' && (
                       <div className="row gap end">
-                        <button type="button" disabled={busy} onClick={() => void setBuiltIn(false)}>
+                        <button type="button" disabled={busy || editing !== null} onClick={() => void setBuiltIn(false)}>
                           Turn off
                         </button>
                       </div>
@@ -110,7 +111,7 @@ export function BackupSettings() {
                         <button type="button" disabled={editing !== null} onClick={() => { setEditing(d); }}>
                           Edit
                         </button>
-                        <button type="button" className="danger" disabled={busy} onClick={() => void remove(d.id)}>
+                        <button type="button" className="danger" disabled={busy || editing !== null} onClick={() => void remove(d.id)}>
                           Remove
                         </button>
                       </div>
@@ -133,7 +134,7 @@ export function BackupSettings() {
           <span className="muted small">
             The built-in <span className="mono">backups</span> folder in DATA_DIR is turned off.
           </span>
-          <button type="button" disabled={busy} onClick={() => void setBuiltIn(true)}>
+          <button type="button" disabled={busy || editing !== null} onClick={() => void setBuiltIn(true)}>
             Turn on
           </button>
         </div>
