@@ -7,7 +7,7 @@ every Pi-hole at once.
 The API lives under `/api/v1` and takes tokens only. A browser session doesn't work there,
 and a token doesn't work on the app's own pages. The **API docs** page in the app lists every
 route, with its scope, parameters and request body. The same description is available as an
-OpenAPI 3.1 document at `/api/v1/openapi.json`, for use with any OpenAPI tool.
+OpenAPI 3.1 document at `/api/v1/openapi.json` (with any valid token), for use with any OpenAPI tool.
 
 ```bash
 curl -H "Authorization: Bearer pft_…" https://fleet.example.com/api/v1/status
@@ -28,8 +28,8 @@ Each token has one or more scopes, and each route needs one of them:
 | `entries` | Add, change, enable, delete and sync allow/deny entries, adlists, groups, clients and local DNS records. |
 | `settings` | Apply Pi-hole setting changes across instances. |
 | `maintenance` | Restart DNS and update gravity. |
-| `sync` | Create, change, delete and run sync jobs. |
-| `backups` | Run, download, restore and delete backups, and download Teleporter exports. |
+| `sync` | Create, change, delete and run sync jobs. A job can copy lists and settings between Pi-holes, so this is write access. |
+| `backups` | Run, download, restore and delete backups, and download Teleporter exports. A restore overwrites a Pi-hole's configuration. |
 
 Scopes don't include each other: a token that turns blocking off and also reads the status
 needs both `blocking` and `read`.

@@ -20,11 +20,16 @@ export const API_SCOPE_INFO: readonly ApiScopeInfo[] = [
   { scope: 'entries', label: 'Lists and local DNS', description: 'Add, change, enable, delete and sync allow/deny entries, adlists, groups, clients and local DNS records.' },
   { scope: 'settings', label: 'Settings', description: 'Apply Pi-hole setting changes across instances.' },
   { scope: 'maintenance', label: 'Maintenance', description: 'Restart DNS and update gravity.' },
-  { scope: 'sync', label: 'Sync jobs', description: 'Create, change, delete and run sync jobs.' },
+  {
+    scope: 'sync',
+    label: 'Sync jobs',
+    description: 'Create, change, delete and run sync jobs. A job can copy lists and settings between Pi-holes, so this is write access.',
+  },
   {
     scope: 'backups',
     label: 'Backups',
-    description: 'Run, download, restore and delete backups, and download Teleporter exports. Exports and backups hold Pi-hole secrets.',
+    description:
+      'Run, download, restore and delete backups, and download Teleporter exports. Exports and backups hold Pi-hole secrets, and a restore overwrites the configuration of a Pi-hole.',
   },
 ];
 

@@ -206,7 +206,9 @@ function TokenForm({ names, onClose, onCreated }: { names: string[]; onClose: ()
 }
 
 function CreatedToken({ created, onClose }: { created: ApiTokenCreated; onClose: () => void }) {
-  const [copied, setCopied] = useState(false);
+  const [copied, setCopied] = useState<boolean | null>(null);
+  // Browsers offer the clipboard only on https (and localhost).
+  const canCopy = 'clipboard' in navigator && window.isSecureContext;
   const copy = async () => {
     try {
       await navigator.clipboard.writeText(created.token);
@@ -220,10 +222,13 @@ function CreatedToken({ created, onClose }: { created: ApiTokenCreated; onClose:
       <div className="form">
         <p>Copy the token now. It is not stored, so it can't be shown again.</p>
         <input className="mono" readOnly value={created.token} onFocus={(e) => { e.target.select(); }} aria-label="API token" />
+        {(!canCopy || copied === false) && <p className="small">Select the token and copy it with Ctrl+C (or ⌘C).</p>}
         <div className="row gap end">
-          <button type="button" onClick={() => void copy()}>
-            {copied ? 'Copied' : 'Copy'}
-          </button>
+          {canCopy && (
+            <button type="button" onClick={() => void copy()}>
+              {copied ? 'Copied' : 'Copy'}
+            </button>
+          )}
           <button type="button" className="primary" onClick={onClose}>
             Done
           </button>

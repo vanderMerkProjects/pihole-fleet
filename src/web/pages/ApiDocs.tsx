@@ -52,7 +52,8 @@ export function ApiDocs() {
     void load();
   }, [load]);
 
-  const server = doc?.servers[0]?.url ?? '/api/v1';
+  // This page's own address: BASE_URL may be unset (localhost) or another name.
+  const server = `${window.location.origin}/api/v1`;
   const ops: Op[] = doc
     ? Object.entries(doc.paths).flatMap(([path, methods]) => Object.entries(methods).map(([method, op]) => ({ method, path, op })))
     : [];
