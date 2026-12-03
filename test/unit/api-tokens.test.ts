@@ -251,6 +251,7 @@ describe('API tokens', () => {
     const all = await token('docs', [...API_SCOPES]);
     const reader = await token('docs-reader', ['read']);
     const res = await call('/openapi.json', reader);
+    expect((await call('/openapi.json', reader, { method: 'HEAD' })).status).toBe(200);
     expect(res.status).toBe(200);
     const doc = (await res.json()) as { paths: Record<string, Record<string, { 'x-scope': string; requestBody?: unknown }>> };
     expect(JSON.stringify(doc)).toEqual(JSON.stringify(await (await c.req('/api/openapi.json')).json()));

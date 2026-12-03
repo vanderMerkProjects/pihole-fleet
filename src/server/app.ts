@@ -204,7 +204,7 @@ function tokenGuard(tokens: TokenStore, registry: ApiRegistry) {
       return;
     }
     req.apiToken = checked.token;
-    if (req.method === 'GET' && req.path === '/openapi.json') {
+    if ((req.method === 'GET' || req.method === 'HEAD') && req.path === '/openapi.json') {
       next();
       return;
     }
