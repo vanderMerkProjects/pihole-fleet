@@ -132,6 +132,9 @@ describe('Unbound & dnsdist settings page', () => {
   let dataDir = '';
   let exporter: { server: Server; url: string };
   let prometheus: { server: Server; url: string };
+  let prometheus2: { server: Server; url: string };
+  // Holds Prometheus answers to stats queries (not to the server check) until released.
+  let hold: Promise<void> | null = null;
   // Requests the fake exporter and Prometheus got: path and credential headers.
   const seen: { at: 'exporter' | 'prometheus'; path: string; key: string | undefined; auth: string | undefined }[] = [];
 
@@ -155,7 +158,12 @@ describe('Unbound & dnsdist settings page', () => {
       }
     });
     // Answers every query with one series, for a bearer token.
-    prometheus = await listen((req, res) => {
+    const promHandler = (req: IncomingMessage, res: ServerResponse) => {
+      const held = hold && !(req.url ?? '').includes('vector') ? hold : null;
+      if (held) {
+        void held.then(() => { promHandler(Object.assign(req, { url: `${req.url ?? ''}&vector` }), res); });
+        return;
+      }
       seen.push({ at: 'prometheus', path: req.url ?? '', key: req.headers['x-api-key'] as string | undefined, auth: req.headers.authorization });
       if (req.headers.authorization !== `Bearer ${PROM_TOKEN}`) {
         res.writeHead(401).end();
@@ -164,7 +172,9 @@ describe('Unbound & dnsdist settings page', () => {
       res
         .writeHead(200, { 'content-type': 'application/json' })
         .end(JSON.stringify({ status: 'success', data: { resultType: 'vector', result: [{ metric: {}, value: [0, '1'] }] } }));
-    });
+    };
+    prometheus = await listen(promHandler);
+    prometheus2 = await listen(promHandler);
     dataDir = mkdtempSync(join(tmpdir(), 'pf-comp-'));
     app = await start({ DATA_DIR: dataDir, PIHOLE_INSTANCES: 'pi-a|http://127.0.0.1:9|pw' });
     c = new Client(app.url);
@@ -175,6 +185,7 @@ describe('Unbound & dnsdist settings page', () => {
     await app.close();
     exporter.server.close();
     prometheus.server.close();
+    prometheus2.server.close();
   });
 
   it('adds a direct endpoint after reading it, and shows the stats page', async () => {
@@ -283,6 +294,25 @@ describe('Unbound & dnsdist settings page', () => {
     expect((await c.req('/api/admin/companions/prometheus', { method: 'DELETE' })).status).toBe(200);
     expect((await view()).prometheus).toBeNull();
     expect(await (await c.req('/api/audit')).text()).not.toContain(PROM_TOKEN);
+  });
+
+  it('refuses an endpoint tested through a Prometheus server that was changed meanwhile', async () => {
+    const server = (url: string) => ({ url, auth: { type: 'header', header: 'Authorization', value: `Bearer ${PROM_TOKEN}` }, insecureTls: false });
+    expect((await c.req('/api/admin/companions/prometheus', { method: 'PUT', json: server(prometheus.url) })).status).toBe(200);
+    let release = () => undefined as void;
+    hold = new Promise<void>((r) => { release = r; });
+    const promEndpoint = { name: 'raced', kind: 'unbound', instances: [], source: { type: 'prometheus', labels: [['job', 'unbound']] } };
+    const adding = add(promEndpoint);
+    // Let the add's read start before the server changes.
+    await new Promise((r) => setTimeout(r, 100));
+    expect((await c.req('/api/admin/companions/prometheus', { method: 'PUT', json: server(prometheus2.url) })).status).toBe(200);
+    hold = null;
+    release();
+    const res = await adding;
+    expect(res.status).toBe(409);
+    expect(await error(res)).toMatch(/changed meanwhile/);
+    expect((await view()).endpoints.some((e) => e.name === 'raced')).toBe(false);
+    expect((await c.req('/api/admin/companions/prometheus', { method: 'DELETE' })).status).toBe(200);
   });
 
   it('keeps stored endpoints over a restart, and hides the stats page with the last one', async () => {

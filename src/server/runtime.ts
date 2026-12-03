@@ -839,13 +839,16 @@ export class Runtime implements AdminApi {
   // kind's metrics (a service that is down is fine). Returns the Prometheus
   // server it was read through, for a save to check it is still the same.
   private async probeCompanion(e: StoredCompanionEndpoint): Promise<string | null> {
-    if (e.source.type === 'prometheus' && !this.merged.cfg.companions.prometheus) throw new AdminError(400, 'Set the Prometheus server first');
+    // Taken before the read: the server may change while it runs.
+    const prometheus = this.merged.cfg.companions.prometheus;
+    const server = this.prometheusKey();
+    if (e.source.type === 'prometheus' && !prometheus) throw new AdminError(400, 'Set the Prometheus server first');
     const endpoint: CompanionEndpoint = storedEndpoint(e);
-    const monitor = new CompanionMonitor({ prometheus: this.merged.cfg.companions.prometheus, endpoints: [endpoint] });
+    const monitor = new CompanionMonitor({ prometheus, endpoints: [endpoint] });
     await monitor.scrapeAll();
     const view = (await monitor.list()).at(0);
     if (view?.state === 'error') throw new AdminError(400, `Could not read ${e.kind} stats with these settings: ${view.error ?? 'no answer'}`);
-    return this.prometheusKey();
+    return server;
   }
 
   async testCompanion(input: CompanionEndpointInput, name?: string): Promise<void> {
