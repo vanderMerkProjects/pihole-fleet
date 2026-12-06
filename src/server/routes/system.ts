@@ -1,6 +1,7 @@
 // Pi-hole's Settings → System screen (host, versions, metrics, flush
 // actions) and its list of active DHCP leases.
 
+import { isIP } from 'node:net';
 import express, { type Router } from 'express';
 import { z } from 'zod';
 import { setOwn } from '../../shared/safe.js';
@@ -82,7 +83,7 @@ export function systemRouter(ctx: Ctx, registry: ApiRegistry): Router {
   // Leases are per instance, so a deletion names exactly one instance.
   const deleteLeaseSchema = z.object({
     instance: z.string().min(1),
-    ip: z.union([z.ipv4(), z.ipv6()], { error: 'Must be an IPv4 or IPv6 address' }),
+    ip: z.string().refine((s) => isIP(s) !== 0, 'Must be an IPv4 or IPv6 address'),
   });
   api.post(
     '/dhcp/leases/delete',
