@@ -42,6 +42,10 @@ needs to be installed on the Pi-holes.
   messages), and blocking can be toggled on all instances.
 - **Diagnosis messages.** Pi-hole's diagnosis messages of every instance in one list, as on
   Pi-hole's own Tools → Pi-hole diagnosis page, each of which can be dismissed.
+- **System**, as on Pi-hole's Settings → System page, side by side for all instances: host,
+  CPU, load, memory, temperature, uptime, Pi-hole/FTL/web versions, DNS cache, DNS replies and
+  DHCP counters, with DNS restart and flushing the DNS log or network table.
+- **DHCP leases**: the active leases of every instance in one list, each of which can be deleted.
 - **Search lists.** Which allow/deny entries, regexes and adlists of each Pi-hole match a
   domain, as on Pi-hole's own Tools → Search Lists page, optionally as a partial match, with
   links to the matching entries. Other pages can link to it with `/search?domain=…`.
