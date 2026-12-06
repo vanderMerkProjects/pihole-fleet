@@ -48,6 +48,9 @@ needs to be installed on the Pi-holes.
   messages), and blocking can be toggled on all instances.
 - **Diagnosis messages.** Pi-hole's diagnosis messages of every instance in one list, as on
   Pi-hole's own Tools → Pi-hole diagnosis page, each of which can be dismissed.
+- **Search lists.** Which allow/deny entries, regexes and adlists of each Pi-hole match a
+  domain, as on Pi-hole's own Tools → Search Lists page, optionally as a partial match, with
+  links to the matching entries. Other pages can link to it with `/search?domain=…`.
 - **Query log.** The queries of all Pi-holes merged into one log, or of one Pi-hole on its own:
   - filters on domain, client, blocked or allowed, upstream, status and query type
     (Pi-hole's own filters, with `*` as a wildcard);
