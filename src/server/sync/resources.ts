@@ -4,9 +4,9 @@
 import { field } from '../../shared/safe.js';
 import type { DnsRecordEntry, SyncResource } from '../../shared/types.js';
 import { globMatch, parseCnameRecord, parseHostRecord } from '../fleet/diff.js';
-import { PiholeApiError, type PiholeClient } from '../pihole/client.js';
+import type { PiholeClient } from '../pihole/client.js';
 import { groupRecords, type Kind, kindDef, mergeRecords, readRecords, writeRecords } from '../routes/dns.js';
-import { type Adapter, adapters, applyOnInstance } from '../routes/entries.js';
+import { type Adapter, adapters, applyOnInstance, removeVerified } from '../routes/entries.js';
 
 export interface SyncItem {
   value: unknown;
@@ -45,27 +45,9 @@ function adapterHandler(id: SyncResource, path: string): ResourceHandler {
     },
     async apply(c, upserts, deletes) {
       if (upserts.length) await applyOnInstance(a, c, upserts as object[], true);
-      if (deletes.length) await removeVerified(a, c, deletes as object[], id === 'groups');
+      if (deletes.length) await removeVerified(a, c, deletes as object[]);
     },
   };
-}
-
-// Pi-hole's batch delete reports no per-item outcome (204 when anything was
-// deleted, 404 when nothing was), so read back and fail on whatever is still
-// there: a deletion that didn't happen must not count as synced.
-async function removeVerified(a: Adapter<object>, c: PiholeClient, deletes: object[], groups: boolean): Promise<void> {
-  try {
-    await a.remove(c, deletes);
-  } catch (err) {
-    if (!(err instanceof PiholeApiError && err.status === 404)) throw err;
-  }
-  const left = new Set((await a.read(c, await c.getGroups())).map((e) => a.keyOf(e)));
-  // Pi-hole's Default group can't be deleted and is never attempted.
-  const stuck = deletes.map((e) => a.keyOf(e)).filter((k) => left.has(k) && !(groups && k === 'Default'));
-  if (stuck.length) {
-    const more = stuck.length > 5 ? ` (+${stuck.length - 5} more)` : '';
-    throw new Error(`${stuck.length} ${a.label}(s) could not be deleted: ${stuck.slice(0, 5).join(', ')}${more}`);
-  }
 }
 
 function dnsHandler(id: SyncResource, kind: Kind): ResourceHandler {
