@@ -196,12 +196,22 @@ describe('PiholeClient diagnosis messages', () => {
 });
 
 describe('PiholeClient network', () => {
-  it('asks for more devices and addresses than FTL returns by default', async () => {
+  it('asks for more devices and addresses than FTL returns by default, plus one to see a cut-off', async () => {
     const c = make();
     devicesBody = { devices: [{ id: 3, hwaddr: 'aa:bb:cc:dd:ee:ff', ips: [] }] };
     networkQueries.length = 0;
-    await expect(c.getNetworkDevices()).resolves.toMatchObject([{ id: 3, hwaddr: 'aa:bb:cc:dd:ee:ff' }]);
-    expect(networkQueries).toEqual([{ max_devices: '999', max_addresses: '25' }]);
+    await expect(c.getNetworkDevices()).resolves.toMatchObject({ devices: [{ id: 3, hwaddr: 'aa:bb:cc:dd:ee:ff' }], more: false });
+    expect(networkQueries).toEqual([{ max_devices: '1000', max_addresses: '26' }]);
+    await c.logout();
+  });
+
+  it('reports more devices only when Pi-hole has more than are kept', async () => {
+    const c = make();
+    devicesBody = { devices: [1, 2, 3].map((id) => ({ id, ips: [] })) };
+    await expect(c.getNetworkDevices(3)).resolves.toMatchObject({ more: false });
+    const two = await c.getNetworkDevices(2);
+    expect(two.more).toBe(true);
+    expect(two.devices.map((d) => d.id)).toEqual([1, 2]);
     await c.logout();
   });
 

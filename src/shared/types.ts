@@ -73,7 +73,7 @@ export interface PiNetworkDevice {
   firstSeen: number;
   lastQuery: number;
   numQueries: number;
-  // Most recently seen first, as many as were asked for.
+  // Most recently seen first, at most as many as were asked for.
   ips: { ip: string; name: string | null; lastSeen: number }[];
   // True when the device has more addresses than were asked for.
   ipsTruncated: boolean;
@@ -87,8 +87,7 @@ export interface NetworkDevices {
   instances: string[];
   // Most recently active first, all instances together.
   devices: NetworkDevice[];
-  // Instances that answered with as many devices as were asked for, so
-  // there may be more.
+  // Instances that have more devices than are shown.
   truncated: string[];
   // Instances whose network table could not be read.
   errors: Record<string, string>;
@@ -103,6 +102,9 @@ export interface PiByteCount {
 export interface PiInterfaceAddress {
   family: string;
   address: string;
+  // This host's own address, when it differs from `address` (on a
+  // point-to-point link `address` is the peer).
+  local: string | null;
   prefixlen: number | null;
   // e.g. "private", "global (GUA)", "link-local (LL)"
   addressType: string | null;

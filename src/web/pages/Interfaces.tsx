@@ -56,6 +56,7 @@ export function Interfaces() {
         </button>
       </header>
       <ErrorBox error={error} />
+      {!data && busy && <div className="muted top-gap">Loading…</div>}
       {data && <InstanceErrors errors={data.errors} />}
       {data?.hosts.map((h) => <HostInterfaces key={h.instance} instance={h.instance} info={h} />)}
     </>
@@ -135,6 +136,11 @@ function HostInterfaces({ instance, info }: { instance: string; info: PiNetworkI
                           {a.address}
                           {a.prefixlen !== null && `/${String(a.prefixlen)}`}
                         </span>
+                        {a.local && (
+                          <span className="muted small">
+                            {' '}local <span className="mono">{a.local}</span>
+                          </span>
+                        )}
                         <span className="muted small">
                           {' '}
                           {[family(a.family), a.addressType].filter(Boolean).join(', ')}

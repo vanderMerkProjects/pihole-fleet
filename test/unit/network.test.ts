@@ -70,10 +70,17 @@ describe('parseNetworkDevices', () => {
     ]);
   });
 
-  it('flags a device that has as many addresses as were asked for', () => {
-    const [lo, eth] = parseNetworkDevices(devicesBody, fail, 2);
+  it('flags and trims a device with more addresses than are kept', () => {
+    const [lo, eth] = parseNetworkDevices(devicesBody, fail, 1);
+    expect(lo?.ips.map((a) => a.ip)).toEqual(['127.0.0.1']);
     expect(lo?.ipsTruncated).toBe(true);
     expect(eth?.ipsTruncated).toBe(false);
+  });
+
+  it('does not flag a device with exactly as many addresses as are kept', () => {
+    const [lo] = parseNetworkDevices(devicesBody, fail, 2);
+    expect(lo?.ips).toHaveLength(2);
+    expect(lo?.ipsTruncated).toBe(false);
   });
 });
 
@@ -135,7 +142,7 @@ describe('parseNetworkInfo', () => {
           hwaddr: 'ee:a4:b9:a4:70:98',
           flags: ['up', 'broadcast', 'running', 'multicast', 'lower_up'],
           addresses: [
-            { family: 'inet', address: '172.19.0.2', prefixlen: 16, addressType: 'private', scope: 'universe', flags: ['permanent'] },
+            { family: 'inet', address: '172.19.0.2', local: null, prefixlen: 16, addressType: 'private', scope: 'universe', flags: ['permanent'] },
           ],
           stats: {
             rxBytes: { value: 970.1083984375, unit: 'k' },
@@ -162,6 +169,12 @@ describe('parseNetworkInfo', () => {
         },
       ],
     });
+  });
+
+  it("keeps this host's address on a point-to-point link, where address is the peer", () => {
+    const tun = { name: 'tun0', addresses: [{ family: 'inet', address: '10.0.0.1', local: '10.0.0.2', prefixlen: 32 }] };
+    const info = parseNetworkInfo({ gateway: [], interfaces: [tun] }, fail);
+    expect(info.interfaces[0]?.addresses).toMatchObject([{ address: '10.0.0.1', local: '10.0.0.2' }]);
   });
 
   it('reads no default gateway as an empty list', () => {

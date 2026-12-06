@@ -5,7 +5,6 @@ import { z } from 'zod';
 import { setOwn } from '../../shared/safe.js';
 import type { NetworkDevice, NetworkDevices, NetworkInterfaces } from '../../shared/types.js';
 import { type ApiRegistry, documented } from '../api/registry.js';
-import { NETWORK_MAX_DEVICES } from '../pihole/client.js';
 import { checkInstances, type Ctx, parseBody, userOf, wrap } from './context.js';
 
 export function networkRouter(ctx: Ctx, registry: ApiRegistry): Router {
@@ -25,8 +24,8 @@ export function networkRouter(ctx: Ctx, registry: ApiRegistry): Router {
           setOwn(errors, x.instance, x.error);
           continue;
         }
-        devices.push(...x.data.map((d) => ({ ...d, instance: x.instance })));
-        if (x.data.length >= NETWORK_MAX_DEVICES) truncated.push(x.instance);
+        devices.push(...x.data.devices.map((d) => ({ ...d, instance: x.instance })));
+        if (x.data.more) truncated.push(x.instance);
       }
       devices.sort(
         (a, b) => b.lastQuery - a.lastQuery || b.firstSeen - a.firstSeen || a.instance.localeCompare(b.instance) || a.id - b.id

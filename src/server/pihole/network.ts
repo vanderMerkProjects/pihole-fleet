@@ -25,8 +25,8 @@ const str = (v: unknown): string | null => (typeof v === 'string' ? v : null);
 const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
 const strings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []);
 
-// `maxAddresses` is the max_addresses the request asked for: a device that
-// reaches it may have more addresses than were returned.
+// Keeps at most `maxAddresses` addresses per device. Ask Pi-hole for one more
+// than that: a device that answers with more has addresses that are cut off.
 export function parseNetworkDevices(body: unknown, fail: Fail, maxAddresses = Infinity): PiNetworkDevice[] {
   const list = obj(body).devices;
   if (!Array.isArray(list)) return fail('no devices list');
@@ -43,14 +43,14 @@ export function parseNetworkDevices(body: unknown, fail: Fail, maxAddresses = In
       firstSeen: num(o.firstSeen) ?? 0,
       lastQuery: num(o.lastQuery) ?? 0,
       numQueries: num(o.numQueries) ?? 0,
-      ips: rawIps.flatMap((x) => {
+      ips: rawIps.slice(0, maxAddresses).flatMap((x) => {
         const a = obj(x);
         const ip = str(a.ip);
         if (!ip) return [];
         const name = str(a.name);
         return [{ ip, name: name || null, lastSeen: num(a.lastSeen) ?? 0 }];
       }),
-      ipsTruncated: rawIps.length >= maxAddresses,
+      ipsTruncated: rawIps.length > maxAddresses,
     };
   });
 }
@@ -78,12 +78,16 @@ function parseStats(v: unknown): PiInterfaceStats | null {
 
 function parseAddress(v: unknown): PiInterfaceAddress[] {
   const a = obj(v);
-  const address = str(a.address) ?? str(a.local);
+  // On a point-to-point link `address` is the peer and `local` this host;
+  // elsewhere they are the same.
+  const local = str(a.local);
+  const address = str(a.address) ?? local;
   if (!address) return [];
   return [
     {
       family: str(a.family) ?? '',
       address,
+      local: local && local !== address ? local : null,
       prefixlen: num(a.prefixlen),
       addressType: str(a.address_type) ?? str(a.local_type),
       scope: str(a.scope),

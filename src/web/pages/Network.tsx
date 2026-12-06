@@ -77,6 +77,7 @@ export function Network() {
       </header>
       <ErrorBox error={error} />
       {failed && <ResultsPanel title="Delete device" results={failed} onClose={() => { setFailed(null); }} />}
+      {!data && busy && <div className="muted top-gap">Loading…</div>}
       {data && <InstanceErrors errors={data.errors} />}
       {data && data.truncated.length > 0 && (
         <div className="note">
