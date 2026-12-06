@@ -20,6 +20,7 @@
   --s3: #2aa198;
   --s4: #c0478c;
   --s5: #8a9a2b;
+  --other: #a7b2ae;
   --radius: 8px;
   --mono: ui-monospace, 'Cascadia Code', 'SF Mono', Menlo, Consolas, monospace;
   font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
@@ -37,6 +38,7 @@
     --border: #2c3634;
     --accent: #3aa688;
     --accent-text: #08110e;
+    --other: #56635e;
     --ok-bg: #16302a;
     --warn-bg: #3a2e16;
     --bad-bg: #3b1d1a;
@@ -249,6 +251,11 @@ a {
 }
 .pre {
   white-space: pre-wrap;
+}
+.plain-list {
+  list-style: none;
+  margin: 0.4rem 0 0;
+  padding: 0;
 }
 .warn-text {
   color: var(--warn);
@@ -820,9 +827,16 @@ td.new {
   fill: var(--s5);
   background: var(--s5);
 }
+.chart .other,
+.legend .other {
+  fill: var(--other);
+  background: var(--other);
+}
 .legend {
   display: inline-flex;
-  gap: 0.9rem;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.3rem 0.9rem;
 }
 .legend i {
   display: inline-block;
@@ -986,6 +1000,10 @@ ul.plain li {
 .query-filters select {
   max-width: 16rem;
 }
+.query-range {
+  margin-top: -0.4rem;
+  margin-bottom: 0.8rem;
+}
 table.query-log tr.blocked td:first-child {
   box-shadow: inset 3px 0 0 var(--blocked);
 }
@@ -1059,4 +1077,42 @@ pre.code {
 }
 .api-op .method.delete {
   color: var(--bad);
+}
+
+/* Tail log files */
+.tail-log {
+  height: calc(100vh - 13rem);
+  min-height: 240px;
+  overflow: auto;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 0.6rem;
+  font-family: var(--mono);
+  font-size: 0.78rem;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.tail-log .time {
+  color: var(--muted);
+  margin-right: 0.6rem;
+}
+.tail-log .prio {
+  font-weight: 600;
+  margin-right: 0.6rem;
+}
+.tail-log .bad {
+  color: var(--bad);
+}
+.tail-log .warn {
+  color: var(--warn);
+}
+.tail-log .debug {
+  color: var(--muted);
+}
+.tail-log .note {
+  color: var(--muted);
+  font-style: italic;
+  margin: 0.2rem 0;
 }

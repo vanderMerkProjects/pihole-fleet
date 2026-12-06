@@ -4,30 +4,54 @@ import express, { type Router } from 'express';
 import { z } from 'zod';
 import { own, setOwn } from '../../shared/safe.js';
 import type { CombinedStats, DiagnosisMessage, DiagnosisMessages, InstanceStatus } from '../../shared/types.js';
+import { TtlCache } from '../fleet/cache.js';
 import { errorResult } from '../fleet/fleet.js';
 import { readGravityOutput } from '../pihole/gravity.js';
 import {
+  CLIENT_ACTIVITY_STEP,
   clientKeyOf,
   clientLabelOf,
   domainKeyOf,
+  mergeClientActivity,
   mergeCounts,
   mergeHistory,
+  mergeQueryTypes,
   mergeTotals,
   normalizeSummary,
+  parseClientHistory,
+  parseQueryTypes,
   RANGES,
   upstreamKeyOf,
   upstreamLabelOf,
   type NormalizedSummary,
+  type ParsedClientHistory,
 } from '../fleet/stats.js';
 import { type ApiRegistry, documented } from '../api/registry.js';
 import { checkInstances, type Ctx, instancesSchema, parseBody, userOf, wrap } from './context.js';
 
 type Raw = Record<string, unknown>;
 
+// Clients drawn separately in the client activity chart (one per series colour).
+const CLIENT_ACTIVITY_SERIES = 6;
+
+// How long an instance's long-term client history is reused. It is the
+// largest read of the dashboard (every client in every 10-minute slot of up to
+// 90 days) and changes little between refreshes; the live range is not cached.
+const CLIENT_HISTORY_TTL_MS = 5 * 60_000;
+
+type Settled<T> = { value: T } | { error: string };
+const settle = <T>(p: Promise<T>): Promise<Settled<T>> =>
+  p.then(
+    (value) => ({ value }),
+    (err: unknown) => ({ error: err instanceof Error ? err.message : String(err) })
+  );
+
 
 export function overviewRouter(ctx: Ctx, registry: ApiRegistry): Router {
   const r = express.Router();
   const api = documented(r, registry, 'Overview');
+  // Lives as long as this fleet: a change to the instances builds a new one.
+  const clientHistoryCache = new TtlCache<ParsedClientHistory>(CLIENT_HISTORY_TTL_MS);
 
   api.get('/instances', { scope: 'read', summary: 'List the Pi-hole instances' }, (_req, res) => {
     res.json(ctx.fleet.list());
@@ -67,7 +91,7 @@ export function overviewRouter(ctx: Ctx, registry: ApiRegistry): Router {
     '/stats',
     {
       scope: 'read',
-      summary: 'Combined stats: totals, top domains, blocked domains, clients, upstreams and history',
+      summary: 'Combined stats: totals, top domains, blocked domains, clients, upstreams, query types, history and client activity',
       query: [
         { name: 'range', description: 'Time range, as on the dashboard (for example 24h). Default 24h.' },
         { name: 'count', description: 'Entries per top list, 1 to 50. Default 10.' },
@@ -86,25 +110,66 @@ export function overviewRouter(ctx: Ctx, registry: ApiRegistry): Router {
     const window = span ? { from: now - span, until: now } : undefined;
 
     const results = await ctx.fleet.runAll(async (c) => {
-      const [summary, topDomains, topBlocked, topClients, upstreams, history] = await Promise.all([
+      const [summary, topDomains, topBlocked, topClients, upstreams, history, clientHistory, queryTypes] = await Promise.all([
         window ? c.getDatabaseSummary(window.from, window.until) : c.getSummary(),
         c.getTopDomains(depth, false, window),
         c.getTopDomains(depth, true, window),
         c.getTopClients(depth, false, window),
         c.getUpstreams(window),
         c.getHistory(window),
+        // Parsed here, so a response without its list is an error for this
+        // instance. These two fail on their own: the instance's other stats
+        // are still shown.
+        settle(
+          window
+            ? clientHistoryCache.get(`${range}:${c.name}`, () => c.getClientHistory(window).then(parseClientHistory))
+            : c.getClientHistory().then(parseClientHistory)
+        ),
+        settle(c.getQueryTypes(window).then(parseQueryTypes)),
       ]);
-      return { summary, topDomains, topBlocked, topClients, upstreams, history };
+      return {
+        summary,
+        topDomains,
+        topBlocked,
+        topClients,
+        upstreams,
+        history,
+        clientHistory,
+        queryTypes,
+      };
     });
 
-    type Data = { summary: Raw; topDomains: Raw; topBlocked: Raw; topClients: Raw; upstreams: Raw; history: Raw };
+    type Data = {
+      summary: Raw;
+      topDomains: Raw;
+      topBlocked: Raw;
+      topClients: Raw;
+      upstreams: Raw;
+      history: Raw;
+      clientHistory: Settled<ParsedClientHistory>;
+      queryTypes: Settled<Map<string, number>>;
+    };
     const ok: [string, Data][] = [];
     const errors: Record<string, string> = {};
     for (const x of results) {
       if (x.ok) ok.push([x.instance, x.data]);
       else setOwn(errors, x.instance, x.error);
     }
-    const pick = (select: (d: Data) => Raw) => Object.fromEntries(ok.map(([i, d]) => [i, select(d)]));
+    const pick = <T>(select: (d: Data) => T): Record<string, T> => Object.fromEntries(ok.map(([i, d]) => [i, select(d)]));
+    const step = own(CLIENT_ACTIVITY_STEP, range);
+    // Splits one chart's per-instance results into data and errors.
+    const part = <T>(select: (d: Data) => Settled<T>) => {
+      const data: Record<string, T> = {};
+      const failed: Record<string, string> = {};
+      for (const [i, d] of ok) {
+        const s = select(d);
+        if ('value' in s) setOwn(data, i, s.value);
+        else setOwn(failed, i, s.error);
+      }
+      return { data, failed };
+    };
+    const clientHistory = part((d) => d.clientHistory);
+    const queryTypes = part((d) => d.queryTypes);
 
     const summaries: Record<string, NormalizedSummary> = Object.fromEntries(
       Object.entries(pick((d) => d.summary)).map(([i, s]) => [i, normalizeSummary(s)])
@@ -120,6 +185,11 @@ export function overviewRouter(ctx: Ctx, registry: ApiRegistry): Router {
       topClients: mergeCounts(pick((d) => d.topClients), 'clients', clientKeyOf, clientLabelOf, count),
       upstreams: mergeCounts(pick((d) => d.upstreams), 'upstreams', upstreamKeyOf, upstreamLabelOf, 20),
       history: mergeHistory(pick((d) => d.history)),
+      clientActivity: {
+        ...mergeClientActivity(clientHistory.data, CLIENT_ACTIVITY_SERIES, window && step ? { ...window, step } : undefined),
+        errors: clientHistory.failed,
+      },
+      queryTypes: { types: mergeQueryTypes(queryTypes.data), errors: queryTypes.failed },
     };
     res.json(body);
   }));
