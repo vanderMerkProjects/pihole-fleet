@@ -15,6 +15,8 @@ import type {
   PiGroup,
   PiList,
   PiMessage,
+  PiNetworkDevice,
+  PiNetworkInfo,
   PiSearch,
   PiSearchDomain,
   PiSearchGravity,
@@ -22,6 +24,8 @@ import type {
   DomainType,
   ListType,
 } from '../../shared/types.js';
+import { parseNetworkDevices, parseNetworkInfo } from './network.js';
+
 import type { DhcpLease, InstanceSystem } from '../../shared/system.js';
 import {
   BadResponseError,
@@ -34,6 +38,9 @@ import {
   parseSystem,
   parseVersions,
 } from './system.js';
+
+const NETWORK_MAX_DEVICES = 999;
+const NETWORK_MAX_ADDRESSES = 25;
 
 export class PiholeApiError extends Error {
   constructor(
@@ -518,6 +525,40 @@ export class PiholeClient {
       throw err;
     }
   }
+  // ── Network ───────────────────────────────────────────────────────────────
+
+  private badResponse = (what: string): never => {
+    throw new PiholeApiError(`Unexpected response from ${this.name}: ${what}`, 502, 'bad_response');
+  };
+
+  // The devices Pi-hole has seen (its network table), most recently active
+  // first. FTL returns only 10 devices with 3 addresses each unless asked for
+  // more; these are the limits Pi-hole's own Network page uses. One more of
+  // each is asked for, to tell whether anything was cut off (`more`).
+  async getNetworkDevices(maxDevices = NETWORK_MAX_DEVICES): Promise<{ devices: PiNetworkDevice[]; more: boolean }> {
+    const r = await this.get<unknown>('/network/devices', {
+      max_devices: maxDevices + 1,
+      max_addresses: NETWORK_MAX_ADDRESSES + 1,
+    });
+    const devices = parseNetworkDevices(r, this.badResponse, NETWORK_MAX_ADDRESSES);
+    return { devices: devices.slice(0, maxDevices), more: devices.length > maxDevices };
+  }
+  // Returns false when there was no such device (already deleted).
+  async deleteNetworkDevice(id: number): Promise<boolean> {
+    try {
+      await this.request('DELETE', `/network/devices/${id}`);
+      return true;
+    } catch (err) {
+      if (err instanceof PiholeApiError && err.status === 404) return false;
+      throw err;
+    }
+  }
+  // Default gateway and interfaces (addresses, link state, traffic counters).
+  async getNetworkInfo(): Promise<PiNetworkInfo> {
+    const r = await this.get<unknown>('/network/gateway', { detailed: true });
+    return parseNetworkInfo(r, this.badResponse);
+  }
+
   // Pi-hole's Search Lists: the allow/deny entries, regexes and adlists that
   // match a domain. `limit` is Pi-hole's N, applied to each kind of match.
   // A partial search scans the whole gravity table, hence the longer timeout.

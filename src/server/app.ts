@@ -25,6 +25,7 @@ import { backupsRouter } from './routes/backups.js';
 import { CompanionMonitor } from './companions/monitor.js';
 import { companionsRouter } from './routes/companions.js';
 import { queriesRouter } from './routes/queries.js';
+import { networkRouter } from './routes/network.js';
 import { systemRouter } from './routes/system.js';
 import { searchRouter } from './routes/search.js';
 import { ApiRegistry, documented } from './api/registry.js';
@@ -123,6 +124,7 @@ export function createApp(cfg: AppConfig, opts: AppOptions = {}): BuiltApp {
     entriesRouter(ctx, registry),
     dnsRouter(ctx, registry),
     queriesRouter(ctx, registry),
+    networkRouter(ctx, registry),
     systemRouter(ctx, registry),
     searchRouter(ctx, registry),
     settingsRouter(ctx, registry),

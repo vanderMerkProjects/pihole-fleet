@@ -12,6 +12,12 @@ let validSid = '';
 // What GET /api/info/messages answers, and the message ids DELETE finds.
 let messagesBody: unknown = {};
 const messageIds = new Set<number>();
+// What the network endpoints answer, the device ids DELETE finds, and the
+// query strings they were asked with.
+let devicesBody: unknown = {};
+let gatewayBody: unknown = {};
+const deviceIds = new Set<number>();
+const networkQueries: Record<string, unknown>[] = [];
 
 beforeAll(async () => {
   const app = express();
@@ -48,6 +54,18 @@ beforeAll(async () => {
   app.delete('/api/info/messages/:id', (req, res) => {
     if (messageIds.delete(Number(req.params.id))) res.status(204).end();
     else res.status(404).json({ took: 0.001 });
+  });
+  app.get('/api/network/devices', (req, res) => {
+    networkQueries.push({ ...req.query });
+    res.json(devicesBody);
+  });
+  app.delete('/api/network/devices/:id', (req, res) => {
+    if (deviceIds.delete(Number(req.params.id))) res.status(204).end();
+    else res.status(404).json({ took: 0.001 });
+  });
+  app.get('/api/network/gateway', (req, res) => {
+    networkQueries.push({ ...req.query });
+    res.json(gatewayBody);
   });
   app.get('/api/html-error', (_req, res) => {
     res.status(502).type('text/html').send('<html>Bad gateway</html>');
@@ -173,6 +191,53 @@ describe('PiholeClient diagnosis messages', () => {
     const c = make();
     await expect(c.deleteMessage(7)).resolves.toBe(true);
     await expect(c.deleteMessage(7)).resolves.toBe(false);
+    await c.logout();
+  });
+});
+
+describe('PiholeClient network', () => {
+  it('asks for more devices and addresses than FTL returns by default, plus one to see a cut-off', async () => {
+    const c = make();
+    devicesBody = { devices: [{ id: 3, hwaddr: 'aa:bb:cc:dd:ee:ff', ips: [] }] };
+    networkQueries.length = 0;
+    await expect(c.getNetworkDevices()).resolves.toMatchObject({ devices: [{ id: 3, hwaddr: 'aa:bb:cc:dd:ee:ff' }], more: false });
+    expect(networkQueries).toEqual([{ max_devices: '1000', max_addresses: '26' }]);
+    await c.logout();
+  });
+
+  it('reports more devices only when Pi-hole has more than are kept', async () => {
+    const c = make();
+    devicesBody = { devices: [1, 2, 3].map((id) => ({ id, ips: [] })) };
+    await expect(c.getNetworkDevices(3)).resolves.toMatchObject({ more: false });
+    const two = await c.getNetworkDevices(2);
+    expect(two.more).toBe(true);
+    expect(two.devices.map((d) => d.id)).toEqual([1, 2]);
+    await c.logout();
+  });
+
+  it('reports a missing devices list as a bad response', async () => {
+    const c = make();
+    devicesBody = { took: 0.001 };
+    await expect(c.getNetworkDevices()).rejects.toMatchObject({ key: 'bad_response', status: 502 });
+    await c.logout();
+  });
+
+  it('reads the gateway and interfaces from the detailed gateway answer', async () => {
+    const c = make();
+    gatewayBody = { gateway: [], interfaces: [{ name: 'eth0' }] };
+    networkQueries.length = 0;
+    await expect(c.getNetworkInfo()).resolves.toMatchObject({ gateway: [], interfaces: [{ name: 'eth0' }] });
+    expect(networkQueries).toEqual([{ detailed: 'true' }]);
+    gatewayBody = { gateway: [] };
+    await expect(c.getNetworkInfo()).rejects.toMatchObject({ key: 'bad_response' });
+    await c.logout();
+  });
+
+  it('deletes a device and reports an unknown one as not deleted', async () => {
+    const c = make();
+    deviceIds.add(5);
+    await expect(c.deleteNetworkDevice(5)).resolves.toBe(true);
+    await expect(c.deleteNetworkDevice(5)).resolves.toBe(false);
     await c.logout();
   });
 });

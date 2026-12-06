@@ -42,6 +42,10 @@ needs to be installed on the Pi-holes.
   messages), and blocking can be toggled on all instances.
 - **Diagnosis messages.** Pi-hole's diagnosis messages of every instance in one list, as on
   Pi-hole's own Tools → Pi-hole diagnosis page, each of which can be dismissed.
+- **Network and interfaces.** As on Pi-hole's Tools → Network and Tools → Interfaces pages:
+  - the devices each Pi-hole has seen (hardware address, vendor, IP addresses and names, first
+    seen, last query, number of queries) in one table, each of which can be deleted;
+  - per Pi-hole, its default gateway and interfaces with addresses, link state and traffic.
 - **System**, as on Pi-hole's Settings → System page, side by side for all instances: host,
   CPU, load, memory, temperature, uptime, Pi-hole/FTL/web versions, DNS cache, DNS replies and
   DHCP counters, with DNS restart and flushing the DNS log or network table.
