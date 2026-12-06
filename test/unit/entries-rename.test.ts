@@ -3,7 +3,7 @@
 
 import { describe, expect, it } from 'vitest';
 import { PiholeApiError } from '../../src/server/pihole/client.js';
-import { type Adapter, adapters, renameOnInstance } from '../../src/server/routes/entries.js';
+import { type Adapter, adapters, canonicalDomain, renameOnInstance } from '../../src/server/routes/entries.js';
 import type { DomainEntry, PiDomain } from '../../src/shared/types.js';
 
 const DEFAULT_GROUP = { id: 0, name: 'Default', comment: null, enabled: true };
@@ -101,6 +101,20 @@ describe('renaming an entry', () => {
     ).rejects.toThrow(/already exists on fake/);
     expect(f.calls).toEqual([]);
     expect(f.rows().find((r) => r.domain === NEW)?.comment).toBe('keep me');
+  });
+
+  it('treats a change of case in an exact domain as the same entry', async () => {
+    const f = fakeClient([{ ...base, domain: 'example.com', type: 'deny', kind: 'exact' }]);
+    const body = domains.schema.parse(entry('EXAMPLE.com', { type: 'deny', kind: 'exact' }));
+    await renameOnInstance(domains, f.client as never, 'deny/exact/example.com', body, false);
+    expect(f.calls).toEqual(['upsert deny/exact/example.com']);
+    expect(f.rows()).toHaveLength(1);
+  });
+
+  it('stores exact domains the way Pi-hole does, and leaves regex patterns alone', () => {
+    expect(canonicalDomain('Ads.Example.COM')).toBe('ads.example.com');
+    expect(canonicalDomain('Bücher.example')).toBe('xn--bcher-kva.example');
+    expect(domains.schema.parse(entry('Ads\\.Example', { kind: 'regex' })).domain).toBe('Ads\\.Example');
   });
 
   it('is not offered for groups, whose members would lose them', () => {

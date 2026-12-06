@@ -1,6 +1,7 @@
 // Domains, adlists, groups and clients: presence matrix, apply-to-instances,
 // delete-on-instances, and sync-from-source. All four share one adapter shape.
 
+import { domainToASCII } from 'node:url';
 import express, { type Router } from 'express';
 import { z } from 'zod';
 import type {
@@ -47,17 +48,30 @@ export interface Adapter<E extends object> {
 const groupNamesSchema = z.array(z.string().min(1).max(200)).default([]);
 const comment = z.string().max(2000).nullable().default(null);
 
+// The form Pi-hole stores an exact domain in: punycode when it has non-ASCII
+// characters, then lowercase. Keys compared before writing must use it too,
+// or `EXAMPLE.COM` looks like a different entry from the `example.com` it
+// overwrites. Regex patterns are stored as given.
+export function canonicalDomain(domain: string): string {
+  const isAscii = [...domain].every((ch) => ch.charCodeAt(0) < 0x80);
+  // An invalid name is passed on as typed, for Pi-hole to refuse.
+  const ascii = isAscii ? domain : domainToASCII(domain) || domain;
+  return ascii.toLowerCase();
+}
+
 const domainAdapter: Adapter<DomainEntry> = {
   path: 'domains',
   label: 'domain',
-  schema: z.object({
-    domain: z.string().trim().min(1).max(1000),
-    type: z.enum(['allow', 'deny']),
-    kind: z.enum(['exact', 'regex']),
-    comment,
-    groups: groupNamesSchema,
-    enabled: z.boolean().default(true),
-  }) as z.ZodType<DomainEntry>,
+  schema: z
+    .object({
+      domain: z.string().trim().min(1).max(1000),
+      type: z.enum(['allow', 'deny']),
+      kind: z.enum(['exact', 'regex']),
+      comment,
+      groups: groupNamesSchema,
+      enabled: z.boolean().default(true),
+    })
+    .transform((d) => (d.kind === 'exact' ? { ...d, domain: canonicalDomain(d.domain) } : d)) as unknown as z.ZodType<DomainEntry>,
   keyOf: domainKey,
   compareFields: ['enabled', 'comment', 'groups'],
   usesGroups: true,
