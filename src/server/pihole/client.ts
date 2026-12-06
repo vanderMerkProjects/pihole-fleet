@@ -15,6 +15,9 @@ import type {
   PiGroup,
   PiList,
   PiMessage,
+  PiSearch,
+  PiSearchDomain,
+  PiSearchGravity,
   DomainKind,
   DomainType,
   ListType,
@@ -499,6 +502,16 @@ export class PiholeClient {
       throw err;
     }
   }
+  // Pi-hole's Search Lists: the allow/deny entries, regexes and adlists that
+  // match a domain. `limit` is Pi-hole's N, applied to each kind of match.
+  // A partial search scans the whole gravity table, hence the longer timeout.
+  async searchLists(domain: string, opts: { partial: boolean; limit: number }): Promise<PiSearch> {
+    const r = await this.request<unknown>('GET', `/search/${encodeURIComponent(domain)}`, {
+      query: { partial: opts.partial, N: opts.limit },
+      timeoutMs: 60_000,
+    });
+    return parseSearch(this.name, r);
+  }
   getBlocking() {
     return this.get<{ blocking: string; timer: number | null }>('/dns/blocking');
   }
@@ -539,4 +552,77 @@ export class PiholeClient {
   getTeleporter(): Promise<Response> {
     return this.request<Response>('GET', '/teleporter', { raw: true, timeoutMs: 120_000 });
   }
+}
+
+// ── Search Lists ────────────────────────────────────────────────────────────
+
+const badSearch = (name: string, what: string) =>
+  new PiholeApiError(`Unexpected response from ${name}: ${what}`, 502, 'bad_response');
+
+const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+
+const searchComment = (v: unknown): string | null => (typeof v === 'string' ? v : null);
+const searchGroups = (v: unknown): number[] =>
+  Array.isArray(v) ? v.filter((g): g is number => typeof g === 'number' && Number.isInteger(g)) : [];
+
+// Reads Pi-hole's answer to GET /api/search/{domain}. A missing list of
+// matches is an error, never "no matches", and so is a match without what
+// identifies it (a page would otherwise link to the wrong entry).
+export function parseSearch(name: string, raw: unknown): PiSearch {
+  const search = isRecord(raw) ? raw.search : undefined;
+  if (!isRecord(search)) throw badSearch(name, 'no search result');
+  const { domains, gravity } = search;
+  if (!Array.isArray(domains)) throw badSearch(name, 'no domains list');
+  if (!Array.isArray(gravity)) throw badSearch(name, 'no gravity list');
+
+  const parsedDomains = domains.map((d): PiSearchDomain => {
+    const o = isRecord(d) ? d : {};
+    const { id, domain, type, kind } = o;
+    if (
+      typeof id !== 'number' ||
+      typeof domain !== 'string' ||
+      !domain ||
+      (type !== 'allow' && type !== 'deny') ||
+      (kind !== 'exact' && kind !== 'regex')
+    ) {
+      throw badSearch(name, 'a domain match without its id, domain, type or kind');
+    }
+    return {
+      id,
+      domain,
+      type,
+      kind,
+      comment: searchComment(o.comment),
+      enabled: o.enabled !== false,
+      groups: searchGroups(o.groups),
+    };
+  });
+
+  const parsedGravity = gravity.map((g): PiSearchGravity => {
+    const o = isRecord(g) ? g : {};
+    const { id, domain, address, type } = o;
+    if (
+      typeof id !== 'number' ||
+      typeof domain !== 'string' ||
+      typeof address !== 'string' ||
+      !address ||
+      (type !== 'block' && type !== 'allow')
+    ) {
+      throw badSearch(name, 'an adlist match without its id, address or type');
+    }
+    return {
+      id,
+      domain,
+      address,
+      type,
+      comment: searchComment(o.comment),
+      enabled: o.enabled !== false,
+      groups: searchGroups(o.groups),
+    };
+  });
+
+  const returned = parsedDomains.length + parsedGravity.length;
+  const results = isRecord(search.results) ? search.results : {};
+  const total = typeof results.total === 'number' && results.total >= returned ? results.total : returned;
+  return { domains: parsedDomains, gravity: parsedGravity, total, returned };
 }
