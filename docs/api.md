@@ -23,11 +23,11 @@ Each token has one or more scopes, and each route needs one of them:
 
 | Scope | Allows |
 | --- | --- |
-| `read` | Status, stats, the query log, lists, local DNS, the settings diff, sync jobs, the backups list, Unbound and dnsdist stats, activity. |
+| `read` | Status, stats, diagnosis messages, the query log, lists, local DNS, the settings diff, sync jobs, the backups list, Unbound and dnsdist stats, activity. |
 | `blocking` | Turn blocking on or off, with an optional timer. |
 | `entries` | Add, change, enable, delete and sync allow/deny entries, adlists, groups, clients and local DNS records. |
 | `settings` | Apply Pi-hole setting changes across instances. |
-| `maintenance` | Restart DNS and update gravity. |
+| `maintenance` | Restart DNS, update gravity and dismiss diagnosis messages. |
 | `sync` | Create, change, delete and run sync jobs. A job can copy lists and settings between Pi-holes, so this is write access. |
 | `backups` | Run, download, restore and delete backups, and download Teleporter exports. A restore overwrites a Pi-hole's configuration. |
 

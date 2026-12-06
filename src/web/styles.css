@@ -243,6 +243,10 @@ a {
 .wrap-any {
   word-break: break-all;
 }
+/* Sentences: wrap between words, and inside a long word only when it must. */
+.wrap-words {
+  overflow-wrap: anywhere;
+}
 .pre {
   white-space: pre-wrap;
 }

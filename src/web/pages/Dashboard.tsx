@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
 import type { CombinedStats, CountItem, HistoryPoint, InstanceResult, InstanceStatus } from '../../shared/types.js';
 import { own } from '../../shared/safe.js';
 import { getJson, postJson, type Results } from '../api';
@@ -105,7 +106,11 @@ export function Dashboard() {
                 {s.messages ? (
                   <>
                     <dt>Messages</dt>
-                    <dd className="warn-text">{s.messages} diagnosis message(s)</dd>
+                    <dd>
+                      <Link to="/messages" className="warn-text">
+                        {s.messages} diagnosis message(s)
+                      </Link>
+                    </dd>
                   </>
                 ) : null}
               </dl>
