@@ -9,7 +9,10 @@ import type { DomainEntry, PiDomain } from '../../src/shared/types.js';
 const DEFAULT_GROUP = { id: 0, name: 'Default', comment: null, enabled: true };
 const domains = adapters.find((a) => a.path === 'domains') as unknown as Adapter<DomainEntry>;
 
-function fakeClient(start: Omit<PiDomain, 'id' | 'groups'>[], opts: { keepOnDelete?: boolean } = {}) {
+function fakeClient(
+  start: Omit<PiDomain, 'id' | 'groups'>[],
+  opts: { keepOnDelete?: boolean; alsoDelete?: string } = {}
+) {
   let rows: PiDomain[] = start.map((d, i) => ({ ...d, id: i + 1, groups: [0] }));
   const calls: string[] = [];
   return {
@@ -34,6 +37,8 @@ function fakeClient(start: Omit<PiDomain, 'id' | 'groups'>[], opts: { keepOnDele
         if (opts.keepOnDelete) return;
         const before = rows.length;
         rows = rows.filter((r) => !items.some((i) => i.domain === r.domain && i.type === r.type && i.kind === r.kind));
+        // Someone else deletes this entry at the same moment.
+        if (opts.alsoDelete) rows = rows.filter((r) => r.domain !== opts.alsoDelete);
         if (rows.length === before) throw new PiholeApiError('{"took":0.001}', 404);
       },
     },
@@ -132,6 +137,29 @@ describe('renaming an entry', () => {
     ]);
     await renameOnInstance(domains, f.client as never, `allow/regex/${OLD}`, entry(NEW, { comment: '' }), false);
     expect(f.calls).toEqual([`delete allow/regex/${OLD}`]);
+  });
+
+  it('counts a group listed twice once', async () => {
+    const f = fakeClient([
+      { ...base, domain: OLD, type: 'allow', kind: 'regex' },
+      { ...base, domain: NEW, type: 'allow', kind: 'regex' },
+    ]);
+    await renameOnInstance(domains, f.client as never, `allow/regex/${OLD}`, entry(NEW, { groups: ['Default', 'Default'] }), false);
+    expect(f.rows().map((r) => r.domain)).toEqual([NEW]);
+  });
+
+  it('writes the new entry back when it vanished while the old one was deleted', async () => {
+    // A rename the other way (NEW to OLD) or a delete of NEW runs at the same time.
+    const f = fakeClient(
+      [
+        { ...base, domain: OLD, type: 'allow', kind: 'regex' },
+        { ...base, domain: NEW, type: 'allow', kind: 'regex' },
+      ],
+      { alsoDelete: NEW }
+    );
+    const stats = await renameOnInstance(domains, f.client as never, `allow/regex/${OLD}`, entry(NEW), false);
+    expect(f.rows().map((r) => r.domain)).toEqual([NEW]);
+    expect(stats).toMatchObject({ created: 1, deleted: 1 });
   });
 
   it('treats a change of case in an exact domain as the same entry', async () => {

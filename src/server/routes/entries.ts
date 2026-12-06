@@ -230,7 +230,8 @@ export async function removeVerified<E extends object>(a: Adapter<E>, c: PiholeC
 // stores them: group names are a set (read back sorted, a request has any
 // order), and an empty comment is read back as none.
 function sameFields<E extends object>(a: Adapter<E>, x: E, y: E): boolean {
-  const norm = (v: unknown) => JSON.stringify(Array.isArray(v) ? v.map(String).sort() : v === '' || v === undefined ? null : v);
+  const norm = (v: unknown) =>
+    JSON.stringify(Array.isArray(v) ? [...new Set(v.map(String))].sort() : v === '' || v === undefined ? null : v);
   return a.compareFields.every((f) => norm(field(x, f)) === norm(field(y, f)));
 }
 
@@ -238,7 +239,10 @@ function sameFields<E extends object>(a: Adapter<E>, x: E, y: E): boolean {
 // entry goes in first, so a failure leaves both rather than neither. An
 // instance without the old entry simply gets the new one. An instance that
 // already has a different entry under the new key is refused: replacing would
-// overwrite that entry's own comment, groups and state.
+// overwrite that entry's own comment, groups and state. After the old entry is
+// gone, the new one is checked again: a concurrent delete or a rename the
+// other way (B to A while this one moves A to B) can have removed it, and
+// writing it back keeps the rename from ending with neither.
 export async function renameOnInstance<E extends object>(
   a: Adapter<E>,
   c: PiholeClient,
@@ -260,6 +264,14 @@ export async function renameOnInstance<E extends object>(
   const stats = await applyOnInstance(a, c, [entry], createMissingGroups, new Map(current.map((e) => [a.keyOf(e), e])));
   await removeVerified(a, c, old);
   stats.deleted = old.length;
+  if (old.length) {
+    const now = (await a.read(c, await c.getGroups())).find((e) => a.keyOf(e) === to);
+    if (!now || !sameFields(a, now, entry)) {
+      const again = await applyOnInstance(a, c, [entry], createMissingGroups);
+      stats.created += again.created;
+      stats.updated += again.updated;
+    }
+  }
   return stats;
 }
 
