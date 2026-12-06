@@ -229,6 +229,7 @@ export function QueryLog() {
   useEffect(() => {
     shown.current = new Set();
     setPage(null);
+    setSpan({});
     setFresh(new Set());
     void loadNewest(false);
   }, [loadNewest]);
