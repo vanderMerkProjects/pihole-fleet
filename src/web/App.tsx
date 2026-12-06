@@ -10,6 +10,7 @@ import { ApiDocs } from './pages/ApiDocs';
 import { ApiTokens } from './pages/ApiTokens';
 import { Companions } from './pages/Companions';
 import { Dashboard } from './pages/Dashboard';
+import { DhcpLeases } from './pages/DhcpLeases';
 import { DnsRecords } from './pages/DnsRecords';
 import { EntriesPage } from './pages/Entries';
 import { Login } from './pages/Login';
@@ -24,6 +25,7 @@ import { Settings } from './pages/Settings';
 import { Setup } from './pages/Setup';
 import { SignIn } from './pages/SignIn';
 import { Sync } from './pages/Sync';
+import { System } from './pages/System';
 import { Tools } from './pages/Tools';
 
 type Features = { companions: boolean };
@@ -181,6 +183,8 @@ export function App() {
             <NavLink to="/sync">Sync jobs</NavLink>
             <NavLink to="/backups">Backups</NavLink>
             <NavLink to="/settings">Pi-hole settings</NavLink>
+            <NavLink to="/system">System</NavLink>
+            <NavLink to="/dhcp-leases">DHCP leases</NavLink>
             <NavLink to="/tools">Tools &amp; backups</NavLink>
             <NavLink to="/messages">Diagnosis messages</NavLink>
             <NavLink to="/activity">Activity</NavLink>
@@ -248,6 +252,8 @@ export function App() {
             <Route path="/dns" element={<DnsRecords />} />
             <Route path="/search" element={<SearchLists />} />
             <Route path="/settings" element={<Settings />} />
+            <Route path="/system" element={<System />} />
+            <Route path="/dhcp-leases" element={<DhcpLeases />} />
             <Route path="/sync" element={<Sync />} />
             <Route path="/backups" element={<Backups managed={Boolean(me.managed)} />} />
             <Route path="/tools" element={<Tools />} />
