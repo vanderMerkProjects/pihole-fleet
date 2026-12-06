@@ -91,6 +91,18 @@ describe('renaming an entry', () => {
     expect(f.rows().map((r) => r.domain)).toContain(NEW);
   });
 
+  it('refuses to overwrite an entry already under the new key', async () => {
+    const f = fakeClient([
+      { ...base, domain: OLD, type: 'allow', kind: 'regex' },
+      { ...base, domain: NEW, type: 'allow', kind: 'regex', comment: 'keep me' },
+    ]);
+    await expect(
+      renameOnInstance(domains, f.client as never, `allow/regex/${OLD}`, entry(NEW), false)
+    ).rejects.toThrow(/already exists on fake/);
+    expect(f.calls).toEqual([]);
+    expect(f.rows().find((r) => r.domain === NEW)?.comment).toBe('keep me');
+  });
+
   it('is not offered for groups, whose members would lose them', () => {
     expect(adapters.find((a) => a.path === 'groups')?.renamable).toBe(false);
   });

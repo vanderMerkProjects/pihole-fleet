@@ -214,7 +214,9 @@ export async function removeVerified<E extends object>(a: Adapter<E>, c: PiholeC
 
 // Replaces the entry stored under `from` with `entry` on one instance. The new
 // entry goes in first, so a failure leaves both rather than neither. An
-// instance without the old entry simply gets the new one.
+// instance without the old entry simply gets the new one. An instance that
+// already has an entry under the new key is refused: replacing would
+// overwrite that entry's own comment, groups and state.
 export async function renameOnInstance<E extends object>(
   a: Adapter<E>,
   c: PiholeClient,
@@ -222,9 +224,14 @@ export async function renameOnInstance<E extends object>(
   entry: E,
   createMissingGroups: boolean
 ): Promise<ApplyStats> {
+  const to = a.keyOf(entry);
+  if (to === from) return applyOnInstance(a, c, [entry], createMissingGroups);
+  const current = await a.read(c, await c.getGroups());
+  if (current.some((e) => a.keyOf(e) === to)) {
+    throw new Error(`${to} already exists on ${c.name}: edit or delete that ${a.label} instead`);
+  }
+  const old = current.filter((e) => a.keyOf(e) === from);
   const stats = await applyOnInstance(a, c, [entry], createMissingGroups);
-  if (a.keyOf(entry) === from) return stats;
-  const old = (await a.read(c, await c.getGroups())).filter((e) => a.keyOf(e) === from);
   await removeVerified(a, c, old);
   stats.deleted = old.length;
   return stats;

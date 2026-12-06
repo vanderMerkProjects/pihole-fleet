@@ -4,7 +4,7 @@ import { getJson, postJson } from '../api';
 import { ErrorBox, InstanceErrors } from '../components';
 import { useInstances } from '../instances';
 import { latestOnly } from '../latest';
-import { requestFilters, type TextFilter } from '../queryFilters';
+import { requestFilters, sameFilters, type TextFilter } from '../queryFilters';
 
 const LIVE_MS = 2000;
 const LENGTHS = [50, 100, 250, 500];
@@ -50,6 +50,10 @@ export function QueryLog() {
   const [filters, setFilters] = useState<QueryFilters>(EMPTY);
   // Domain/client values picked by clicking a row, matched exactly.
   const exact = useRef<Set<TextFilter>>(new Set());
+  // An unchanged set keeps its identity, so it doesn't reload the log again.
+  const applyFilters = useCallback((next: QueryFilters) => {
+    setFilters((prev) => (sameFilters(prev, next) ? prev : next));
+  }, []);
   const [length, setLength] = useState(100);
   const [live, setLive] = useState(false);
   const [page, setPage] = useState<QueryLogPage | null>(null);
@@ -65,9 +69,9 @@ export function QueryLog() {
 
   // Typing settles for a moment before the log reloads.
   useEffect(() => {
-    const t = setTimeout(() => { setFilters(requestFilters(draft, exact.current)); }, 400);
+    const t = setTimeout(() => { applyFilters(requestFilters(draft, exact.current)); }, 400);
     return () => { clearTimeout(t); };
-  }, [draft]);
+  }, [draft, applyFilters]);
 
   useEffect(() => {
     getJson<QuerySuggestions>('/api/queries/suggestions').then(setSuggestions, () => undefined);
@@ -168,12 +172,12 @@ export function QueryLog() {
     if (key === 'domain' || key === 'client') exact.current.add(key);
     const next = { ...draft, [key]: value };
     setDraft(next);
-    setFilters(requestFilters(next, exact.current));
+    applyFilters(requestFilters(next, exact.current));
   };
   const clearFilters = () => {
     exact.current.clear();
     setDraft(EMPTY);
-    setFilters(EMPTY);
+    applyFilters(EMPTY);
   };
   const filtered = Object.values(draft).some((v) => typeof v === 'string' && v.trim() !== '');
 

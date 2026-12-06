@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { filterParams } from '../../src/server/fleet/queries.js';
-import { requestFilters } from '../../src/web/queryFilters.js';
+import { requestFilters, sameFilters } from '../../src/web/queryFilters.js';
 
 describe('query log text filters', () => {
   it('match typed text anywhere in the domain or client', () => {
@@ -28,5 +28,14 @@ describe('query log text filters', () => {
     expect(filterParams(requestFilters({ client: '192.168.10' }, new Set()))).toMatchObject({ client_ip: '*192.168.10*' });
     expect(filterParams(requestFilters({ client: 'fe80::1' }, new Set()))).toMatchObject({ client_ip: '*fe80::1*' });
     expect(filterParams(requestFilters({ client: 'tv' }, new Set()))).toMatchObject({ client_name: '*tv*', client_ip: undefined });
+  });
+});
+
+describe('comparing query log filters', () => {
+  it('treats a missing and an empty value as the same', () => {
+    expect(sameFilters({}, { domain: '', status: undefined })).toBe(true);
+    expect(sameFilters({ domain: '*a*' }, { domain: '*a*' })).toBe(true);
+    expect(sameFilters({ domain: '*a*' }, { domain: 'a' })).toBe(false);
+    expect(sameFilters({ upstream: 'blocklist' }, {})).toBe(false);
   });
 });

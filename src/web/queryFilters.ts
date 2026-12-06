@@ -10,6 +10,19 @@ const anywhere = (value: string | undefined, exact: boolean): string | undefined
   return exact || v.includes('*') ? v : `*${v}*`;
 };
 
+// Whether two filter sets ask for the same thing, so an unchanged set can
+// keep its identity and not reload the log.
+export function sameFilters(a: QueryFilters, b: QueryFilters): boolean {
+  const same = (x: string | undefined, y: string | undefined) => (x ?? '') === (y ?? '');
+  return (
+    same(a.domain, b.domain) &&
+    same(a.client, b.client) &&
+    same(a.status, b.status) &&
+    same(a.type, b.type) &&
+    same(a.upstream, b.upstream)
+  );
+}
+
 // The filters to send: typed text without a `*` becomes `*text*`; a value
 // picked by clicking a row (listed in `exact`) is sent as it is.
 export function requestFilters(draft: QueryFilters, exact: ReadonlySet<TextFilter>): QueryFilters {
