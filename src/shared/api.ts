@@ -14,12 +14,12 @@ export const API_SCOPE_INFO: readonly ApiScopeInfo[] = [
   {
     scope: 'read',
     label: 'Read',
-    description: 'Status, stats, diagnosis messages, the query log, lists, local DNS, the settings diff, sync jobs, backups list, Unbound and dnsdist stats, activity.',
+    description: 'Status, stats, diagnosis messages, network devices and interfaces, the query log, lists, local DNS, the settings diff, sync jobs, backups list, Unbound and dnsdist stats, activity.',
   },
   { scope: 'blocking', label: 'Blocking', description: 'Turn blocking on or off, with an optional timer.' },
   { scope: 'entries', label: 'Lists and local DNS', description: 'Add, change, enable, delete and sync allow/deny entries, adlists, groups, clients and local DNS records.' },
   { scope: 'settings', label: 'Settings', description: 'Apply Pi-hole setting changes across instances.' },
-  { scope: 'maintenance', label: 'Maintenance', description: 'Restart DNS, update gravity and dismiss diagnosis messages.' },
+  { scope: 'maintenance', label: 'Maintenance', description: 'Restart DNS, update gravity, dismiss diagnosis messages and delete network devices.' },
   {
     scope: 'sync',
     label: 'Sync jobs',

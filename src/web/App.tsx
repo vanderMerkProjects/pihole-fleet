@@ -13,7 +13,9 @@ import { Dashboard } from './pages/Dashboard';
 import { DnsRecords } from './pages/DnsRecords';
 import { EntriesPage } from './pages/Entries';
 import { Login } from './pages/Login';
+import { Interfaces } from './pages/Interfaces';
 import { Messages } from './pages/Messages';
+import { Network } from './pages/Network';
 import { QueryLog } from './pages/QueryLog';
 import { Backups } from './pages/Backups';
 import { BackupSettings } from './pages/BackupSettings';
@@ -181,6 +183,8 @@ export function App() {
             <NavLink to="/settings">Pi-hole settings</NavLink>
             <NavLink to="/tools">Tools &amp; backups</NavLink>
             <NavLink to="/messages">Diagnosis messages</NavLink>
+            <NavLink to="/network">Network</NavLink>
+            <NavLink to="/interfaces">Interfaces</NavLink>
             <NavLink to="/activity">Activity</NavLink>
             <NavLink to="/api-docs">API docs</NavLink>
             {me.managed && (
@@ -249,6 +253,8 @@ export function App() {
             <Route path="/backups" element={<Backups managed={Boolean(me.managed)} />} />
             <Route path="/tools" element={<Tools />} />
             <Route path="/messages" element={<Messages />} />
+            <Route path="/network" element={<Network />} />
+            <Route path="/interfaces" element={<Interfaces />} />
             <Route path="/activity" element={<Activity />} />
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>

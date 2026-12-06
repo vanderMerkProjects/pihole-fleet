@@ -250,6 +250,11 @@ a {
 .pre {
   white-space: pre-wrap;
 }
+.plain-list {
+  list-style: none;
+  margin: 0.4rem 0 0;
+  padding: 0;
+}
 .warn-text {
   color: var(--warn);
 }

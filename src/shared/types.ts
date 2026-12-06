@@ -63,6 +63,94 @@ export interface DiagnosisMessages {
   errors: Record<string, string>;
 }
 
+// One device in Pi-hole's network table (Tools → Network). Times are Unix
+// seconds; 0 means never.
+export interface PiNetworkDevice {
+  id: number;
+  hwaddr: string;
+  interface: string;
+  macVendor: string;
+  firstSeen: number;
+  lastQuery: number;
+  numQueries: number;
+  ips: { ip: string; name: string | null; lastSeen: number }[];
+}
+
+export interface NetworkDevice extends PiNetworkDevice {
+  instance: string;
+}
+
+export interface NetworkDevices {
+  instances: string[];
+  // Most recently active first, all instances together.
+  devices: NetworkDevice[];
+  // Instances that answered with as many devices as were asked for, so
+  // there may be more.
+  truncated: string[];
+  // Instances whose network table could not be read.
+  errors: Record<string, string>;
+}
+
+// FTL formats byte counters itself, e.g. { value: 970.1, unit: "k" }.
+export interface PiByteCount {
+  value: number;
+  unit: string;
+}
+
+export interface PiInterfaceAddress {
+  family: string;
+  address: string;
+  prefixlen: number | null;
+  // e.g. "private", "global (GUA)", "link-local (LL)"
+  addressType: string | null;
+  scope: string | null;
+  flags: string[];
+}
+
+export interface PiInterfaceStats {
+  rxBytes: PiByteCount | null;
+  txBytes: PiByteCount | null;
+  rxPackets: number | null;
+  txPackets: number | null;
+  rxErrors: number | null;
+  txErrors: number | null;
+  rxDropped: number | null;
+  txDropped: number | null;
+}
+
+export interface PiInterface {
+  name: string;
+  // Operational state as Pi-hole reports it ("up", "down", "unknown", …).
+  state: string | null;
+  carrier: boolean | null;
+  // Mbit/s; null when the link has no speed (virtual interfaces).
+  speed: number | null;
+  type: string | null;
+  hwaddr: string | null;
+  flags: string[];
+  addresses: PiInterfaceAddress[];
+  stats: PiInterfaceStats | null;
+}
+
+export interface PiGateway {
+  family: string;
+  interface: string | null;
+  address: string | null;
+  // This host's addresses on that interface, in the same family.
+  local: string[];
+}
+
+export interface PiNetworkInfo {
+  gateway: PiGateway[];
+  interfaces: PiInterface[];
+}
+
+export interface NetworkInterfaces {
+  instances: string[];
+  hosts: ({ instance: string } & PiNetworkInfo)[];
+  errors: Record<string, string>;
+}
+
 export interface PiClient {
   id: number;
   client: string;

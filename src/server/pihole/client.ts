@@ -15,10 +15,16 @@ import type {
   PiGroup,
   PiList,
   PiMessage,
+  PiNetworkDevice,
+  PiNetworkInfo,
   DomainKind,
   DomainType,
   ListType,
 } from '../../shared/types.js';
+import { parseNetworkDevices, parseNetworkInfo } from './network.js';
+
+export const NETWORK_MAX_DEVICES = 999;
+const NETWORK_MAX_ADDRESSES = 25;
 
 export class PiholeApiError extends Error {
   constructor(
@@ -499,6 +505,35 @@ export class PiholeClient {
       throw err;
     }
   }
+  // ── Network ───────────────────────────────────────────────────────────────
+
+  private badResponse = (what: string): never => {
+    throw new PiholeApiError(`Unexpected response from ${this.name}: ${what}`, 502, 'bad_response');
+  };
+
+  // The devices Pi-hole has seen (its network table), most recently active
+  // first. FTL returns only 10 devices with 3 addresses each unless asked for
+  // more; these are the limits Pi-hole's own Network page uses.
+  async getNetworkDevices(maxDevices = NETWORK_MAX_DEVICES): Promise<PiNetworkDevice[]> {
+    const r = await this.get<unknown>('/network/devices', { max_devices: maxDevices, max_addresses: NETWORK_MAX_ADDRESSES });
+    return parseNetworkDevices(r, this.badResponse);
+  }
+  // Returns false when there was no such device (already deleted).
+  async deleteNetworkDevice(id: number): Promise<boolean> {
+    try {
+      await this.request('DELETE', `/network/devices/${id}`);
+      return true;
+    } catch (err) {
+      if (err instanceof PiholeApiError && err.status === 404) return false;
+      throw err;
+    }
+  }
+  // Default gateway and interfaces (addresses, link state, traffic counters).
+  async getNetworkInfo(): Promise<PiNetworkInfo> {
+    const r = await this.get<unknown>('/network/gateway', { detailed: true });
+    return parseNetworkInfo(r, this.badResponse);
+  }
+
   getBlocking() {
     return this.get<{ blocking: string; timer: number | null }>('/dns/blocking');
   }

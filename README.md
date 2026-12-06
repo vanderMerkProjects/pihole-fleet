@@ -42,6 +42,10 @@ needs to be installed on the Pi-holes.
   messages), and blocking can be toggled on all instances.
 - **Diagnosis messages.** Pi-hole's diagnosis messages of every instance in one list, as on
   Pi-hole's own Tools → Pi-hole diagnosis page, each of which can be dismissed.
+- **Network and interfaces.** As on Pi-hole's Tools → Network and Tools → Interfaces pages:
+  - the devices each Pi-hole has seen (hardware address, vendor, IP addresses and names, first
+    seen, last query, number of queries) in one table, each of which can be deleted;
+  - per Pi-hole, its default gateway and interfaces with addresses, link state and traffic.
 - **Query log.** The queries of all Pi-holes merged into one log, or of one Pi-hole on its own:
   - filters on domain, client, blocked or allowed, upstream, status and query type
     (Pi-hole's own filters, with `*` as a wildcard);
