@@ -42,6 +42,10 @@ needs to be installed on the Pi-holes.
   messages), and blocking can be toggled on all instances.
 - **Diagnosis messages.** Pi-hole's diagnosis messages of every instance in one list, as on
   Pi-hole's own Tools → Pi-hole diagnosis page, each of which can be dismissed.
+- **System**, as on Pi-hole's Settings → System page, side by side for all instances: host,
+  CPU, load, memory, temperature, uptime, Pi-hole/FTL/web versions, DNS cache, DNS replies and
+  DHCP counters, with DNS restart and flushing the DNS log or network table.
+- **DHCP leases**: the active leases of every instance in one list, each of which can be deleted.
 - **Query log.** The queries of all Pi-holes merged into one log, or of one Pi-hole on its own:
   - filters on domain, client, blocked or allowed, upstream, status and query type
     (Pi-hole's own filters, with `*` as a wildcard);

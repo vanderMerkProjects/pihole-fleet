@@ -1,0 +1,113 @@
+import { useCallback, useEffect, useState } from 'react';
+import type { DhcpLeases as DhcpLeasesData, FleetDhcpLease } from '../../shared/system.js';
+import { own } from '../../shared/safe.js';
+import type { InstanceResult } from '../../shared/types.js';
+import { getJson, postJson, type Results } from '../api';
+import { ErrorBox, InstanceErrors, ResultsPanel, useBusy } from '../components';
+import { latestOnly } from '../latest';
+
+// Pi-hole's "Currently active DHCP leases" (Settings → DHCP) for every
+// instance. The DHCP server itself is set up on the settings pages.
+
+function expires(epochSeconds: number): string {
+  if (epochSeconds === 0) return 'never';
+  const left = epochSeconds - Date.now() / 1000;
+  const when = new Date(epochSeconds * 1000).toLocaleString();
+  if (left <= 0) return `${when} (expired)`;
+  if (left < 5400) return `${when} (in ${String(Math.max(1, Math.round(left / 60)))} min)`;
+  if (left < 129600) return `${when} (in ${String(Math.round(left / 3600))} h)`;
+  return `${when} (in ${String(Math.round(left / 86400))} days)`;
+}
+
+export function DhcpLeases() {
+  const [data, setData] = useState<DhcpLeasesData | null>(null);
+  const [failed, setFailed] = useState<InstanceResult[] | null>(null);
+  const { busy, error, run } = useBusy();
+  const [startLoad] = useState(latestOnly);
+  const load = useCallback(
+    () =>
+      run(async () => {
+        const latest = startLoad();
+        const d = await getJson<DhcpLeasesData>('/api/dhcp/leases');
+        if (latest()) setData(d);
+      }),
+    [run, startLoad]
+  );
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const remove = async (l: FleetDhcpLease) => {
+    const who = l.name ? `${l.ip} (${l.name})` : l.ip;
+    if (!window.confirm(`Delete the lease of ${who} on ${l.instance}? The device gets a new lease, maybe with another address, when it next asks.`)) return;
+    const r = await run(() => postJson<Results>('/api/dhcp/leases/delete', { instance: l.instance, ip: l.ip }));
+    if (!r) return;
+    // A deleted lease simply leaves the list; only a failure is reported.
+    setFailed(r.results.some((x) => !x.ok) ? r.results : null);
+    await load();
+  };
+
+  const answered = data ? data.instances.filter((n) => Object.hasOwn(data.dhcpActive, n)) : [];
+  const off = answered.filter((n) => own(data?.dhcpActive, n) === false);
+  const allOff = answered.length > 0 && off.length === answered.length;
+
+  return (
+    <>
+      <header className="page-head">
+        <h1>DHCP leases</h1>
+        <button type="button" onClick={() => void load()} disabled={busy}>
+          Refresh
+        </button>
+      </header>
+      <ErrorBox error={error} />
+      {failed && <ResultsPanel title="Delete lease" results={failed} onClose={() => { setFailed(null); }} />}
+      {data && <InstanceErrors errors={data.errors} />}
+      {data && off.length > 0 && (
+        <div className="card muted">
+          {allOff
+            ? `The DHCP server is off on ${answered.length === 1 ? answered[0] ?? '' : `every instance (${answered.join(', ')})`}.`
+            : `The DHCP server is off on ${off.join(', ')}.`}
+          {data.leases.some((l) => off.includes(l.instance)) && ' Leases listed for an instance whose server is off are left over from when it was on.'}
+        </div>
+      )}
+      {data && answered.length > 0 && data.leases.length === 0 && !allOff && (
+        <div className="card muted">No active DHCP leases.</div>
+      )}
+      {data && data.leases.length > 0 && (
+        <div className="table-wrap">
+          <table className="matrix">
+            <thead>
+              <tr>
+                <th>Instance</th>
+                <th>IP address</th>
+                <th>Hostname</th>
+                <th>MAC address</th>
+                <th>Expires</th>
+                <th>Client ID</th>
+                <th />
+              </tr>
+            </thead>
+            <tbody>
+              {data.leases.map((l) => (
+                <tr key={`${l.instance}:${l.ip}`}>
+                  <td>{l.instance}</td>
+                  <td className="mono">{l.ip}</td>
+                  <td>{l.name ?? <span className="muted">—</span>}</td>
+                  <td className="mono">{l.hwaddr}</td>
+                  <td className="nowrap">{expires(l.expires)}</td>
+                  <td className="mono wrap-any">{l.clientid ?? <span className="muted">—</span>}</td>
+                  <td>
+                    <button type="button" onClick={() => void remove(l)} disabled={busy}>
+                      Delete
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </>
+  );
+}

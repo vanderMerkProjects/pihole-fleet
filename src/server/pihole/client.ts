@@ -19,6 +19,18 @@ import type {
   DomainType,
   ListType,
 } from '../../shared/types.js';
+import type { DhcpLease, InstanceSystem } from '../../shared/system.js';
+import {
+  BadResponseError,
+  parseDhcpActive,
+  parseFtl,
+  parseHost,
+  parseLeases,
+  parseMetrics,
+  parseSensors,
+  parseSystem,
+  parseVersions,
+} from './system.js';
 
 export class PiholeApiError extends Error {
   constructor(
@@ -517,6 +529,74 @@ export class PiholeClient {
 
   restartDns() {
     return this.request('POST', '/action/restartdns');
+  }
+
+  // Empties pihole.log (FTL keeps its own log). Like a DNS restart, Pi-hole
+  // refuses it unless webserver.api.allow_destructive is on.
+  async flushLogs(): Promise<void> {
+    await this.request('POST', '/action/flush/logs');
+  }
+
+  // Empties the network table (Network page) and its addresses.
+  async flushNetwork(): Promise<void> {
+    await this.request('POST', '/action/flush/network');
+  }
+
+  // ── System information ────────────────────────────────────────────────────
+
+  // Parses an answer; a missing or malformed field fails the request like a
+  // bad response from Pi-hole.
+  private parsed<T>(raw: unknown, parse: (raw: unknown) => T): T {
+    try {
+      return parse(raw);
+    } catch (err) {
+      if (err instanceof BadResponseError) {
+        throw new PiholeApiError(`Unexpected response from ${this.name}: ${err.message}`, 502, 'bad_response');
+      }
+      throw err;
+    }
+  }
+
+  async getSystemInfo(): Promise<InstanceSystem> {
+    const [host, system, sensors, version, ftl, metrics] = await Promise.all([
+      this.get('/info/host'),
+      this.get('/info/system'),
+      this.get('/info/sensors'),
+      this.get('/info/version'),
+      this.get('/info/ftl'),
+      this.get('/info/metrics'),
+    ]);
+    return {
+      host: this.parsed(host, parseHost),
+      system: this.parsed(system, parseSystem),
+      sensors: this.parsed(sensors, parseSensors),
+      versions: this.parsed(version, parseVersions),
+      ftl: this.parsed(ftl, parseFtl),
+      metrics: this.parsed(metrics, parseMetrics),
+    };
+  }
+
+  // ── DHCP ──────────────────────────────────────────────────────────────────
+
+  // The active leases, as Pi-hole reads them from its lease file. The file
+  // can still hold leases after the DHCP server was turned off.
+  async getDhcpLeases(): Promise<DhcpLease[]> {
+    return this.parsed(await this.get('/dhcp/leases'), parseLeases);
+  }
+
+  async getDhcpActive(): Promise<boolean> {
+    return this.parsed(await this.get('/config/dhcp/active'), parseDhcpActive);
+  }
+
+  // Returns false when there was no such lease (already gone).
+  async deleteDhcpLease(ip: string): Promise<boolean> {
+    try {
+      await this.request('DELETE', `/dhcp/leases/${encodeURIComponent(ip)}`);
+      return true;
+    } catch (err) {
+      if (err instanceof PiholeApiError && err.status === 404) return false;
+      throw err;
+    }
   }
 
   async exportTeleporter(): Promise<ArrayBuffer> {
