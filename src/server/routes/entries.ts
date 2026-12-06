@@ -1,6 +1,7 @@
 // Domains, adlists, groups and clients: presence matrix, apply-to-instances,
 // delete-on-instances, and sync-from-source. All four share one adapter shape.
 
+import { domainToASCII } from 'node:url';
 import express, { type Router } from 'express';
 import { z } from 'zod';
 import type {
@@ -24,7 +25,7 @@ import {
 } from '../fleet/diff.js';
 import { errorResult } from '../fleet/fleet.js';
 import { field } from '../../shared/safe.js';
-import type { PiholeClient } from '../pihole/client.js';
+import { PiholeApiError, type PiholeClient } from '../pihole/client.js';
 import { type ApiRegistry, documented } from '../api/registry.js';
 import { checkInstances, type Ctx, instancesSchema, mapLimit, parseBody, userOf, wrap } from './context.js';
 
@@ -35,6 +36,9 @@ export interface Adapter<E extends object> {
   keyOf: (e: E) => string;
   compareFields: (keyof E)[];
   usesGroups: boolean;
+  // Whether an entry's key can change: done as add-new-then-delete-old, which
+  // would strip a group from every entry that uses it.
+  renamable: boolean;
   groupsOf: (e: E) => string[];
   read: (c: PiholeClient, groups: PiGroup[]) => Promise<E[]>;
   upsert: (c: PiholeClient, e: E, groupIds: number[]) => Promise<unknown>;
@@ -44,20 +48,34 @@ export interface Adapter<E extends object> {
 const groupNamesSchema = z.array(z.string().min(1).max(200)).default([]);
 const comment = z.string().max(2000).nullable().default(null);
 
+// The form Pi-hole stores an exact domain in: punycode when it has non-ASCII
+// characters, then lowercase. Keys compared before writing must use it too,
+// or `EXAMPLE.COM` looks like a different entry from the `example.com` it
+// overwrites. Regex patterns are stored as given.
+export function canonicalDomain(domain: string): string {
+  const isAscii = [...domain].every((ch) => ch.charCodeAt(0) < 0x80);
+  // An invalid name is passed on as typed, for Pi-hole to refuse.
+  const ascii = isAscii ? domain : domainToASCII(domain) || domain;
+  return ascii.toLowerCase();
+}
+
 const domainAdapter: Adapter<DomainEntry> = {
   path: 'domains',
   label: 'domain',
-  schema: z.object({
-    domain: z.string().trim().min(1).max(1000),
-    type: z.enum(['allow', 'deny']),
-    kind: z.enum(['exact', 'regex']),
-    comment,
-    groups: groupNamesSchema,
-    enabled: z.boolean().default(true),
-  }) as z.ZodType<DomainEntry>,
+  schema: z
+    .object({
+      domain: z.string().trim().min(1).max(1000),
+      type: z.enum(['allow', 'deny']),
+      kind: z.enum(['exact', 'regex']),
+      comment,
+      groups: groupNamesSchema,
+      enabled: z.boolean().default(true),
+    })
+    .transform((d) => (d.kind === 'exact' ? { ...d, domain: canonicalDomain(d.domain) } : d)) as unknown as z.ZodType<DomainEntry>,
   keyOf: domainKey,
   compareFields: ['enabled', 'comment', 'groups'],
   usesGroups: true,
+  renamable: true,
   groupsOf: (e) => e.groups,
   read: async (c, groups) => {
     const names = groupNames(groups);
@@ -80,6 +98,7 @@ const listAdapter: Adapter<ListEntry> = {
   keyOf: listKey,
   compareFields: ['enabled', 'comment', 'groups'],
   usesGroups: true,
+  renamable: true,
   groupsOf: (e) => e.groups,
   read: async (c, groups) => {
     const names = groupNames(groups);
@@ -101,6 +120,7 @@ const groupAdapter: Adapter<GroupEntry> = {
   keyOf: (g) => g.name,
   compareFields: ['enabled', 'comment'],
   usesGroups: false,
+  renamable: false,
   groupsOf: () => [],
   read: async (_c, groups) => groups.map(normalizeGroup),
   upsert: (c, e) => c.upsertGroup(e),
@@ -118,6 +138,7 @@ const clientAdapter: Adapter<ClientEntry> = {
   keyOf: (c) => c.client.toLowerCase(),
   compareFields: ['comment', 'groups'],
   usesGroups: true,
+  renamable: true,
   groupsOf: (e) => e.groups,
   read: async (c, groups) => {
     const names = groupNames(groups);
@@ -186,6 +207,50 @@ export async function applyOnInstance<E extends object>(
   return stats;
 }
 
+// Pi-hole's batch delete reports no per-item outcome (204 when anything was
+// deleted, 404 when nothing was), so read back and fail on whatever is still
+// there: a deletion that didn't happen must not count as done.
+export async function removeVerified<E extends object>(a: Adapter<E>, c: PiholeClient, deletes: E[]): Promise<void> {
+  if (!deletes.length) return;
+  try {
+    await a.remove(c, deletes);
+  } catch (err) {
+    if (!(err instanceof PiholeApiError && err.status === 404)) throw err;
+  }
+  const left = new Set((await a.read(c, await c.getGroups())).map((e) => a.keyOf(e)));
+  // Pi-hole's Default group can't be deleted and is never attempted.
+  const stuck = deletes.map((e) => a.keyOf(e)).filter((k) => left.has(k) && !(a.path === 'groups' && k === 'Default'));
+  if (stuck.length) {
+    const more = stuck.length > 5 ? ` (+${stuck.length - 5} more)` : '';
+    throw new Error(`${stuck.length} ${a.label}(s) could not be deleted: ${stuck.slice(0, 5).join(', ')}${more}`);
+  }
+}
+
+// Replaces the entry stored under `from` with `entry` on one instance. The new
+// entry goes in first, so a failure leaves both rather than neither. An
+// instance without the old entry simply gets the new one. An instance that
+// already has an entry under the new key is refused: replacing would
+// overwrite that entry's own comment, groups and state.
+export async function renameOnInstance<E extends object>(
+  a: Adapter<E>,
+  c: PiholeClient,
+  from: string,
+  entry: E,
+  createMissingGroups: boolean
+): Promise<ApplyStats> {
+  const to = a.keyOf(entry);
+  if (to === from) return applyOnInstance(a, c, [entry], createMissingGroups);
+  const current = await a.read(c, await c.getGroups());
+  if (current.some((e) => a.keyOf(e) === to)) {
+    throw new Error(`${to} already exists on ${c.name}: edit or delete that ${a.label} instead`);
+  }
+  const old = current.filter((e) => a.keyOf(e) === from);
+  const stats = await applyOnInstance(a, c, [entry], createMissingGroups);
+  await removeVerified(a, c, old);
+  stats.deleted = old.length;
+  return stats;
+}
+
 export function entriesRouter(ctx: Ctx, registry: ApiRegistry): Router {
   const r = express.Router();
   const api = documented(r, registry, 'Lists');
@@ -221,6 +286,35 @@ export function entriesRouter(ctx: Ctx, registry: ApiRegistry): Router {
       ctx.audit.record(userOf(req), `${a.path}.apply`, summarize(body.entries.map(a.keyOf)), results);
       res.json({ results });
     }));
+
+    if (a.renamable) {
+      const renameSchema = z.object({
+        from: z.string().min(1).max(3000),
+        entry: a.schema,
+        instances: instancesSchema,
+        createMissingGroups: z.boolean().default(false),
+      });
+      api.post(
+        `/${a.path}/rename`,
+        {
+          scope: 'entries',
+          summary: `${a.path}: replace an entry with one under a new key`,
+          description: 'Adds `entry`, then deletes the entry whose key is `from`, on each instance.',
+          body: renameSchema,
+        },
+        wrap(async (req, res) => {
+          const body = parseBody(renameSchema, req, res);
+          if (!body || !checkInstances(ctx, body.instances, res)) return;
+          const entry = body.entry as object;
+          const results = await ctx.fleet.runAll(
+            (c) => renameOnInstance(a, c, body.from, entry, body.createMissingGroups),
+            body.instances
+          );
+          ctx.audit.record(userOf(req), `${a.path}.rename`, `${body.from} → ${a.keyOf(entry)}`, results);
+          res.json({ results });
+        })
+      );
+    }
 
     const deleteSchema = z.object({
       keys: z.array(z.string().min(1)).min(1).max(5000),

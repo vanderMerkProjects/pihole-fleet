@@ -29,6 +29,8 @@ interface KindDef {
   typeOptions?: string[];
   kindField?: string;
   multiAdd: boolean;
+  // The identifying fields can change on edit (the server replaces the entry).
+  renamable: boolean;
   hasGroups: boolean;
   hasEnabled: boolean;
   placeholder: string;
@@ -43,6 +45,7 @@ const DEFS: Record<Kind, KindDef> = {
     typeOptions: ['deny', 'allow'],
     kindField: 'kind',
     multiAdd: true,
+    renamable: true,
     hasGroups: true,
     hasEnabled: true,
     placeholder: 'ads.example.com\n(one per line)',
@@ -54,6 +57,7 @@ const DEFS: Record<Kind, KindDef> = {
     typeField: 'type',
     typeOptions: ['block', 'allow'],
     multiAdd: true,
+    renamable: true,
     hasGroups: true,
     hasEnabled: true,
     placeholder: 'https://example.com/hosts.txt\n(one per line)',
@@ -63,6 +67,7 @@ const DEFS: Record<Kind, KindDef> = {
     noun: 'group',
     primary: 'name',
     multiAdd: false,
+    renamable: false,
     hasGroups: false,
     hasEnabled: true,
     placeholder: 'kids',
@@ -72,6 +77,7 @@ const DEFS: Record<Kind, KindDef> = {
     noun: 'client',
     primary: 'client',
     multiAdd: true,
+    renamable: true,
     hasGroups: true,
     hasEnabled: false,
     placeholder: '192.168.1.20\n00:11:22:33:44:55\n(one per line)',
@@ -99,7 +105,7 @@ export function EntriesPage({ kind }: { kind: Kind }) {
   const [typeFilter, setTypeFilter] = useState(def.typeOptions?.includes(urlType) ? urlType : '');
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [results, setResults] = useState<{ title: string; results: InstanceResult[]; retry?: (i: string[]) => void } | null>(null);
-  const [editing, setEditing] = useState<Entry | 'new' | null>(null);
+  const [editing, setEditing] = useState<{ entry: Entry; key: string } | 'new' | null>(null);
   const [syncKeys, setSyncKeys] = useState<string[] | null>(null);
   const [deleteKeys, setDeleteKeys] = useState<string[] | null>(null);
   const [offerGravity, setOfferGravity] = useState(false);
@@ -292,7 +298,7 @@ export function EntriesPage({ kind }: { kind: Kind }) {
                     <button type="button"
                       className="small"
                       onClick={() => {
-                        if (e) setEditing(e);
+                        if (e) setEditing({ entry: e, key: r.key });
                       }}
                     >
                       Edit
@@ -315,7 +321,8 @@ export function EntriesPage({ kind }: { kind: Kind }) {
       {editing && (
         <EntryForm
           kind={kind}
-          initial={editing === 'new' ? null : editing}
+          initial={editing === 'new' ? null : editing.entry}
+          initialKey={editing === 'new' ? null : editing.key}
           onClose={() => { setEditing(null); }}
           onDone={async (r) => {
             setEditing(null);
@@ -387,11 +394,13 @@ function cleanEntry(kind: Kind, e: Entry): Entry {
 function EntryForm({
   kind,
   initial,
+  initialKey,
   onClose,
   onDone,
 }: {
   kind: Kind;
   initial: Entry | null;
+  initialKey: string | null;
   onClose: () => void;
   onDone: (r: Results | undefined) => Promise<void>;
 }) {
@@ -408,6 +417,15 @@ function EntryForm({
   const [targets, setTargets] = useState<Selection>(null);
   const [createGroups, setCreateGroups] = useState(true);
   const { busy, error, run } = useBusy();
+  // Editing can't change what identifies the entry unless the kind allows a rename.
+  const keyLocked = Boolean(initial) && !def.renamable;
+  const initialItem = initial ? String(own(initial, def.primary) ?? '') : '';
+  const initialType = String((initial && def.typeField ? own(initial, def.typeField) : undefined) ?? '');
+  const renamed =
+    initial !== null &&
+    (items.trim() !== initialItem ||
+      (def.typeField !== undefined && type !== initialType) ||
+      (def.kindField !== undefined && regex !== (initial.kind === 'regex')));
 
   const submit = async () => {
     const values = initial
@@ -430,8 +448,11 @@ function EntryForm({
         enabled,
       })
     );
+    const instances = requestInstances(targets);
     const r = await run(() =>
-      postJson<Results>(`/api/${kind}/apply`, { entries, instances: requestInstances(targets), createMissingGroups: createGroups })
+      renamed && initialKey
+        ? postJson<Results>(`/api/${kind}/rename`, { from: initialKey, entry: entries[0], instances, createMissingGroups: createGroups })
+        : postJson<Results>(`/api/${kind}/apply`, { entries, instances, createMissingGroups: createGroups })
     );
     if (r) await onDone(r);
   };
@@ -447,7 +468,7 @@ function EntryForm({
             onChange={(e) => {
               setItems(e.target.value);
             }}
-            disabled={Boolean(initial)}
+            disabled={keyLocked}
             placeholder={def.placeholder}
           />
         ) : (
@@ -465,7 +486,7 @@ function EntryForm({
           <div className="row gap">
             <label>
               Type
-              <select value={type} onChange={(e) => { setType(e.target.value); }} disabled={Boolean(initial)}>
+              <select value={type} onChange={(e) => { setType(e.target.value); }} disabled={keyLocked}>
                 {def.typeOptions.map((t) => (
                   <option key={t}>{t}</option>
                 ))}
@@ -473,7 +494,7 @@ function EntryForm({
             </label>
             {def.kindField && (
               <label className="inline">
-                <input type="checkbox" checked={regex} onChange={(e) => { setRegex(e.target.checked); }} disabled={Boolean(initial)} />{' '}
+                <input type="checkbox" checked={regex} onChange={(e) => { setRegex(e.target.checked); }} disabled={keyLocked} />{' '}
                 Regular expression
               </label>
             )}
@@ -501,6 +522,11 @@ function EntryForm({
           </label>
         )}
         <InstancePicker value={targets} onChange={setTargets} />
+        {renamed && (
+          <p className="muted small">
+            Replaces <span className="mono">{initialItem}</span> on the selected instances.
+          </p>
+        )}
         <ErrorBox error={error} />
         <div className="row gap end">
           <button type="button" onClick={onClose}>Cancel</button>
