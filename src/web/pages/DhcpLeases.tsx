@@ -9,14 +9,14 @@ import { latestOnly } from '../latest';
 // Pi-hole's "Currently active DHCP leases" (Settings → DHCP) for every
 // instance. The DHCP server itself is set up on the settings pages.
 
-function expires(epochSeconds: number): string {
+// How long until the lease ends; the exact time is in the cell's tooltip.
+function expiresIn(epochSeconds: number): string {
   if (epochSeconds === 0) return 'never';
   const left = epochSeconds - Date.now() / 1000;
-  const when = new Date(epochSeconds * 1000).toLocaleString();
-  if (left <= 0) return `${when} (expired)`;
-  if (left < 5400) return `${when} (in ${String(Math.max(1, Math.round(left / 60)))} min)`;
-  if (left < 129600) return `${when} (in ${String(Math.round(left / 3600))} h)`;
-  return `${when} (in ${String(Math.round(left / 86400))} days)`;
+  if (left <= 0) return 'expired';
+  if (left < 5400) return `in ${String(Math.max(1, Math.round(left / 60)))} min`;
+  if (left < 129600) return `in ${String(Math.round(left / 3600))} h`;
+  return `in ${String(Math.round(left / 86400))} days`;
 }
 
 export function DhcpLeases() {
@@ -95,8 +95,10 @@ export function DhcpLeases() {
                   <td className="mono">{l.ip}</td>
                   <td>{l.name ?? <span className="muted">—</span>}</td>
                   <td className="mono">{l.hwaddr}</td>
-                  <td className="nowrap">{expires(l.expires)}</td>
-                  <td className="mono wrap-any">{l.clientid ?? <span className="muted">—</span>}</td>
+                  <td className="nowrap" title={l.expires ? new Date(l.expires * 1000).toLocaleString() : undefined}>
+                    {expiresIn(l.expires)}
+                  </td>
+                  <td className="mono nowrap">{l.clientid ?? <span className="muted">—</span>}</td>
                   <td>
                     <button type="button" onClick={() => void remove(l)} disabled={busy}>
                       Delete

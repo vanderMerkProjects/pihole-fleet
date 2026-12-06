@@ -82,7 +82,7 @@ export function systemRouter(ctx: Ctx, registry: ApiRegistry): Router {
   // Leases are per instance, so a deletion names exactly one instance.
   const deleteLeaseSchema = z.object({
     instance: z.string().min(1),
-    ip: z.union([z.ipv4(), z.ipv6()]),
+    ip: z.union([z.ipv4(), z.ipv6()], { error: 'Must be an IPv4 or IPv6 address' }),
   });
   api.post(
     '/dhcp/leases/delete',
