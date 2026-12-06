@@ -44,6 +44,14 @@ needs to be installed on the Pi-holes.
   messages), and blocking can be toggled on all instances.
 - **Diagnosis messages.** Pi-hole's diagnosis messages of every instance in one list, as on
   Pi-hole's own Tools → Pi-hole diagnosis page, each of which can be dismissed.
+- **Network and interfaces.** As on Pi-hole's Tools → Network and Tools → Interfaces pages:
+  - the devices each Pi-hole has seen (hardware address, vendor, IP addresses and names, first
+    seen, last query, number of queries) in one table, each of which can be deleted;
+  - per Pi-hole, its default gateway and interfaces with addresses, link state and traffic.
+- **System**, as on Pi-hole's Settings → System page, side by side for all instances: host,
+  CPU, load, memory, temperature, uptime, Pi-hole/FTL/web versions, DNS cache, DNS replies and
+  DHCP counters, with DNS restart and flushing the DNS log or network table.
+- **DHCP leases**: the active leases of every instance in one list, each of which can be deleted.
 - **Search lists.** Which allow/deny entries, regexes and adlists of each Pi-hole match a
   domain, as on Pi-hole's own Tools → Search Lists page, optionally as a partial match, with
   links to the matching entries. Other pages can link to it with `/search?domain=…`.
@@ -51,7 +59,10 @@ needs to be installed on the Pi-holes.
   - filters on domain, client, blocked or allowed, upstream, status and query type
     (Pi-hole's own filters, with `*` as a wildcard);
   - live mode, refreshed every 2 seconds;
-  - older queries page by page, as far back as each Pi-hole keeps them in memory.
+  - older queries page by page; with a time range (last hour, 24 hours, 7 or 30 days, or custom),
+    on into each Pi-hole's long-term database once its in-memory queries run out;
+  - which allow/deny entry, regex or adlist blocked or allowed each query, linked to it;
+  - Allow / Deny per row: adds an exact entry to the Default group, on the row's Pi-hole or all.
 - **Scheduled sync** (replaces tools like nebula-sync): jobs that run one-way from a source, two-way, or as
   a full Teleporter copy, on an interval, a cron schedule or on demand, with dry runs. Choose which list
   types and settings to sync with include/exclude patterns, how deletions and conflicts are handled, a

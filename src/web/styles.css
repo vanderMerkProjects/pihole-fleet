@@ -252,6 +252,11 @@ a {
 .pre {
   white-space: pre-wrap;
 }
+.plain-list {
+  list-style: none;
+  margin: 0.4rem 0 0;
+  padding: 0;
+}
 .warn-text {
   color: var(--warn);
 }
@@ -897,6 +902,10 @@ ul.plain li {
 }
 .query-filters select {
   max-width: 16rem;
+}
+.query-range {
+  margin-top: -0.4rem;
+  margin-bottom: 0.8rem;
 }
 table.query-log tr.blocked td:first-child {
   box-shadow: inset 3px 0 0 var(--blocked);
