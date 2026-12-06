@@ -9,6 +9,9 @@ let server: Server;
 let url = '';
 let logins = 0;
 let validSid = '';
+// What GET /api/info/messages answers, and the message ids DELETE finds.
+let messagesBody: unknown = {};
+const messageIds = new Set<number>();
 
 beforeAll(async () => {
   const app = express();
@@ -38,6 +41,13 @@ beforeAll(async () => {
     res.writeHead(200, { 'content-type': 'application/json' });
     res.write('{"a":');
     setTimeout(() => res.end('1}'), 500);
+  });
+  app.get('/api/info/messages', (_req, res) => {
+    res.json(messagesBody);
+  });
+  app.delete('/api/info/messages/:id', (req, res) => {
+    if (messageIds.delete(Number(req.params.id))) res.status(204).end();
+    else res.status(404).json({ took: 0.001 });
   });
   app.get('/api/html-error', (_req, res) => {
     res.status(502).type('text/html').send('<html>Bad gateway</html>');
@@ -111,5 +121,58 @@ describe('Fleet.runSequential', () => {
     const [a, b] = await Promise.all([fleet.runSequential(step), fleet.runSequential(step)]);
     expect(maxActive).toBe(1);
     expect([...a, ...b].every((r) => r.ok)).toBe(true);
+  });
+});
+
+describe('PiholeClient diagnosis messages', () => {
+  const html = 'Client <code>192.168.2.42</code> has been rate-limited';
+
+  it('parses the message list', async () => {
+    messagesBody = {
+      messages: [
+        { id: 3, timestamp: 1796584656.5, type: 'RATE_LIMIT', plain: 'Rate-limiting 192.168.2.42', html },
+        { id: 4, type: 'LIST' },
+      ],
+      took: 0.001,
+    };
+    const c = make();
+    await expect(c.getMessages()).resolves.toEqual([
+      { id: 3, timestamp: 1796584656.5, type: 'RATE_LIMIT', plain: 'Rate-limiting 192.168.2.42', html },
+      { id: 4, timestamp: 0, type: 'LIST', plain: '', html: '' },
+    ]);
+    await c.logout();
+  });
+
+  it('reads an empty list as no messages', async () => {
+    messagesBody = { messages: [], took: 0.001 };
+    const c = make();
+    await expect(c.getMessages()).resolves.toEqual([]);
+    await c.logout();
+  });
+
+  it('treats a missing list as an error, never as no messages', async () => {
+    const c = make();
+    for (const body of [{ took: 0.001 }, { messages: null }, { messages: { id: 1 } }]) {
+      messagesBody = body;
+      await expect(c.getMessages()).rejects.toMatchObject({ key: 'bad_response' });
+    }
+    await c.logout();
+  });
+
+  it('rejects a message without a positive integer id', async () => {
+    const c = make();
+    for (const entry of [{ type: 'LIST', plain: 'x' }, { id: '3' }, { id: 1.5 }, { id: 0 }, { id: -2 }, null]) {
+      messagesBody = { messages: [entry] };
+      await expect(c.getMessages()).rejects.toMatchObject({ key: 'bad_response' });
+    }
+    await c.logout();
+  });
+
+  it('dismisses a message, and reports one that is already gone', async () => {
+    messageIds.add(7);
+    const c = make();
+    await expect(c.deleteMessage(7)).resolves.toBe(true);
+    await expect(c.deleteMessage(7)).resolves.toBe(false);
+    await c.logout();
   });
 });
