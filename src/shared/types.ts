@@ -644,7 +644,17 @@ export interface QueryRow {
   replyMs: number | null;
   upstream: string | null;
   dnssec: string | null;
+  // The allow/deny entry or adlist that decided this query; null when none did
+  // or Pi-hole doesn't say.
+  rule: QueryRule | null;
 }
+
+// Pi-hole's `list_id`: an allow/deny entry (exact or regex) or an adlist (block
+// or allow list) of the row's instance. `entry` is null when that instance no
+// longer has it or its lists could not be read.
+export type QueryRule =
+  | { source: 'domain'; id: number; entry: { domain: string; type: DomainType; kind: DomainKind } | null }
+  | { source: 'list'; id: number; entry: { address: string; type: ListType } | null };
 
 // Where each instance's next page starts: the newest query id it may show,
 // just below the oldest one already shown. Ids don't change when a query's
@@ -652,6 +662,9 @@ export interface QueryRow {
 export interface QueryPosition {
   instance: string;
   cursor: number;
+  // Continue in Pi-hole's long-term database: the page has gone past the
+  // queries the instance keeps in memory (about the last 24 hours).
+  disk?: boolean;
 }
 
 export interface QueryFilters {
@@ -670,6 +683,12 @@ export interface QueryLogRequest {
   // Rows per page.
   limit?: number;
   filters?: QueryFilters;
+  // Unix seconds: queries at or after `from` and before `until`. A `from`
+  // older than what an instance keeps in memory reads on into its long-term
+  // database once the in-memory queries run out. Send the same values with
+  // every page of one log.
+  from?: number;
+  until?: number;
   // Omitted for the newest queries; the `next` of an earlier page for older ones.
   page?: QueryPosition[];
 }

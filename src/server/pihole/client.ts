@@ -457,9 +457,13 @@ export class PiholeClient {
       : this.get<Record<string, unknown>>('/history');
   }
   // Query log. Filters are passed through as Pi-hole's own parameters; the
-  // timeout is short because the page polls this in live mode.
-  getQueries(params: Record<string, string | number | undefined>) {
-    return this.request<Record<string, unknown>>('GET', '/queries', { query: params, timeoutMs: 10_000 });
+  // timeout is short because the page polls this in live mode, except for
+  // reads from the long-term database (`disk`), which can be slow.
+  getQueries(params: Record<string, string | number | undefined>, disk = false) {
+    return this.request<Record<string, unknown>>('GET', '/queries', {
+      query: disk ? { ...params, disk: 'true' } : params,
+      timeoutMs: disk ? 60_000 : 10_000,
+    });
   }
   getQuerySuggestions() {
     return this.request<{ suggestions?: Record<string, unknown> }>('GET', '/queries/suggestions', { timeoutMs: 10_000 });

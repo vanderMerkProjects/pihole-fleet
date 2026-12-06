@@ -46,7 +46,10 @@ needs to be installed on the Pi-holes.
   - filters on domain, client, blocked or allowed, upstream, status and query type
     (Pi-hole's own filters, with `*` as a wildcard);
   - live mode, refreshed every 2 seconds;
-  - older queries page by page, as far back as each Pi-hole keeps them in memory.
+  - older queries page by page; with a time range (last hour, 24 hours, 7 or 30 days, or custom),
+    on into each Pi-hole's long-term database once its in-memory queries run out;
+  - which allow/deny entry, regex or adlist blocked or allowed each query, linked to it;
+  - Allow / Deny per row: adds an exact entry to the Default group, on the row's Pi-hole or all.
 - **Scheduled sync** (replaces tools like nebula-sync): jobs that run one-way from a source, two-way, or as
   a full Teleporter copy, on an interval, a cron schedule or on demand, with dry runs. Choose which list
   types and settings to sync with include/exclude patterns, how deletions and conflicts are handled, a

@@ -1,14 +1,53 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { QueryFilters, QueryLogPage, QueryLogRequest, QueryRow, QuerySuggestions } from '../../shared/types.js';
-import { getJson, postJson } from '../api';
-import { ErrorBox, InstanceErrors } from '../components';
+import { Link } from 'react-router-dom';
+import { own } from '../../shared/safe.js';
+import type {
+  DomainEntry,
+  DomainType,
+  InstanceResult,
+  Matrix,
+  QueryFilters,
+  QueryLogPage,
+  QueryLogRequest,
+  QueryRow,
+  QuerySuggestions,
+} from '../../shared/types.js';
+import { getJson, postJson, type Results } from '../api';
+import {
+  ErrorBox,
+  InstanceErrors,
+  InstancePicker,
+  Modal,
+  noneSelected,
+  ResultsPanel,
+  type Selection,
+  useBusy,
+} from '../components';
 import { useInstances } from '../instances';
 import { latestOnly } from '../latest';
-import { requestFilters, sameFilters, type TextFilter } from '../queryFilters';
+import {
+  localInputToSeconds,
+  planAddEntry,
+  RANGE_PRESETS,
+  type RangeChoice,
+  type RangePreset,
+  requestFilters,
+  resolveRange,
+  sameFilters,
+  secondsToLocalInput,
+  type TextFilter,
+} from '../queryFilters';
 
 const LIVE_MS = 2000;
 const LENGTHS = [50, 100, 250, 500];
 const EMPTY: QueryFilters = {};
+const RECENT: RangeChoice = { preset: 'recent' };
+const DAY = 86_400;
+
+interface Span {
+  from?: number;
+  until?: number;
+}
 
 const STATUS_LABELS = new Map([
   ['GRAVITY', 'Blocked (gravity)'],
@@ -41,6 +80,39 @@ function timeLabel(t: number): string {
   return today ? d.toLocaleTimeString() : d.toLocaleString();
 }
 
+const dateLabel = (t: number) => new Date(t * 1000).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+
+// The allow/deny entry or adlist that decided a query, linked to its row on
+// the Allow / deny or Adlists page.
+function RuleNote({ row }: { row: QueryRow }) {
+  const rule = row.rule;
+  if (!rule) return null;
+  const unknown = `Pi-hole's id for it on ${row.instance}, which no longer has it or could not be read`;
+  if (rule.source === 'domain') {
+    const e = rule.entry;
+    if (!e) return <div className="muted small" title={unknown}>Allow/deny entry #{rule.id}</div>;
+    const label = `${e.type === 'allow' ? 'Allow' : 'Deny'} ${e.kind === 'regex' ? 'regex' : 'entry'}`;
+    return (
+      <div className="muted small wrap-any">
+        {label}{' '}
+        <Link to={`/domains?search=${encodeURIComponent(e.domain)}`} className="mono" title="Show it on the Allow / deny page">
+          {e.domain}
+        </Link>
+      </div>
+    );
+  }
+  const e = rule.entry;
+  if (!e) return <div className="muted small" title={unknown}>Adlist #{rule.id}</div>;
+  return (
+    <div className="muted small wrap-any">
+      {e.type === 'allow' ? 'Allowlist' : 'Adlist'}{' '}
+      <Link to={`/lists?search=${encodeURIComponent(e.address)}`} title="Show it on the Adlists page">
+        {e.address}
+      </Link>
+    </div>
+  );
+}
+
 export function QueryLog() {
   const instances = useInstances();
   // '' = every instance, combined into one log.
@@ -66,6 +138,18 @@ export function QueryLog() {
   const [suggestions, setSuggestions] = useState<QuerySuggestions | null>(null);
   const [start] = useState(latestOnly);
   const shown = useRef<Set<string>>(new Set());
+  // The range shown: the choice, what the select shows while a custom range
+  // is being typed, and the absolute times the current log was loaded with
+  // (its older pages must send exactly these).
+  const [range, setRange] = useState<RangeChoice>(RECENT);
+  const [rangeSel, setRangeSel] = useState<RangePreset | 'custom'>('recent');
+  const [custom, setCustom] = useState({ from: '', until: '' });
+  const [customError, setCustomError] = useState<string | null>(null);
+  const [span, setSpan] = useState<Span>({});
+  const spanRef = useRef<Span>({});
+  // Allow / deny from a row, and what that did.
+  const [adding, setAdding] = useState<{ row: QueryRow; type: DomainType } | null>(null);
+  const [added, setAdded] = useState<{ title: string; results: InstanceResult[]; retry: (i: string[]) => void } | null>(null);
 
   // Typing settles for a moment before the log reloads.
   useEffect(() => {
@@ -77,14 +161,17 @@ export function QueryLog() {
     getJson<QuerySuggestions>('/api/queries/suggestions').then(setSuggestions, () => undefined);
   }, []);
 
+  // The newest page works out the range from the current time; older pages
+  // reuse it.
   const request = useCallback(
     (more?: QueryLogPage): QueryLogRequest => ({
       instances: view ? [view] : undefined,
       limit: length,
       filters,
+      ...(more ? spanRef.current : resolveRange(range, Date.now() / 1000)),
       page: more?.next ?? undefined,
     }),
-    [view, length, filters]
+    [view, length, filters, range]
   );
 
   // Every load (refresh, live tick, older page, new filters) goes through
@@ -110,14 +197,18 @@ export function QueryLog() {
   // Newest queries. In live mode this replaces the list on every refresh:
   // Pi-hole updates a query once its answer arrives, so earlier rows change too.
   const loadNewest = useCallback(
-    (markFresh: boolean) =>
-      fetchPage(request(), (p) => {
+    (markFresh: boolean) => {
+      const body = request();
+      return fetchPage(body, (p) => {
+        spanRef.current = { from: body.from, until: body.until };
+        setSpan(spanRef.current);
         const keys = p.rows.map(keyOf);
         setFresh(markFresh ? new Set(keys.filter((k) => !shown.current.has(k))) : new Set());
         shown.current = new Set(keys);
         setHeld(false);
         setPage(p);
-      }),
+      });
+    },
     [fetchPage, request]
   );
 
@@ -181,6 +272,43 @@ export function QueryLog() {
   };
   const filtered = Object.values(draft).some((v) => typeof v === 'string' && v.trim() !== '');
 
+  // A range is for looking back; live mode only follows the newest queries.
+  const chooseRange = (sel: RangePreset | 'custom') => {
+    setRangeSel(sel);
+    setCustomError(null);
+    if (sel === 'custom') {
+      const now = Date.now() / 1000;
+      setCustom((c) => (c.from ? c : { from: secondsToLocalInput(now - DAY), until: '' }));
+      return;
+    }
+    if (sel !== 'recent') setLive(false);
+    setRange({ preset: sel });
+  };
+  const applyCustom = () => {
+    const from = localInputToSeconds(custom.from);
+    const until = localInputToSeconds(custom.until);
+    if (from === undefined) {
+      setCustomError('Choose when the range starts.');
+      return;
+    }
+    if (until !== undefined && until <= from) {
+      setCustomError('The end must be after the start.');
+      return;
+    }
+    setCustomError(null);
+    setLive(false);
+    setRange({ preset: 'custom', from, until });
+  };
+
+  const addFromRow = (row: QueryRow, type: DomainType, comment: string, targets: string[]) =>
+    addToList(row.domain, type, comment, targets).then((results) => {
+      setAdded({
+        title: `${type === 'allow' ? 'Allow' : 'Deny'} ${row.domain}`,
+        results,
+        retry: (again) => void addFromRow(row, type, comment, again).catch((e: unknown) => { setError(e); }),
+      });
+    });
+
   const combined = !view && instances.length > 1;
   const rows = page?.rows ?? [];
   const upstreams = (suggestions?.upstream ?? []).filter((u) => !['blocklist', 'permitted', 'cache'].includes(u));
@@ -205,6 +333,8 @@ export function QueryLog() {
             className={live ? 'primary' : undefined}
             aria-pressed={live}
             onClick={() => { setLive((l) => !l); }}
+            disabled={range.preset !== 'recent'}
+            title={range.preset !== 'recent' ? 'Live mode shows the newest queries: choose Recent queries' : undefined}
           >
             {live ? '● Live' : 'Live'}
           </button>
@@ -261,6 +391,18 @@ export function QueryLog() {
             </option>
           ))}
         </select>
+        <select
+          value={rangeSel}
+          onChange={(e) => { chooseRange(e.target.value as RangePreset | 'custom'); }}
+          aria-label="Time range"
+        >
+          {RANGE_PRESETS.map((p) => (
+            <option key={p.preset} value={p.preset}>
+              {p.label}
+            </option>
+          ))}
+          <option value="custom">Custom range…</option>
+        </select>
         <select value={length} onChange={(e) => { setLength(Number(e.target.value)); }} aria-label="Rows">
           {LENGTHS.map((n) => (
             <option key={n} value={n}>
@@ -275,8 +417,47 @@ export function QueryLog() {
         )}
       </div>
 
+      {rangeSel === 'custom' && (
+        <div className="toolbar query-range">
+          <label>
+            From{' '}
+            <input
+              type="datetime-local"
+              value={custom.from}
+              onChange={(e) => { setCustom((c) => ({ ...c, from: e.target.value })); }}
+            />
+          </label>
+          <label>
+            Until{' '}
+            <input
+              type="datetime-local"
+              value={custom.until}
+              onChange={(e) => { setCustom((c) => ({ ...c, until: e.target.value })); }}
+            />
+          </label>
+          <button type="button" onClick={applyCustom}>
+            Show
+          </button>
+          {customError && <span className="warn-text small">{customError}</span>}
+        </div>
+      )}
+
       <ErrorBox error={error} />
       {page && <InstanceErrors errors={page.errors} />}
+      {added && (
+        <ResultsPanel
+          title={added.title}
+          results={added.results}
+          onRetryFailed={added.retry}
+          onClose={() => { setAdded(null); }}
+        />
+      )}
+      {span.from !== undefined && (
+        <p className="muted small">
+          Queries from {dateLabel(span.from)} {span.until !== undefined ? `until ${dateLabel(span.until)}` : 'until now'}.
+          {span.from < Date.now() / 1000 - DAY - 60 && ' Older ones come from each Pi-hole’s long-term database, which can take a moment.'}
+        </p>
+      )}
       {live && <p className="muted small">Showing the newest {length} queries, refreshed every {LIVE_MS / 1000} seconds.</p>}
 
       <div className="table-wrap">
@@ -291,6 +472,7 @@ export function QueryLog() {
               <th>Status</th>
               <th>Reply</th>
               <th>Upstream</th>
+              <th />
             </tr>
           </thead>
           <tbody>
@@ -313,22 +495,37 @@ export function QueryLog() {
                   </button>
                   {r.clientName && <div className="muted small">{r.clientIp}</div>}
                 </td>
-                <td className="nowrap">
-                  <span className={`badge ${r.blocked ? 'missing' : 'same'}`} title={r.status ?? undefined}>
+                <td>
+                  <span className={`badge nowrap ${r.blocked ? 'missing' : 'same'}`} title={r.status ?? undefined}>
                     {statusLabel(r.status)}
                   </span>
+                  <RuleNote row={r} />
                 </td>
                 <td className="nowrap">
                   {r.reply ?? '—'}
                   {r.replyMs !== null && <span className="muted small"> {r.replyMs < 10 ? r.replyMs.toFixed(1) : Math.round(r.replyMs)} ms</span>}
                 </td>
                 <td className="wrap-any muted">{r.upstream ?? ''}</td>
+                <td className="actions">
+                  <button
+                    type="button"
+                    className="small"
+                    onClick={() => { setAdding({ row: r, type: r.blocked ? 'allow' : 'deny' }); }}
+                    title={r.blocked ? 'Add an allow entry for this domain' : 'Add a deny entry for this domain'}
+                  >
+                    {r.blocked ? 'Allow' : 'Deny'}
+                  </button>
+                </td>
               </tr>
             ))}
             {page && rows.length === 0 && (
               <tr>
-                <td colSpan={combined ? 8 : 7} className="muted center">
-                  {filtered ? 'No queries match these filters.' : 'No queries yet.'}
+                <td colSpan={combined ? 9 : 8} className="muted center">
+                  {filtered
+                    ? 'No queries match these filters.'
+                    : span.from !== undefined
+                      ? 'No queries in this range.'
+                      : 'No queries yet.'}
                 </td>
               </tr>
             )}
@@ -347,6 +544,111 @@ export function QueryLog() {
         </div>
       )}
       {!page && loading && <div className="muted top-gap">Loading…</div>}
+
+      {adding && (
+        <AllowDenyDialog
+          row={adding.row}
+          type={adding.type}
+          onClose={() => { setAdding(null); }}
+          onSubmit={async (comment, targets) => {
+            await addFromRow(adding.row, adding.type, comment, targets);
+            setAdding(null);
+          }}
+        />
+      )}
     </>
+  );
+}
+
+const COMMENT = 'Added from the query log';
+
+const entryKey = (type: DomainType, domain: string) => `${type}/exact/${domain.toLowerCase()}`;
+
+// Adds an exact allow or deny entry for `domain` to the Default group of each
+// target. An instance that already has the entry keeps its own comment and
+// groups: a switched-off one is switched on, one that is on is left alone.
+async function addToList(domain: string, type: DomainType, comment: string, targets: string[]): Promise<InstanceResult[]> {
+  const key = entryKey(type, domain);
+  const matrix = await getJson<Matrix<DomainEntry>>('/api/domains').catch(() => null);
+  const plan = planAddEntry(matrix?.rows.find((r) => r.key === key)?.entries, targets);
+  const results: InstanceResult[] = plan.present.map((instance) => ({ instance, ok: true, data: { unchanged: 1 } }));
+  if (plan.add.length) {
+    const entry = { domain, type, kind: 'exact', comment: comment.trim() || null, groups: ['Default'], enabled: true };
+    const r = await postJson<Results>('/api/domains/apply', { entries: [entry], instances: plan.add });
+    results.push(...r.results);
+  }
+  if (plan.enable.length) {
+    const r = await postJson<Results>('/api/domains/set-enabled', { keys: [key], enabled: true, instances: plan.enable });
+    results.push(...r.results);
+  }
+  return targets.flatMap((t) => results.filter((x) => x.instance === t));
+}
+
+function AllowDenyDialog({
+  row,
+  type,
+  onClose,
+  onSubmit,
+}: {
+  row: QueryRow;
+  type: DomainType;
+  onClose: () => void;
+  onSubmit: (comment: string, targets: string[]) => Promise<void>;
+}) {
+  const instances = useInstances();
+  const [targets, setTargets] = useState<Selection>(instances.length > 1 ? [row.instance] : null);
+  const [comment, setComment] = useState(COMMENT);
+  const [matrix, setMatrix] = useState<Matrix<DomainEntry> | null>(null);
+  const { busy, error, run } = useBusy();
+
+  useEffect(() => {
+    getJson<Matrix<DomainEntry>>('/api/domains').then(setMatrix, () => undefined);
+  }, []);
+
+  const names = targets ?? instances.map((i) => i.name);
+  const entriesOf = (key: string) => matrix?.rows.find((r) => r.key === key)?.entries;
+  const plan = matrix ? planAddEntry(entriesOf(entryKey(type, row.domain)), names) : null;
+  // Pi-hole lets an allow entry win over a deny entry for the same domain.
+  const opposite = entriesOf(entryKey(type === 'allow' ? 'deny' : 'allow', row.domain)) ?? {};
+  const allowWins = type === 'deny' ? names.filter((n) => own(opposite, n)?.enabled) : [];
+  const verb = type === 'allow' ? 'Allow' : 'Deny';
+
+  return (
+    <Modal title={`${verb} ${row.domain}`} onClose={onClose}>
+      <div className="form">
+        <p>
+          Adds an exact {type} entry for <span className="mono">{row.domain}</span> to the Default group.
+        </p>
+        <label>
+          Comment
+          <input value={comment} onChange={(e) => { setComment(e.target.value); }} />
+        </label>
+        <InstancePicker value={targets} onChange={setTargets} label="On" />
+        {plan && plan.present.length > 0 && (
+          <p className="muted small">Already there and on: {plan.present.join(', ')}.</p>
+        )}
+        {plan && plan.enable.length > 0 && (
+          <p className="muted small">Already there but switched off, so it is switched on: {plan.enable.join(', ')}.</p>
+        )}
+        {allowWins.length > 0 && (
+          <p className="warn-text small">
+            {allowWins.join(', ')} also {allowWins.length > 1 ? 'have' : 'has'} an allow entry for this domain, which wins
+            over a deny entry.
+          </p>
+        )}
+        <ErrorBox error={error} />
+        <div className="row gap end">
+          <button type="button" onClick={onClose}>Cancel</button>
+          <button
+            type="button"
+            className="primary"
+            disabled={busy || noneSelected(targets)}
+            onClick={() => void run(() => onSubmit(comment, names))}
+          >
+            {busy ? 'Adding…' : verb}
+          </button>
+        </div>
+      </div>
+    </Modal>
   );
 }

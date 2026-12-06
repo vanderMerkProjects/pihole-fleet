@@ -1,6 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { filterParams } from '../../src/server/fleet/queries.js';
-import { requestFilters, sameFilters } from '../../src/web/queryFilters.js';
+import {
+  localInputToSeconds,
+  planAddEntry,
+  requestFilters,
+  resolveRange,
+  sameFilters,
+  secondsToLocalInput,
+} from '../../src/web/queryFilters.js';
 
 describe('query log text filters', () => {
   it('match typed text anywhere in the domain or client', () => {
@@ -37,5 +44,30 @@ describe('comparing query log filters', () => {
     expect(sameFilters({ domain: '*a*' }, { domain: '*a*' })).toBe(true);
     expect(sameFilters({ domain: '*a*' }, { domain: 'a' })).toBe(false);
     expect(sameFilters({ upstream: 'blocklist' }, {})).toBe(false);
+  });
+});
+
+describe('query log time range', () => {
+  it('sends nothing for recent queries and counts presets back from now', () => {
+    expect(resolveRange({ preset: 'recent' }, 1_000_000.7)).toEqual({});
+    expect(resolveRange({ preset: '1h' }, 1_000_000.7)).toEqual({ from: 996_400 });
+    expect(resolveRange({ preset: '7d' }, 1_000_000)).toEqual({ from: 1_000_000 - 7 * 86_400 });
+    expect(resolveRange({ preset: 'custom', from: 5, until: 9 }, 1_000_000)).toEqual({ from: 5, until: 9 });
+  });
+
+  it('converts datetime-local values in local time both ways', () => {
+    const s = localInputToSeconds('2026-12-06T09:30');
+    expect(s).toBe(Math.floor(new Date(2026, 11, 6, 9, 30).getTime() / 1000));
+    expect(secondsToLocalInput(s ?? 0)).toBe('2026-12-06T09:30');
+    expect(localInputToSeconds('')).toBeUndefined();
+    expect(localInputToSeconds('not a date')).toBeUndefined();
+  });
+});
+
+describe('allow / deny from the query log', () => {
+  it('adds where missing, switches on where off, and leaves the rest', () => {
+    const entries = { a: { enabled: true }, b: { enabled: false }, c: null };
+    expect(planAddEntry(entries, ['a', 'b', 'c', 'd'])).toEqual({ add: ['c', 'd'], enable: ['b'], present: ['a'] });
+    expect(planAddEntry(undefined, ['a'])).toEqual({ add: ['a'], enable: [], present: [] });
   });
 });

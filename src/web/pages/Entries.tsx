@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { own } from '../../shared/safe.js';
 import type { InstanceResult, Matrix, MatrixRow } from '../../shared/types.js';
 import { getJson, postJson, postStream, type Results } from '../api';
@@ -96,7 +97,9 @@ export function EntriesPage({ kind }: { kind: Kind }) {
   const instances = useInstances();
   const [matrix, setMatrix] = useState<Matrix<Entry> | null>(null);
   const [onlyDiff, setOnlyDiff] = useState(false);
-  const [search, setSearch] = useState('');
+  // A link (from the query log) can open the page searching for one entry.
+  const [params] = useSearchParams();
+  const [search, setSearch] = useState(() => params.get('search') ?? '');
   const [typeFilter, setTypeFilter] = useState('');
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [results, setResults] = useState<{ title: string; results: InstanceResult[]; retry?: (i: string[]) => void } | null>(null);
