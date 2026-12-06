@@ -33,11 +33,12 @@ export function isNetmask(s: string): boolean {
 
 // "192.168.0.0/24", "fd00::/64", or an address without a prefix length.
 export function isCidr(s: string): boolean {
-  const [addr = '', prefix, ...rest] = s.split('/');
-  if (rest.length) return false;
+  const slash = s.indexOf('/');
+  const addr = slash < 0 ? s : s.slice(0, slash);
   const v4 = isIPv4(addr);
   if (!v4 && !isIPv6(addr)) return false;
-  if (prefix === undefined) return true;
+  if (slash < 0) return true;
+  const prefix = s.slice(slash + 1);
   if (!/^\d{1,3}$/.test(prefix)) return false;
   return Number(prefix) <= (v4 ? 32 : 128);
 }
@@ -123,9 +124,9 @@ export function pickUpstream(parts: UpstreamParts, addr: string, on: boolean): U
 // "<ip or host name>[#<port>]": no spaces or commas, a valid port if given.
 export function upstreamProblem(entry: string): string | null {
   if (/[\s,]/.test(entry)) return `"${entry}" must not contain spaces or commas`;
-  const hash = entry.lastIndexOf('#');
-  if (hash >= 0 && !isPort(entry.slice(hash + 1))) return `"${entry}" has an invalid port (use address#port)`;
-  if (hash === 0) return `"${entry}" has no address`;
+  const portAt = entry.lastIndexOf('#');
+  if (portAt >= 0 && !isPort(entry.slice(portAt + 1))) return `"${entry}" has an invalid port (use address#port)`;
+  if (portAt === 0) return `"${entry}" has no address`;
   return null;
 }
 

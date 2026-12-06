@@ -209,12 +209,14 @@ export function FieldMeta({ path }: { path: string }) {
   );
 }
 
-// Whether a field can be edited: not when it doesn't exist, or when an
-// environment variable sets it on every instance.
+// Whether a field can be edited: not when the base instance doesn't have it
+// (the form would start from nothing), or when an environment variable sets it
+// on every instance.
 export function useEditable(path: string): boolean {
-  const { row, readable } = useForm();
+  const { row, readable, base } = useForm();
   const r = row(path);
-  return Boolean(r) && !(r && readable.length > 0 && readable.every((i) => r.envLocked.includes(i)));
+  if (!r || own(r.values, base) === undefined) return false;
+  return !(readable.length > 0 && readable.every((i) => r.envLocked.includes(i)));
 }
 
 // A group of fields. For a section that edits one setting (a list), its

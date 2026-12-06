@@ -30,8 +30,9 @@ export function Settings() {
   const [editing, setEditing] = useState<ConfigRow | 'pick' | null>(null);
   // The last apply's results, with its changes so failed instances can be retried.
   const [results, setResults] = useState<{ changes: Change[]; results: InstanceResult[] } | null>(null);
-  // Counts applies, so the guided forms start over from the new values.
-  const [applied, setApplied] = useState(0);
+  // Counts loads and applies, so the guided forms start over from the new
+  // values (and a readable base instance) whenever the settings are read again.
+  const [generation, setGeneration] = useState(0);
   const { busy, error, run } = useBusy();
   const onAll = useLocation().pathname.replace(/\/+$/, '') === '/settings';
 
@@ -40,7 +41,10 @@ export function Settings() {
   const load = useCallback(async () => {
     const latest = startLoad();
     const d = await getJson<SettingsDiff>('/api/settings');
-    if (latest()) setDiff(d);
+    if (latest()) {
+      setDiff(d);
+      setGeneration((n) => n + 1);
+    }
   }, [startLoad]);
   useEffect(() => {
     void run(load);
@@ -85,10 +89,10 @@ export function Settings() {
       {diff && (
         <Routes>
           <Route index element={<AllSettings diff={diff} onSet={setEditing} onApply={apply} />} />
-          {/* Keyed by the applies, so a form starts over from the new values. */}
-          <Route path="dns" element={<DnsForm key={applied} diff={diff} onApply={apply} />} />
-          <Route path="dhcp" element={<DhcpForm key={applied} diff={diff} onApply={apply} />} />
-          <Route path="privacy" element={<PrivacyForm key={applied} diff={diff} onApply={apply} />} />
+          {/* Keyed by the loads and applies, so a form starts over from the new values. */}
+          <Route path="dns" element={<DnsForm key={generation} diff={diff} onApply={apply} />} />
+          <Route path="dhcp" element={<DhcpForm key={generation} diff={diff} onApply={apply} />} />
+          <Route path="privacy" element={<PrivacyForm key={generation} diff={diff} onApply={apply} />} />
           <Route path="*" element={<Navigate to="/settings" replace />} />
         </Routes>
       )}
@@ -113,7 +117,7 @@ export function Settings() {
             setPending(null);
             // A failed reload shows its error; Apply itself is done.
             await run(load);
-            setApplied((n) => n + 1);
+            setGeneration((n) => n + 1);
           }}
         />
       )}

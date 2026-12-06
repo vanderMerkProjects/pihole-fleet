@@ -394,7 +394,7 @@ textarea {
 .form-section .field + .field {
   margin-top: 0.9rem;
 }
-.field > input:not([type='checkbox']):not([type='radio']) {
+.field > input:not([type='checkbox'], [type='radio']) {
   display: block;
   width: 100%;
   max-width: 24rem;
