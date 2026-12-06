@@ -4,6 +4,7 @@ import express, { type Router } from 'express';
 import { z } from 'zod';
 import { own, setOwn } from '../../shared/safe.js';
 import type { CombinedStats, DiagnosisMessage, DiagnosisMessages, InstanceStatus } from '../../shared/types.js';
+import { TtlCache } from '../fleet/cache.js';
 import { errorResult } from '../fleet/fleet.js';
 import { readGravityOutput } from '../pihole/gravity.js';
 import {
@@ -33,6 +34,11 @@ type Raw = Record<string, unknown>;
 // Clients drawn separately in the client activity chart (one per series colour).
 const CLIENT_ACTIVITY_SERIES = 6;
 
+// How long an instance's long-term client history is reused. It is the
+// largest read of the dashboard (every client in every 10-minute slot of up to
+// 90 days) and changes little between refreshes; the live range is not cached.
+const CLIENT_HISTORY_TTL_MS = 5 * 60_000;
+
 type Settled<T> = { value: T } | { error: string };
 const settle = <T>(p: Promise<T>): Promise<Settled<T>> =>
   p.then(
@@ -44,6 +50,8 @@ const settle = <T>(p: Promise<T>): Promise<Settled<T>> =>
 export function overviewRouter(ctx: Ctx, registry: ApiRegistry): Router {
   const r = express.Router();
   const api = documented(r, registry, 'Overview');
+  // Lives as long as this fleet: a change to the instances builds a new one.
+  const clientHistoryCache = new TtlCache<ParsedClientHistory>(CLIENT_HISTORY_TTL_MS);
 
   api.get('/instances', { scope: 'read', summary: 'List the Pi-hole instances' }, (_req, res) => {
     res.json(ctx.fleet.list());
@@ -112,7 +120,11 @@ export function overviewRouter(ctx: Ctx, registry: ApiRegistry): Router {
         // Parsed here, so a response without its list is an error for this
         // instance. These two fail on their own: the instance's other stats
         // are still shown.
-        settle(c.getClientHistory(window).then(parseClientHistory)),
+        settle(
+          window
+            ? clientHistoryCache.get(`${range}:${c.name}`, () => c.getClientHistory(window).then(parseClientHistory))
+            : c.getClientHistory().then(parseClientHistory)
+        ),
         settle(c.getQueryTypes(window).then(parseQueryTypes)),
       ]);
       return {
