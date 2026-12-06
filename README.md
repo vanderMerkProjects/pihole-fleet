@@ -46,6 +46,9 @@ needs to be installed on the Pi-holes.
   - the devices each Pi-hole has seen (hardware address, vendor, IP addresses and names, first
     seen, last query, number of queries) in one table, each of which can be deleted;
   - per Pi-hole, its default gateway and interfaces with addresses, link state and traffic.
+- **Search lists.** Which allow/deny entries, regexes and adlists of each Pi-hole match a
+  domain, as on Pi-hole's own Tools → Search Lists page, optionally as a partial match, with
+  links to the matching entries. Other pages can link to it with `/search?domain=…`.
 - **Query log.** The queries of all Pi-holes merged into one log, or of one Pi-hole on its own:
   - filters on domain, client, blocked or allowed, upstream, status and query type
     (Pi-hole's own filters, with `*` as a wildcard);

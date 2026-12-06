@@ -156,6 +156,78 @@ export interface NetworkInterfaces {
   errors: Record<string, string>;
 }
 
+// One instance's answer to Pi-hole's Search Lists (GET /api/search/{domain}),
+// with group ids as Pi-hole gives them.
+export interface PiSearchDomain {
+  id: number;
+  domain: string;
+  type: DomainType;
+  kind: DomainKind;
+  comment: string | null;
+  enabled: boolean;
+  groups: number[];
+}
+
+// A gravity entry that matched, with the adlist it comes from.
+export interface PiSearchGravity {
+  // The adlist's id.
+  id: number;
+  // The matching entry in that list.
+  domain: string;
+  address: string;
+  type: ListType;
+  comment: string | null;
+  enabled: boolean;
+  groups: number[];
+}
+
+export interface PiSearch {
+  domains: PiSearchDomain[];
+  gravity: PiSearchGravity[];
+  // Matches Pi-hole found, which may be more than it returned (its limit
+  // applies to each kind of match).
+  total: number;
+  // Rows Pi-hole returned.
+  returned: number;
+}
+
+export interface ListSearchEntry {
+  domain: string;
+  type: DomainType;
+  kind: DomainKind;
+  comment: string | null;
+  enabled: boolean;
+  groups: string[];
+}
+
+export interface ListSearchList {
+  address: string;
+  type: ListType;
+  comment: string | null;
+  enabled: boolean;
+  groups: string[];
+  // The list's entries that matched.
+  domains: string[];
+}
+
+export interface InstanceListSearch {
+  instance: string;
+  entries: ListSearchEntry[];
+  lists: ListSearchList[];
+  total: number;
+  // Pi-hole left out matches beyond the limit.
+  truncated: boolean;
+}
+
+export interface ListSearchResult {
+  domain: string;
+  partial: boolean;
+  limit: number;
+  // In fleet order; instances that failed are in errors instead.
+  instances: InstanceListSearch[];
+  errors: Record<string, string>;
+}
+
 export interface PiClient {
   id: number;
   client: string;
