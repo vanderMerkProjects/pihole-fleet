@@ -4,6 +4,7 @@
 import { field, own, setOwn } from '../../shared/safe.js';
 import type {
   ClientEntry,
+  ConfigOption,
   ConfigRow,
   DnsRecordEntry,
   DomainEntry,
@@ -146,6 +147,11 @@ export interface FlatConfigItem {
   value: unknown;
   type?: string;
   description?: string;
+  // Pi-hole's default value, the values an enum allows, and its description
+  // of the values other settings allow.
+  default?: unknown;
+  options?: ConfigOption[];
+  allowed?: string;
   restartsDns: boolean;
   envLocked: boolean;
 }
@@ -154,9 +160,25 @@ function isDetailedItem(v: unknown): v is {
   value: unknown;
   type?: string;
   description?: string;
+  default?: unknown;
+  allowed?: unknown;
   flags?: { restart_dnsmasq?: boolean; env_var?: boolean };
 } {
   return typeof v === 'object' && v !== null && !Array.isArray(v) && 'value' in v && ('flags' in v || 'type' in v);
+}
+
+// Enums list their values as [{ item, description }]; other settings describe
+// what they allow in a sentence (or give null).
+function readAllowed(allowed: unknown): Pick<FlatConfigItem, 'options' | 'allowed'> {
+  if (typeof allowed === 'string') return allowed ? { allowed } : {};
+  if (!Array.isArray(allowed)) return {};
+  const options: ConfigOption[] = [];
+  for (const a of allowed as unknown[]) {
+    const item = typeof a === 'object' && a !== null ? (a as { item?: unknown; description?: unknown }) : undefined;
+    if (typeof item?.item !== 'string' && typeof item?.item !== 'number') continue;
+    options.push({ value: item.item, ...(typeof item.description === 'string' ? { description: item.description } : {}) });
+  }
+  return options.length ? { options } : {};
 }
 
 // Flattens GET /api/config?detailed=true into dotted paths.
@@ -169,6 +191,8 @@ export function flattenDetailedConfig(tree: Record<string, unknown>, prefix = ''
         value: v.value,
         type: v.type,
         description: v.description,
+        ...('default' in v ? { default: v.default } : {}),
+        ...readAllowed(v.allowed),
         restartsDns: Boolean(v.flags?.restart_dnsmasq),
         envLocked: Boolean(v.flags?.env_var),
       });
@@ -186,6 +210,11 @@ const SECRET_SEGMENT = /(pwhash|secret|password|passwd|token|apikey|api_key|priv
 export function isSecretPath(path: string): boolean {
   const last = path.split('.').pop() ?? '';
   return SECRET_SEGMENT.test(last);
+}
+
+// A secret by its name, or a write-only password by its type.
+export function isSecretItem(path: string, item?: Pick<FlatConfigItem, 'type'>): boolean {
+  return isSecretPath(path) || Boolean(item?.type?.startsWith('password'));
 }
 
 export const REDACTED = '[redacted]';
@@ -240,8 +269,8 @@ export function buildSettingsRows(
 
   const rows: ConfigRow[] = [];
   for (const path of [...paths].sort()) {
-    const secret = isSecretPath(path);
     const items = readable.map((i) => [i, byInstance.get(i)?.get(path)] as const);
+    const secret = isSecretPath(path) || items.some(([, it]) => isSecretItem(path, it));
     const raw = items.map(([, it]) => (it ? JSON.stringify(it.value) : undefined));
     const differs = secret
       ? items.some(([, it]) => secretIsSet(it) !== secretIsSet(items.at(0)?.[1]))
@@ -265,6 +294,10 @@ export function buildSettingsRows(
       envLocked: items.filter(([, it]) => it?.envLocked).map(([i]) => i),
       type: first?.type,
       description: first?.description,
+      // A secret's default is left out with its value.
+      ...(!secret && first && 'default' in first ? { default: first.default } : {}),
+      ...(first?.options ? { options: first.options } : {}),
+      ...(first?.allowed ? { allowed: first.allowed } : {}),
     });
   }
   return rows;

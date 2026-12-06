@@ -7,7 +7,7 @@
 import { randomBytes } from 'node:crypto';
 import type { AuditLog } from '../audit.js';
 import type { AppConfig } from '../config.js';
-import { isIgnored, isSecretPath } from '../fleet/diff.js';
+import { isIgnored, isSecretItem } from '../fleet/diff.js';
 import { errorResult, type Fleet } from '../fleet/fleet.js';
 import { GravityFailedError, readGravityOutput } from '../pihole/gravity.js';
 import {
@@ -430,7 +430,7 @@ export class SyncEngine {
       .filter(
         (path) =>
           filter(path) &&
-          !isSecretPath(path) &&
+          !isSecretItem(path, items.get(path)) &&
           !NEVER_SYNCED_SETTINGS.has(path) &&
           !isIgnored(path, this.deps.cfg.settingsDiff.ignore)
       )
