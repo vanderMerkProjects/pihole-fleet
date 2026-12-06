@@ -125,6 +125,15 @@ describe('renaming an entry', () => {
     expect(f.calls).toEqual([`delete allow/regex/${OLD}`]);
   });
 
+  it('finishes a retry that sends an empty comment, which Pi-hole stores as none', async () => {
+    const f = fakeClient([
+      { ...base, domain: OLD, type: 'allow', kind: 'regex' },
+      { ...base, domain: NEW, type: 'allow', kind: 'regex', comment: null },
+    ]);
+    await renameOnInstance(domains, f.client as never, `allow/regex/${OLD}`, entry(NEW, { comment: '' }), false);
+    expect(f.calls).toEqual([`delete allow/regex/${OLD}`]);
+  });
+
   it('treats a change of case in an exact domain as the same entry', async () => {
     const f = fakeClient([{ ...base, domain: 'example.com', type: 'deny', kind: 'exact' }]);
     const body = domains.schema.parse(entry('EXAMPLE.com', { type: 'deny', kind: 'exact' }));
