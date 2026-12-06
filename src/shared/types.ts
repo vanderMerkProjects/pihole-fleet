@@ -40,6 +40,29 @@ export interface PiGroup {
   date_modified?: number;
 }
 
+// One Pi-hole diagnosis message (Tools → Pi-hole diagnosis). `html` is Pi-hole's
+// own markup for the same text: show it as text, never as HTML.
+export interface PiMessage {
+  id: number;
+  // Unix time in seconds.
+  timestamp: number;
+  type: string;
+  plain: string;
+  html: string;
+}
+
+export interface DiagnosisMessage extends PiMessage {
+  instance: string;
+}
+
+export interface DiagnosisMessages {
+  instances: string[];
+  // Newest first, all instances together.
+  messages: DiagnosisMessage[];
+  // Instances whose messages could not be read.
+  errors: Record<string, string>;
+}
+
 export interface PiClient {
   id: number;
   client: string;
