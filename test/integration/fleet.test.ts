@@ -321,16 +321,27 @@ describe('settings', () => {
 
 describe('stats and status', () => {
   it('returns combined stats and per-instance status', async () => {
-    const stats = await api<{ totals: { queries: number; perInstance: Record<string, unknown> }; errors: object }>(
-      'GET',
-      '/api/stats?range=24h'
-    );
+    const stats = await api<{
+      totals: { queries: number; perInstance: Record<string, unknown> };
+      errors: object;
+      clientActivity: { history: unknown[]; step: number | null };
+      queryTypes: { key: string }[];
+    }>('GET', '/api/stats?range=24h');
     expect(stats.errors).toEqual({});
+    expect(stats.clientActivity.history.length).toBeGreaterThan(0);
+    expect(stats.clientActivity.step).toBeNull();
+    expect(stats.queryTypes.map((t) => t.key)).toContain('AAAA');
     expect(Object.keys(stats.totals.perInstance).sort()).toEqual([A.name, B.name].sort());
     const status = await api<{ name: string; reachable: boolean }[]>('GET', '/api/status');
     expect(status.every((s) => s.reachable)).toBe(true);
-    const longRange = await api<{ errors: object }>('GET', '/api/stats?range=7d');
+    const longRange = await api<{ errors: object; clientActivity: { history: unknown[]; step: number | null } }>(
+      'GET',
+      '/api/stats?range=7d'
+    );
     expect(longRange.errors).toEqual({});
+    // Hourly buckets over the whole week, empty ones included.
+    expect(longRange.clientActivity.step).toBe(3600);
+    expect(longRange.clientActivity.history.length).toBeGreaterThanOrEqual(168);
   });
 });
 

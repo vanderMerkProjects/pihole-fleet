@@ -7,22 +7,31 @@ import type { CombinedStats, DiagnosisMessage, DiagnosisMessages, InstanceStatus
 import { errorResult } from '../fleet/fleet.js';
 import { readGravityOutput } from '../pihole/gravity.js';
 import {
+  CLIENT_ACTIVITY_STEP,
   clientKeyOf,
   clientLabelOf,
   domainKeyOf,
+  mergeClientActivity,
   mergeCounts,
   mergeHistory,
+  mergeQueryTypes,
   mergeTotals,
   normalizeSummary,
+  parseClientHistory,
+  parseQueryTypes,
   RANGES,
   upstreamKeyOf,
   upstreamLabelOf,
   type NormalizedSummary,
+  type ParsedClientHistory,
 } from '../fleet/stats.js';
 import { type ApiRegistry, documented } from '../api/registry.js';
 import { checkInstances, type Ctx, instancesSchema, parseBody, userOf, wrap } from './context.js';
 
 type Raw = Record<string, unknown>;
+
+// Clients drawn separately in the client activity chart (one per series colour).
+const CLIENT_ACTIVITY_SERIES = 6;
 
 
 export function overviewRouter(ctx: Ctx, registry: ApiRegistry): Router {
@@ -67,7 +76,7 @@ export function overviewRouter(ctx: Ctx, registry: ApiRegistry): Router {
     '/stats',
     {
       scope: 'read',
-      summary: 'Combined stats: totals, top domains, blocked domains, clients, upstreams and history',
+      summary: 'Combined stats: totals, top domains, blocked domains, clients, upstreams, query types, history and client activity',
       query: [
         { name: 'range', description: 'Time range, as on the dashboard (for example 24h). Default 24h.' },
         { name: 'count', description: 'Entries per top list, 1 to 50. Default 10.' },
@@ -86,25 +95,47 @@ export function overviewRouter(ctx: Ctx, registry: ApiRegistry): Router {
     const window = span ? { from: now - span, until: now } : undefined;
 
     const results = await ctx.fleet.runAll(async (c) => {
-      const [summary, topDomains, topBlocked, topClients, upstreams, history] = await Promise.all([
+      const [summary, topDomains, topBlocked, topClients, upstreams, history, clientHistory, queryTypes] = await Promise.all([
         window ? c.getDatabaseSummary(window.from, window.until) : c.getSummary(),
         c.getTopDomains(depth, false, window),
         c.getTopDomains(depth, true, window),
         c.getTopClients(depth, false, window),
         c.getUpstreams(window),
         c.getHistory(window),
+        c.getClientHistory(window),
+        c.getQueryTypes(window),
       ]);
-      return { summary, topDomains, topBlocked, topClients, upstreams, history };
+      // Parsed here, so a response without its list fails this instance.
+      return {
+        summary,
+        topDomains,
+        topBlocked,
+        topClients,
+        upstreams,
+        history,
+        clientHistory: parseClientHistory(clientHistory),
+        queryTypes: parseQueryTypes(queryTypes),
+      };
     });
 
-    type Data = { summary: Raw; topDomains: Raw; topBlocked: Raw; topClients: Raw; upstreams: Raw; history: Raw };
+    type Data = {
+      summary: Raw;
+      topDomains: Raw;
+      topBlocked: Raw;
+      topClients: Raw;
+      upstreams: Raw;
+      history: Raw;
+      clientHistory: ParsedClientHistory;
+      queryTypes: Map<string, number>;
+    };
     const ok: [string, Data][] = [];
     const errors: Record<string, string> = {};
     for (const x of results) {
       if (x.ok) ok.push([x.instance, x.data]);
       else setOwn(errors, x.instance, x.error);
     }
-    const pick = (select: (d: Data) => Raw) => Object.fromEntries(ok.map(([i, d]) => [i, select(d)]));
+    const pick = <T>(select: (d: Data) => T): Record<string, T> => Object.fromEntries(ok.map(([i, d]) => [i, select(d)]));
+    const step = own(CLIENT_ACTIVITY_STEP, range);
 
     const summaries: Record<string, NormalizedSummary> = Object.fromEntries(
       Object.entries(pick((d) => d.summary)).map(([i, s]) => [i, normalizeSummary(s)])
@@ -120,6 +151,12 @@ export function overviewRouter(ctx: Ctx, registry: ApiRegistry): Router {
       topClients: mergeCounts(pick((d) => d.topClients), 'clients', clientKeyOf, clientLabelOf, count),
       upstreams: mergeCounts(pick((d) => d.upstreams), 'upstreams', upstreamKeyOf, upstreamLabelOf, 20),
       history: mergeHistory(pick((d) => d.history)),
+      clientActivity: mergeClientActivity(
+        pick((d) => d.clientHistory),
+        CLIENT_ACTIVITY_SERIES,
+        window && step ? { ...window, step } : undefined
+      ),
+      queryTypes: mergeQueryTypes(pick((d) => d.queryTypes)),
     };
     res.json(body);
   }));

@@ -456,6 +456,18 @@ export class PiholeClient {
       ? this.get<Record<string, unknown>>('/history/database', range)
       : this.get<Record<string, unknown>>('/history');
   }
+  // Live: N=0 returns every client, so the fleet-wide ranking is not cut short
+  // by each instance's own top N.
+  getClientHistory(range?: { from: number; until: number }) {
+    return range
+      ? this.get<Record<string, unknown>>('/history/database/clients', range)
+      : this.get<Record<string, unknown>>('/history/clients', { N: 0 });
+  }
+  getQueryTypes(range?: { from: number; until: number }) {
+    return range
+      ? this.get<Record<string, unknown>>('/stats/database/query_types', range)
+      : this.get<Record<string, unknown>>('/stats/query_types');
+  }
   // Query log. Filters are passed through as Pi-hole's own parameters; the
   // timeout is short because the page polls this in live mode.
   getQueries(params: Record<string, string | number | undefined>) {

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import type { CombinedStats, CountItem, HistoryPoint, InstanceResult, InstanceStatus } from '../../shared/types.js';
+import type { ClientActivity, CombinedStats, CountItem, HistoryPoint, InstanceResult, InstanceStatus } from '../../shared/types.js';
 import { own } from '../../shared/safe.js';
 import { getJson, postJson, type Results } from '../api';
 import { ErrorBox, fmt, InstanceErrors, ResultsPanel, timeAgo, useBusy } from '../components';
@@ -179,11 +179,16 @@ export function Dashboard() {
               </tbody>
             </table>
           </section>
+          <section className="card">
+            <h2>Client activity</h2>
+            <ClientActivityChart activity={stats.clientActivity} />
+          </section>
           <section className="grid-2">
+            <TopList title="Query types" items={stats.queryTypes.filter((i) => i.count > 0)} share />
+            <TopList title="Upstreams" items={stats.upstreams} />
             <TopList title="Top permitted domains" items={stats.topDomains} depth={stats.topDepth} />
             <TopList title="Top blocked domains" items={stats.topBlocked} depth={stats.topDepth} />
             <TopList title="Top clients" items={stats.topClients} depth={stats.topDepth} />
-            <TopList title="Upstreams" items={stats.upstreams} />
           </section>
         </>
       )}
@@ -201,8 +206,10 @@ function Stat({ label, value, note }: { label: string; value: string; note?: str
   );
 }
 
-function TopList({ title, items, depth }: { title: string; items: CountItem[]; depth?: number }) {
+// With `share`, each count also shows its part of the list's total.
+function TopList({ title, items, depth, share }: { title: string; items: CountItem[]; depth?: number; share?: boolean }) {
   const max = Math.max(1, ...items.map((i) => i.count));
+  const total = items.reduce((a, i) => a + i.count, 0);
   return (
     <div className="card">
       <h2 title={depth ? `Combined from each instance's top ${depth}` : undefined}>{title}</h2>
@@ -212,7 +219,10 @@ function TopList({ title, items, depth }: { title: string; items: CountItem[]; d
           <li key={i.key} title={Object.entries(i.perInstance).map(([n, c]) => `${n}: ${fmt.format(c)}`).join('\n')}>
             <span className="bar" ref={(el) => el?.style.setProperty('--w', `${(i.count / max) * 100}%`)} />
             <span className="label">{i.label}</span>
-            <span className="num">{fmt.format(i.count)}</span>
+            <span className="num">
+              {fmt.format(i.count)}
+              {share && total > 0 && <span className="muted"> · {((i.count / total) * 100).toFixed(1)}%</span>}
+            </span>
           </li>
         ))}
       </ol>
@@ -240,8 +250,7 @@ function HistoryChart({
   const y = (v: number) => H - (v / max) * (H - 10);
   const first = points[0]?.timestamp ?? 0;
   const last = points[points.length - 1]?.timestamp ?? 0;
-  const label = (ts: number) =>
-    new Date(ts * 1000).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+  const label = chartTime;
 
   return (
     <div className="chart">
@@ -296,6 +305,116 @@ function HistoryChart({
         </span>
         <span>{label(last)}</span>
       </div>
+    </div>
+  );
+}
+
+// Client series colours. This order of the shared series colours keeps
+// neighbouring segments apart for colour-blind readers.
+const CLIENT_CLASSES = ['s0', 's1', 's3', 's2', 's5', 's4'];
+
+const chartTime = (ts: number) =>
+  new Date(ts * 1000).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+
+function ClientActivityChart({ activity }: { activity: ClientActivity }) {
+  const { clients, history, others } = activity;
+  if (history.length === 0 || (clients.length === 0 && others === 0)) return <p className="muted">No client activity</p>;
+  // A client keeps its colour while the ranking changes: colours go by
+  // address, not by rank.
+  const byAddress = clients.map((c) => c.key).sort();
+  const classOf = (key: string) => CLIENT_CLASSES[byAddress.indexOf(key) % CLIENT_CLASSES.length];
+  const W = 900;
+  const H = 180;
+  const pad = 4;
+  const sumOf = (p: (typeof history)[number]) => p.counts.reduce((a, n) => a + n, 0) + p.others;
+  const max = Math.max(1, ...history.map(sumOf));
+  const bw = (W - pad * 2) / history.length;
+  const y = (v: number) => H - (v / max) * (H - 10);
+  const first = history[0]?.timestamp ?? 0;
+  const last = history[history.length - 1]?.timestamp ?? 0;
+  const total = clients.reduce((a, c) => a + c.count, 0) + others;
+  const pct = (n: number) => (total > 0 ? ((n / total) * 100).toFixed(1) : '0.0');
+
+  return (
+    <div className="chart">
+      <svg viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" role="img" aria-label="Client activity">
+        {history.map((p, idx) => {
+          const x = pad + idx * bw;
+          const w = Math.max(bw - 1, 0.5);
+          let acc = 0;
+          const seg = (key: string, cls: string | undefined, v: number) => {
+            const top = y(acc + v);
+            const h = y(acc) - top;
+            acc += v;
+            return v > 0 ? <rect key={key} className={cls} x={x} y={top} width={w} height={h} /> : null;
+          };
+          return (
+            <g key={p.timestamp}>
+              {clients.map((c, k) => seg(c.key, classOf(c.key), p.counts.at(k) ?? 0))}
+              {seg('others', 'other', p.others)}
+              <title>
+                {[
+                  chartTime(p.timestamp),
+                  ...clients.flatMap((c, k) => ((p.counts.at(k) ?? 0) > 0 ? [`${c.label}: ${fmt.format(p.counts.at(k) ?? 0)}`] : [])),
+                  ...(p.others > 0 ? [`other clients: ${fmt.format(p.others)}`] : []),
+                ].join('\n')}
+              </title>
+            </g>
+          );
+        })}
+      </svg>
+      <div className="row between tiny muted">
+        <span>{chartTime(first)}</span>
+        <span className="legend">
+          {clients.map((c) => (
+            <span key={c.key}>
+              <i className={classOf(c.key)} /> {c.label}
+            </span>
+          ))}
+          {others > 0 && (
+            <span>
+              <i className="other" /> other clients
+            </span>
+          )}
+        </span>
+        <span>{chartTime(last)}</span>
+      </div>
+      <table className="compact top-gap">
+        <thead>
+          <tr>
+            <th>Client</th>
+            <th className="num">Queries</th>
+            <th className="num">%</th>
+          </tr>
+        </thead>
+        <tbody>
+          {clients.map((c) => (
+            <tr key={c.key} title={Object.entries(c.perInstance).map(([n, v]) => `${n}: ${fmt.format(v)}`).join('\n')}>
+              <td>
+                <span className="legend">
+                  <i className={classOf(c.key)} />
+                </span>{' '}
+                {c.label}
+                {c.label !== c.key && <span className="muted small"> {c.key}</span>}
+              </td>
+              <td className="num">{fmt.format(c.count)}</td>
+              <td className="num">{pct(c.count)}</td>
+            </tr>
+          ))}
+          {others > 0 && (
+            <tr>
+              <td>
+                <span className="legend">
+                  <i className="other" />
+                </span>{' '}
+                other clients
+              </td>
+              <td className="num">{fmt.format(others)}</td>
+              <td className="num">{pct(others)}</td>
+            </tr>
+          )}
+        </tbody>
+      </table>
     </div>
   );
 }

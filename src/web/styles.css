@@ -20,6 +20,7 @@
   --s3: #2aa198;
   --s4: #c0478c;
   --s5: #8a9a2b;
+  --other: #a7b2ae;
   --radius: 8px;
   --mono: ui-monospace, 'Cascadia Code', 'SF Mono', Menlo, Consolas, monospace;
   font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
@@ -37,6 +38,7 @@
     --border: #2c3634;
     --accent: #3aa688;
     --accent-text: #08110e;
+    --other: #56635e;
     --ok-bg: #16302a;
     --warn-bg: #3a2e16;
     --bad-bg: #3b1d1a;
@@ -723,9 +725,16 @@ td.new {
   fill: var(--s5);
   background: var(--s5);
 }
+.chart .other,
+.legend .other {
+  fill: var(--other);
+  background: var(--other);
+}
 .legend {
   display: inline-flex;
-  gap: 0.9rem;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.3rem 0.9rem;
 }
 .legend i {
   display: inline-block;
