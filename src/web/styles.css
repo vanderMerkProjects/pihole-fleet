@@ -963,3 +963,41 @@ pre.code {
 .api-op .method.delete {
   color: var(--bad);
 }
+
+/* Tail log files */
+.tail-log {
+  height: calc(100vh - 13rem);
+  min-height: 240px;
+  overflow: auto;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 0.6rem;
+  font-family: var(--mono);
+  font-size: 0.78rem;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.tail-log .time {
+  color: var(--muted);
+  margin-right: 0.6rem;
+}
+.tail-log .prio {
+  font-weight: 600;
+  margin-right: 0.6rem;
+}
+.tail-log .bad {
+  color: var(--bad);
+}
+.tail-log .warn {
+  color: var(--warn);
+}
+.tail-log .debug {
+  color: var(--muted);
+}
+.tail-log .note {
+  color: var(--muted);
+  font-style: italic;
+  margin: 0.2rem 0;
+}

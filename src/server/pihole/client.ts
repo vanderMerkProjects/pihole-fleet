@@ -15,6 +15,8 @@ import type {
   PiGroup,
   PiList,
   PiMessage,
+  PiLog,
+  LogFile,
   DomainKind,
   DomainType,
   ListType,
@@ -51,6 +53,8 @@ interface Processed {
 }
 
 const ALREADY_PRESENT = /already present/i;
+
+const isCount = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0;
 
 class Semaphore {
   private queue: (() => void)[] = [];
@@ -498,6 +502,33 @@ export class PiholeClient {
       if (err instanceof PiholeApiError && err.status === 404) return false;
       throw err;
     }
+  }
+  // A log file's lines after `nextID`, or Pi-hole's whole buffer without it.
+  // Without its list or a usable nextID the answer is an error: a broken
+  // cursor would silently stop the tail. Errors never quote the log itself.
+  async getLog(file: LogFile, nextID?: number): Promise<PiLog> {
+    const r = await this.request<{ log?: unknown[]; nextID?: unknown; pid?: unknown; file?: unknown }>(
+      'GET',
+      `/logs/${file}`,
+      { query: { nextID }, timeoutMs: 10_000 }
+    );
+    const lines = this.listOf(r.log, 'log').map((l) => {
+      const o = (l ?? {}) as Record<string, unknown>;
+      return {
+        timestamp: typeof o.timestamp === 'number' ? o.timestamp : 0,
+        message: typeof o.message === 'string' ? o.message : '',
+        prio: typeof o.prio === 'string' && o.prio !== '' ? o.prio : null,
+      };
+    });
+    if (!isCount(r.nextID)) {
+      throw new PiholeApiError(`Unexpected response from ${this.name}: no nextID for the log`, 502, 'bad_response');
+    }
+    return {
+      lines,
+      nextID: r.nextID,
+      pid: isCount(r.pid) ? r.pid : null,
+      file: typeof r.file === 'string' && r.file !== '' ? r.file : null,
+    };
   }
   getBlocking() {
     return this.get<{ blocking: string; timer: number | null }>('/dns/blocking');
