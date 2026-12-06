@@ -187,7 +187,7 @@ export async function applyOnInstance<E extends object>(
   const failures: string[] = [];
   await mapLimit(entries, 4, async (e) => {
     const existing = current?.get(a.keyOf(e));
-    if (existing && a.compareFields.every((f) => JSON.stringify(field(existing, f)) === JSON.stringify(field(e, f)))) {
+    if (existing && sameFields(a, existing, e)) {
       stats.unchanged++;
       return;
     }
@@ -226,11 +226,24 @@ export async function removeVerified<E extends object>(a: Adapter<E>, c: PiholeC
   }
 }
 
+// Whether two entries under the same key hold the same settings, as Pi-hole
+// stores them: group names are a set (read back sorted, a request has any
+// order), and an empty comment is read back as none.
+function sameFields<E extends object>(a: Adapter<E>, x: E, y: E): boolean {
+  const norm = (v: unknown) =>
+    JSON.stringify(Array.isArray(v) ? [...new Set(v.map(String))].sort() : v === '' || v === undefined ? null : v);
+  return a.compareFields.every((f) => norm(field(x, f)) === norm(field(y, f)));
+}
+
 // Replaces the entry stored under `from` with `entry` on one instance. The new
 // entry goes in first, so a failure leaves both rather than neither. An
 // instance without the old entry simply gets the new one. An instance that
-// already has an entry under the new key is refused: replacing would
-// overwrite that entry's own comment, groups and state.
+// already has a different entry under the new key is refused: replacing would
+// overwrite that entry's own comment, groups and state. Afterwards the new
+// entry is checked again: a concurrent delete or a rename the other way (B to
+// A while this one moves A to B) can have removed it, and writing it back
+// keeps the rename from ending with neither. One that is there but was edited
+// meanwhile is left as it is.
 export async function renameOnInstance<E extends object>(
   a: Adapter<E>,
   c: PiholeClient,
@@ -241,13 +254,22 @@ export async function renameOnInstance<E extends object>(
   const to = a.keyOf(entry);
   if (to === from) return applyOnInstance(a, c, [entry], createMissingGroups);
   const current = await a.read(c, await c.getGroups());
-  if (current.some((e) => a.keyOf(e) === to)) {
+  // An identical entry under the new key is what an earlier attempt left when
+  // its delete failed, so a retry finishes it. A different one is someone
+  // else's entry, which the rename must not overwrite.
+  const taken = current.find((e) => a.keyOf(e) === to);
+  if (taken && !sameFields(a, taken, entry)) {
     throw new Error(`${to} already exists on ${c.name}: edit or delete that ${a.label} instead`);
   }
   const old = current.filter((e) => a.keyOf(e) === from);
-  const stats = await applyOnInstance(a, c, [entry], createMissingGroups);
+  const stats = await applyOnInstance(a, c, [entry], createMissingGroups, new Map(current.map((e) => [a.keyOf(e), e])));
   await removeVerified(a, c, old);
   stats.deleted = old.length;
+  if (!(await a.read(c, await c.getGroups())).some((e) => a.keyOf(e) === to)) {
+    const again = await applyOnInstance(a, c, [entry], createMissingGroups);
+    stats.created += again.created;
+    stats.updated += again.updated;
+  }
   return stats;
 }
 
