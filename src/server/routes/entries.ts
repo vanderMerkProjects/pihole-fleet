@@ -226,9 +226,11 @@ export async function removeVerified<E extends object>(a: Adapter<E>, c: PiholeC
   }
 }
 
-// Whether two entries under the same key hold the same settings.
+// Whether two entries under the same key hold the same settings. Group names
+// are a set: read from Pi-hole they come sorted, from a request in any order.
 function sameFields<E extends object>(a: Adapter<E>, x: E, y: E): boolean {
-  return a.compareFields.every((f) => JSON.stringify(field(x, f)) === JSON.stringify(field(y, f)));
+  const norm = (v: unknown) => JSON.stringify(Array.isArray(v) ? v.map(String).sort() : v);
+  return a.compareFields.every((f) => norm(field(x, f)) === norm(field(y, f)));
 }
 
 // Replaces the entry stored under `from` with `entry` on one instance. The new

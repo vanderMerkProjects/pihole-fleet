@@ -113,6 +113,18 @@ describe('renaming an entry', () => {
     expect(stats).toMatchObject({ unchanged: 1, deleted: 1 });
   });
 
+  it('finishes a retry whatever order the request gives the groups in', async () => {
+    const f = fakeClient([
+      { ...base, domain: OLD, type: 'allow', kind: 'regex' },
+      { ...base, domain: NEW, type: 'allow', kind: 'regex' },
+    ]);
+    const twoGroups = { ...f.client, getGroups: async () => [DEFAULT_GROUP, { ...DEFAULT_GROUP, id: 1, name: 'Work' }] };
+    const renamed = f.rows().find((r) => r.domain === NEW);
+    if (renamed) renamed.groups = [0, 1];
+    await renameOnInstance(domains, twoGroups as never, `allow/regex/${OLD}`, entry(NEW, { groups: ['Work', 'Default'] }), false);
+    expect(f.calls).toEqual([`delete allow/regex/${OLD}`]);
+  });
+
   it('treats a change of case in an exact domain as the same entry', async () => {
     const f = fakeClient([{ ...base, domain: 'example.com', type: 'deny', kind: 'exact' }]);
     const body = domains.schema.parse(entry('EXAMPLE.com', { type: 'deny', kind: 'exact' }));
