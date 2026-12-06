@@ -13,6 +13,7 @@ import { Dashboard } from './pages/Dashboard';
 import { DnsRecords } from './pages/DnsRecords';
 import { EntriesPage } from './pages/Entries';
 import { Login } from './pages/Login';
+import { Messages } from './pages/Messages';
 import { QueryLog } from './pages/QueryLog';
 import { Backups } from './pages/Backups';
 import { BackupSettings } from './pages/BackupSettings';
@@ -177,8 +178,9 @@ export function App() {
             <div className="nav-section">System</div>
             <NavLink to="/sync">Sync jobs</NavLink>
             <NavLink to="/backups">Backups</NavLink>
-            <NavLink to="/settings">Settings diff</NavLink>
+            <NavLink to="/settings">Pi-hole settings</NavLink>
             <NavLink to="/tools">Tools &amp; backups</NavLink>
+            <NavLink to="/messages">Diagnosis messages</NavLink>
             <NavLink to="/activity">Activity</NavLink>
             <NavLink to="/api-docs">API docs</NavLink>
             {me.managed && (
@@ -246,6 +248,7 @@ export function App() {
             <Route path="/sync" element={<Sync />} />
             <Route path="/backups" element={<Backups managed={Boolean(me.managed)} />} />
             <Route path="/tools" element={<Tools />} />
+            <Route path="/messages" element={<Messages />} />
             <Route path="/activity" element={<Activity />} />
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>

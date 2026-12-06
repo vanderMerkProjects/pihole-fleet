@@ -3,7 +3,7 @@
 
 import { own } from '../../shared/safe.js';
 import type { InstanceResult } from '../../shared/types.js';
-import { flattenDetailedConfig, type FlatConfigItem, isSecretPath, mergeDeep, nestPath } from './diff.js';
+import { flattenDetailedConfig, type FlatConfigItem, isSecretItem, isSecretPath, mergeDeep, nestPath } from './diff.js';
 import type { Fleet } from './fleet.js';
 
 export interface SettingChange {
@@ -30,6 +30,47 @@ export interface SettingsPlan {
 export interface FlatConfigRead {
   flat: Record<string, Map<string, FlatConfigItem>>;
   errors: Record<string, string>;
+}
+
+const kindOf = (v: unknown): string => (v === null ? 'null' : Array.isArray(v) ? 'list' : typeof v);
+const KIND_NAMES = new Map([
+  ['boolean', 'true or false'],
+  ['number', 'a number'],
+  ['string', 'text'],
+  ['list', 'a list of text'],
+]);
+const kindName = (k: string) => KIND_NAMES.get(k) ?? k;
+
+// Checks a value typed in by a user against the setting it replaces: the same
+// kind of value (yes/no, number, text, list of text), whole numbers for
+// integer settings, and one of the listed values for an enum. Pi-hole checks
+// the rest (addresses, ranges) when the change is written.
+export function valueProblem(item: FlatConfigItem, value: unknown): string | null {
+  if (item.options?.length) {
+    return item.options.some((o) => o.value === value)
+      ? null
+      : `must be one of ${item.options.map((o) => JSON.stringify(o.value)).join(', ')}`;
+  }
+  // A setting that may be empty (null) is compared by the kind of value it
+  // holds otherwise, its current value or its default; null stays allowed.
+  const nullable = item.value === null || item.default === null;
+  if (value === null) return nullable ? null : `must be ${kindName(kindOf(item.value))}, not null`;
+  const ref = item.value ?? item.default;
+  if (ref === null || ref === undefined) return null;
+  const want = kindOf(ref);
+  const got = kindOf(value);
+  if (want !== got) return `must be ${kindName(want)}, not ${kindName(got)}`;
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) return 'must be a finite number';
+    const type = item.type ?? '';
+    if (type.includes('integer') && !Number.isInteger(value)) return 'must be a whole number';
+    if (type.startsWith('unsigned') && value < 0) return 'must not be negative';
+    if (type.includes('16 bit') && value > 65535) return 'must be at most 65535';
+  }
+  if (Array.isArray(value) && Array.isArray(ref) && ref.every((x) => typeof x === 'string')) {
+    if (!value.every((x) => typeof x === 'string')) return 'must be a list of text';
+  }
+  return null;
 }
 
 export async function readFlatConfig(fleet: Fleet, names?: string[]): Promise<FlatConfigRead> {
@@ -70,6 +111,10 @@ export async function planSettings(
         problems.push(`${ch.path} not found on ${ch.fromInstance}${why ? ` (${why})` : ''}.`);
         continue;
       }
+      if (isSecretItem(ch.path, src)) {
+        problems.push(`${ch.path} holds a secret and can't be copied or set from here.`);
+        continue;
+      }
       value = src.value;
     }
     for (const t of targets) {
@@ -81,6 +126,17 @@ export async function planSettings(
         problems.push(`${ch.path} does not exist on ${t} (different Pi-hole version?).`);
         continue;
       }
+      if (isSecretItem(ch.path, cur)) {
+        problems.push(`${ch.path} holds a secret and can't be copied or set from here.`);
+        continue;
+      }
+      // A value typed in (not copied from another instance) must fit the
+      // setting; copies keep the source's value as it is.
+      const bad = ch.fromInstance ? null : valueProblem(cur, value);
+      if (bad) {
+        problems.push(`${ch.path} on ${t} ${bad}.`);
+        continue;
+      }
       // Already the requested value: nothing to do, even if env-locked.
       if (JSON.stringify(cur.value) === JSON.stringify(value)) continue;
       if (cur.envLocked) {
@@ -90,7 +146,7 @@ export async function planSettings(
       planned.get(t)?.push({ path: ch.path, from: cur.value, to: value, restartsDns: cur.restartsDns });
     }
   }
-  return { perInstance: Object.fromEntries(planned), errors, problems };
+  return { perInstance: Object.fromEntries(planned), errors, problems: [...new Set(problems)] };
 }
 
 // Writes a plan one instance at a time with a health check in between. Call

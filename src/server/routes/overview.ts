@@ -3,7 +3,7 @@
 import express, { type Router } from 'express';
 import { z } from 'zod';
 import { own, setOwn } from '../../shared/safe.js';
-import type { CombinedStats, InstanceStatus } from '../../shared/types.js';
+import type { CombinedStats, DiagnosisMessage, DiagnosisMessages, InstanceStatus } from '../../shared/types.js';
 import { errorResult } from '../fleet/fleet.js';
 import { readGravityOutput } from '../pihole/gravity.js';
 import {
@@ -122,6 +122,35 @@ export function overviewRouter(ctx: Ctx, registry: ApiRegistry): Router {
       history: mergeHistory(pick((d) => d.history)),
     };
     res.json(body);
+  }));
+
+  api.get('/messages', { scope: 'read', summary: 'Diagnosis messages of each instance, newest first' }, wrap(async (_req, res) => {
+    const results = await ctx.fleet.runAll((c) => c.getMessages());
+    const messages: DiagnosisMessage[] = [];
+    const errors: Record<string, string> = {};
+    for (const x of results) {
+      if (x.ok) messages.push(...x.data.map((m) => ({ ...m, instance: x.instance })));
+      else setOwn(errors, x.instance, x.error);
+    }
+    messages.sort((a, b) => b.timestamp - a.timestamp || a.instance.localeCompare(b.instance) || b.id - a.id);
+    const body: DiagnosisMessages = { instances: ctx.fleet.names(), messages, errors };
+    res.json(body);
+  }));
+
+  // Message ids are per instance, so a dismissal names exactly one instance.
+  const dismissSchema = z.object({
+    instance: z.string().min(1),
+    id: z.number().int().positive(),
+  });
+  api.post('/messages/dismiss', { scope: 'maintenance', summary: 'Dismiss a diagnosis message on one instance', body: dismissSchema }, wrap(async (req, res) => {
+    const body = parseBody(dismissSchema, req, res);
+    if (!body || !checkInstances(ctx, [body.instance], res)) return;
+    const results = await ctx.fleet.runAll(
+      async (c) => ({ dismissed: (await c.deleteMessage(body.id)) ? 1 : 0 }),
+      [body.instance]
+    );
+    ctx.audit.record(userOf(req), 'messages.dismiss', `message ${body.id} on ${body.instance}`, results);
+    res.json({ results });
   }));
 
   const blockingSchema = z.object({

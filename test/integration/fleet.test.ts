@@ -264,6 +264,8 @@ describe('settings', () => {
     expect(row?.differs).toBe(true);
     const pw = diff.rows.find((r) => r.path === 'webserver.api.pwhash');
     expect(pw?.secret).toBe(true);
+    // Same password on both, but salted hashes: only set vs not set counts.
+    expect(pw?.differs).toBe(false);
     for (const v of Object.values(pw?.values ?? {})) expect(['', '[redacted]']).toContain(v);
 
     const preview = await api<{ perInstance: Record<string, unknown[]>; problems: string[] }>('POST', '/api/settings/preview', {

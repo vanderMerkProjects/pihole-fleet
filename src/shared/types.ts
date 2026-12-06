@@ -40,6 +40,29 @@ export interface PiGroup {
   date_modified?: number;
 }
 
+// One Pi-hole diagnosis message (Tools → Pi-hole diagnosis). `html` is Pi-hole's
+// own markup for the same text: show it as text, never as HTML.
+export interface PiMessage {
+  id: number;
+  // Unix time in seconds.
+  timestamp: number;
+  type: string;
+  plain: string;
+  html: string;
+}
+
+export interface DiagnosisMessage extends PiMessage {
+  instance: string;
+}
+
+export interface DiagnosisMessages {
+  instances: string[];
+  // Newest first, all instances together.
+  messages: DiagnosisMessage[];
+  // Instances whose messages could not be read.
+  errors: Record<string, string>;
+}
+
 export interface PiClient {
   id: number;
   client: string;
@@ -115,6 +138,7 @@ export interface ConfigRow {
   path: string;
   topic: string;
   values: Record<string, unknown>; // instance → value (redacted for secrets)
+  // for secrets: set on some instances and not on others (hashes are salted)
   differs: boolean;
   secret: boolean;
   ignored: boolean;
@@ -122,6 +146,16 @@ export interface ConfigRow {
   // instances where the value is set by an environment variable (read-only via API)
   envLocked: string[];
   type?: string;
+  description?: string;
+  // Pi-hole's default (left out for secrets), an enum's values, and what
+  // other settings allow, as Pi-hole describes it.
+  default?: unknown;
+  options?: ConfigOption[];
+  allowed?: string;
+}
+
+export interface ConfigOption {
+  value: string | number;
   description?: string;
 }
 

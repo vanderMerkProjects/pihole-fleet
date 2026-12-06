@@ -132,6 +132,40 @@ describe('settings', () => {
     expect(row('misc.privacylevel')?.envLocked).toEqual(['a']);
   });
 
+  it('keeps enum values, defaults and allowed-value hints, but not a secret default', () => {
+    const flat = flattenDetailedConfig({
+      dns: {
+        blocking: {
+          mode: {
+            ...detailed('NULL'),
+            type: 'enum (string)',
+            default: 'NULL',
+            allowed: [{ item: 'NULL', description: 'null reply' }, { item: 'NX' }, { bogus: true }],
+          },
+        },
+        cache: { size: { ...detailed(10000), type: 'unsigned integer', default: 10000, allowed: 'A positive integer value' } },
+      },
+      debug: { all: { ...detailed(false), type: 'boolean', allowed: null } },
+      webserver: {
+        api: {
+          password: { ...detailed('********'), type: 'password (write-only string)', default: '' },
+          app_key: { ...detailed('abc'), type: 'password (write-only string)', default: 'key-default-x' },
+        },
+      },
+    });
+    expect(flat.get('dns.blocking.mode')?.options).toEqual([{ value: 'NULL', description: 'null reply' }, { value: 'NX' }]);
+    expect(flat.get('dns.cache.size')).toMatchObject({ default: 10000, allowed: 'A positive integer value' });
+    expect(flat.get('debug.all')?.allowed).toBeUndefined();
+    const rows = buildSettingsRows(['a'], { a: flat }, []);
+    const row = (p: string) => rows.find((r) => r.path === p);
+    expect(row('dns.blocking.mode')).toMatchObject({ default: 'NULL', options: [{ value: 'NULL' }, { value: 'NX' }] });
+    // A write-only password type is a secret even when its name doesn't say so.
+    expect(row('webserver.api.app_key')?.secret).toBe(true);
+    expect(row('webserver.api.app_key')?.values).toEqual({ a: REDACTED });
+    expect(row('webserver.api.app_key')).not.toHaveProperty('default');
+    expect(JSON.stringify(rows)).not.toContain('key-default-x');
+  });
+
   it('detects secret paths', () => {
     expect(isSecretPath('webserver.api.pwhash')).toBe(true);
     expect(isSecretPath('webserver.api.totp_secret')).toBe(true);
@@ -152,6 +186,56 @@ describe('settings', () => {
   it('nests and merges paths for PATCH bodies', () => {
     const patch = mergeDeep(nestPath('dns.upstreams', ['1.1.1.1']), nestPath('dns.dnssec', true));
     expect(patch).toEqual({ dns: { upstreams: ['1.1.1.1'], dnssec: true } });
+  });
+
+  it('compares secrets only as set or not set, since their hashes are salted', () => {
+    const inst = (pwhash: unknown, totp: unknown, app?: unknown) =>
+      flattenDetailedConfig({
+        dns: { upstreams: detailed(['1.1.1.1']) },
+        webserver: {
+          api: {
+            pwhash: detailed(pwhash),
+            totp_secret: detailed(totp),
+            ...(app === undefined ? {} : { app_pwhash: detailed(app) }),
+          },
+        },
+      });
+    // Same password, different salt; one TOTP secret empty and one null; one
+    // instance that doesn't have app_pwhash at all.
+    const a = inst('$BALLOON-SHA256$salt-a$hash-a', '', '');
+    const b = inst('$BALLOON-SHA256$salt-b$hash-b', null);
+    const rows = buildSettingsRows(['a', 'b'], { a, b }, []);
+    const row = (p: string) => rows.find((r) => r.path === p);
+    expect(row('webserver.api.pwhash')).toMatchObject({ differs: false, values: { a: REDACTED, b: REDACTED } });
+    expect(row('webserver.api.totp_secret')).toMatchObject({ differs: false, values: { a: '', b: '' } });
+    expect(row('webserver.api.app_pwhash')).toMatchObject({ differs: false, values: { a: '', b: undefined } });
+    // The page's "N setting(s) differ" count.
+    expect(rows.filter((r) => r.differs && !r.ignored)).toHaveLength(0);
+    expect(JSON.stringify(rows)).not.toContain('hash-a');
+    expect(JSON.stringify(rows)).not.toContain('salt-b');
+
+    // A password set on one instance but not on another does differ, and so
+    // does a secret one instance has and another lacks.
+    const c = inst('', '', 'app-hash-c');
+    const set = buildSettingsRows(['a', 'c'], { a, c }, []);
+    const setRow = (p: string) => set.find((r) => r.path === p);
+    expect(setRow('webserver.api.pwhash')).toMatchObject({ differs: true, values: { a: REDACTED, c: '' } });
+    expect(setRow('webserver.api.app_pwhash')).toMatchObject({ differs: true, values: { a: '', c: REDACTED } });
+    const missing = buildSettingsRows(['b', 'c'], { b, c }, []);
+    expect(missing.find((r) => r.path === 'webserver.api.app_pwhash')).toMatchObject({
+      differs: true,
+      values: { b: undefined, c: REDACTED },
+    });
+    expect(JSON.stringify([set, missing])).not.toContain('app-hash-c');
+  });
+
+  it('leaves an unreadable instance out of the secret comparison', () => {
+    const a = flattenDetailedConfig({ webserver: { api: { pwhash: detailed('hash-a') } } });
+    const rows = buildSettingsRows(['a', 'down'], { a }, []);
+    expect(rows.find((r) => r.path === 'webserver.api.pwhash')).toMatchObject({
+      differs: false,
+      values: { a: REDACTED },
+    });
   });
 });
 
