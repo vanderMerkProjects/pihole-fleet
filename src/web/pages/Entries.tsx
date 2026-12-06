@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { own } from '../../shared/safe.js';
 import type { InstanceResult, Matrix, MatrixRow } from '../../shared/types.js';
 import { getJson, postJson, postStream, type Results } from '../api';
@@ -90,8 +91,13 @@ export function EntriesPage({ kind }: { kind: Kind }) {
   const instances = useInstances();
   const [matrix, setMatrix] = useState<Matrix<Entry> | null>(null);
   const [onlyDiff, setOnlyDiff] = useState(false);
-  const [search, setSearch] = useState('');
-  const [typeFilter, setTypeFilter] = useState('');
+  // Other pages (Search lists) link here with ?search= and ?type=.
+  const [params] = useSearchParams();
+  const [search, setSearch] = useState(() => params.get('search') ?? '');
+  const [typeFilter, setTypeFilter] = useState(() => {
+    const t = params.get('type') ?? '';
+    return def.typeOptions?.includes(t) ? t : '';
+  });
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [results, setResults] = useState<{ title: string; results: InstanceResult[]; retry?: (i: string[]) => void } | null>(null);
   const [editing, setEditing] = useState<Entry | 'new' | null>(null);
