@@ -4,6 +4,7 @@ import { getJson, postJson } from '../api';
 import { ErrorBox, InstanceErrors } from '../components';
 import { useInstances } from '../instances';
 import { latestOnly } from '../latest';
+import { requestFilters, type TextFilter } from '../queryFilters';
 
 const LIVE_MS = 2000;
 const LENGTHS = [50, 100, 250, 500];
@@ -45,7 +46,10 @@ export function QueryLog() {
   // '' = every instance, combined into one log.
   const [view, setView] = useState('');
   const [draft, setDraft] = useState<QueryFilters>(EMPTY);
+  // What is sent: typed domain/client text matches anywhere in the value.
   const [filters, setFilters] = useState<QueryFilters>(EMPTY);
+  // Domain/client values picked by clicking a row, matched exactly.
+  const exact = useRef<Set<TextFilter>>(new Set());
   const [length, setLength] = useState(100);
   const [live, setLive] = useState(false);
   const [page, setPage] = useState<QueryLogPage | null>(null);
@@ -61,7 +65,7 @@ export function QueryLog() {
 
   // Typing settles for a moment before the log reloads.
   useEffect(() => {
-    const t = setTimeout(() => { setFilters(draft); }, 400);
+    const t = setTimeout(() => { setFilters(requestFilters(draft, exact.current)); }, 400);
     return () => { clearTimeout(t); };
   }, [draft]);
 
@@ -155,14 +159,21 @@ export function QueryLog() {
     };
   }, [live]);
 
-  const set = (key: keyof QueryFilters, value: string) => {
+  const set = (key: TextFilter, value: string) => {
+    exact.current.delete(key);
     setDraft((d) => ({ ...d, [key]: value }));
   };
-  // Clicking a domain or client filters on it at once.
+  // Clicking a domain or client filters on exactly that value at once.
   const filterOn = (key: keyof QueryFilters, value: string) => {
+    if (key === 'domain' || key === 'client') exact.current.add(key);
     const next = { ...draft, [key]: value };
     setDraft(next);
-    setFilters(next);
+    setFilters(requestFilters(next, exact.current));
+  };
+  const clearFilters = () => {
+    exact.current.clear();
+    setDraft(EMPTY);
+    setFilters(EMPTY);
   };
   const filtered = Object.values(draft).some((v) => typeof v === 'string' && v.trim() !== '');
 
@@ -202,7 +213,7 @@ export function QueryLog() {
       <div className="toolbar query-filters">
         <input
           type="search"
-          placeholder="Domain (* matches anything)"
+          placeholder="Domain or part of one"
           value={draft.domain ?? ''}
           onChange={(e) => { set('domain', e.target.value); }}
           aria-label="Domain"
@@ -254,7 +265,7 @@ export function QueryLog() {
           ))}
         </select>
         {filtered && (
-          <button type="button" className="link" onClick={() => { setDraft(EMPTY); setFilters(EMPTY); }}>
+          <button type="button" className="link" onClick={clearFilters}>
             Clear filters
           </button>
         )}
