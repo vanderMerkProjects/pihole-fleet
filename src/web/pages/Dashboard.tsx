@@ -181,10 +181,16 @@ export function Dashboard() {
           </section>
           <section className="card">
             <h2>Client activity</h2>
+            <InstanceErrors errors={stats.clientActivity.errors} />
             <ClientActivityChart activity={stats.clientActivity} />
           </section>
           <section className="grid-2">
-            <TopList title="Query types" items={stats.queryTypes.filter((i) => i.count > 0)} share />
+            <TopList
+              title="Query types"
+              items={stats.queryTypes.types.filter((i) => i.count > 0)}
+              errors={stats.queryTypes.errors}
+              share
+            />
             <TopList title="Upstreams" items={stats.upstreams} />
             <TopList title="Top permitted domains" items={stats.topDomains} depth={stats.topDepth} />
             <TopList title="Top blocked domains" items={stats.topBlocked} depth={stats.topDepth} />
@@ -207,12 +213,25 @@ function Stat({ label, value, note }: { label: string; value: string; note?: str
 }
 
 // With `share`, each count also shows its part of the list's total.
-function TopList({ title, items, depth, share }: { title: string; items: CountItem[]; depth?: number; share?: boolean }) {
+function TopList({
+  title,
+  items,
+  depth,
+  share,
+  errors,
+}: {
+  title: string;
+  items: CountItem[];
+  depth?: number;
+  share?: boolean;
+  errors?: Record<string, string>;
+}) {
   const max = Math.max(1, ...items.map((i) => i.count));
   const total = items.reduce((a, i) => a + i.count, 0);
   return (
     <div className="card">
       <h2 title={depth ? `Combined from each instance's top ${depth}` : undefined}>{title}</h2>
+      {errors && <InstanceErrors errors={errors} />}
       {items.length === 0 && <p className="muted">No data</p>}
       <ol className="toplist">
         {items.map((i) => (
@@ -309,8 +328,9 @@ function HistoryChart({
   );
 }
 
-// Client series colours. This order of the shared series colours keeps
-// neighbouring segments apart for colour-blind readers.
+// Client series colours. In this order the shared series colours keep
+// neighbouring segments apart for colour-blind readers, so segments are
+// stacked in it too.
 const CLIENT_CLASSES = ['s0', 's1', 's3', 's2', 's5', 's4'];
 
 const chartTime = (ts: number) =>
@@ -319,10 +339,10 @@ const chartTime = (ts: number) =>
 function ClientActivityChart({ activity }: { activity: ClientActivity }) {
   const { clients, history, others } = activity;
   if (history.length === 0 || (clients.length === 0 && others === 0)) return <p className="muted">No client activity</p>;
-  // A client keeps its colour while the ranking changes: colours go by
-  // address, not by rank.
-  const byAddress = clients.map((c) => c.key).sort();
-  const classOf = (key: string) => CLIENT_CLASSES[byAddress.indexOf(key) % CLIENT_CLASSES.length];
+  // A client keeps its colour while the ranking changes: colours, the stack
+  // and the legend go by address, not by rank (the table stays ranked).
+  const byAddress = clients.map((c, k) => ({ c, k })).sort((a, b) => a.c.key.localeCompare(b.c.key));
+  const classOf = (key: string) => CLIENT_CLASSES[byAddress.findIndex((x) => x.c.key === key) % CLIENT_CLASSES.length];
   const W = 900;
   const H = 180;
   const pad = 4;
@@ -350,7 +370,7 @@ function ClientActivityChart({ activity }: { activity: ClientActivity }) {
           };
           return (
             <g key={p.timestamp}>
-              {clients.map((c, k) => seg(c.key, classOf(c.key), p.counts.at(k) ?? 0))}
+              {byAddress.map(({ c, k }) => seg(c.key, classOf(c.key), p.counts.at(k) ?? 0))}
               {seg('others', 'other', p.others)}
               <title>
                 {[
@@ -366,7 +386,7 @@ function ClientActivityChart({ activity }: { activity: ClientActivity }) {
       <div className="row between tiny muted">
         <span>{chartTime(first)}</span>
         <span className="legend">
-          {clients.map((c) => (
+          {byAddress.map(({ c }) => (
             <span key={c.key}>
               <i className={classOf(c.key)} /> {c.label}
             </span>

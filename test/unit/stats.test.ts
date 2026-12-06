@@ -133,7 +133,15 @@ describe('client activity', () => {
     expect(() => parseClientHistory({ history: [{ timestamp: 600 }], clients: {} })).toThrow(/without timestamp or data/);
     expect(() => parseClientHistory({ history: [{ timestamp: 600, data: { x: null } }], clients: {} })).toThrow(/not a number/);
     const empty = mergeClientActivity({ a: parseClientHistory({ history: [], clients: {} }) }, 6);
-    expect(empty).toEqual({ clients: [], others: 0, step: null, history: [] });
+    expect(empty).toEqual({ clients: [], others: 0, step: null, history: [], errors: {} });
+  });
+
+  it('rejects long-term history keyed by internal client ids (FTL before v6.8)', () => {
+    const old = {
+      history: [{ timestamp: 3600.5, data: { '3': 2, '7': 1 } }],
+      clients: { '10.0.0.1': { name: 'laptop', total: 2 }, '10.0.0.2': { name: '', total: 1 } },
+    };
+    expect(() => parseClientHistory(old)).toThrow(/does not name.*FTL v6\.8/);
   });
 
   it('matches clients by address across instances and keeps the busiest', () => {

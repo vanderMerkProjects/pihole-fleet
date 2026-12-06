@@ -190,11 +190,18 @@ export function parseClientHistory(raw: Raw): ParsedClientHistory {
     if (ip === OTHERS_KEY) continue;
     names.set(ip, isRecord(c) && typeof c.name === 'string' ? c.name : '');
   }
+  // Every client counted in the history is in the client list. FTL before
+  // v6.8 keys its long-term client history by an internal id instead, which
+  // cannot be matched to an address.
+  const unnamed = (ip: string) => ip !== OTHERS_KEY && !names.has(ip);
   const slots = history.map((p: unknown) => {
     if (!isRecord(p) || !isCount(p.timestamp) || !isRecord(p.data)) bad('client history slot without timestamp or data');
     const counts = new Map<string, number>();
     for (const [ip, n] of Object.entries(p.data)) {
       if (!isCount(n)) bad(`client history count for ${ip} is not a number`);
+      if (unnamed(ip)) {
+        bad(`client history counts "${ip}", which its client list does not name (long-term client activity needs FTL v6.8 or later)`);
+      }
       counts.set(ip, n);
     }
     return { timestamp: p.timestamp, counts };
@@ -268,7 +275,7 @@ export function mergeClientActivity(
       othersTotal += others;
       return { timestamp, counts: top.map((ip) => counts.get(ip) ?? 0), others };
     });
-  return { clients, others: othersTotal, step: grid?.step ?? null, history };
+  return { clients, others: othersTotal, step: grid?.step ?? null, history, errors: {} };
 }
 
 // Bucket size of the client activity chart per range, so a long range still

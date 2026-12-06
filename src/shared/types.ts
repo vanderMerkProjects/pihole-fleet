@@ -223,8 +223,12 @@ export interface CombinedStats {
   upstreams: CountItem[];
   history: HistoryPoint[];
   clientActivity: ClientActivity;
-  // every query type, busiest first (zero counts included)
-  queryTypes: CountItem[];
+  queryTypes: {
+    // every query type, busiest first (zero counts included)
+    types: CountItem[];
+    // instances whose query types could not be read
+    errors: Record<string, string>;
+  };
 }
 
 export interface ClientActivityPoint {
@@ -244,6 +248,9 @@ export interface ClientActivity {
   // slot length in seconds, or null for Pi-hole's own (live) slots
   step: number | null;
   history: ClientActivityPoint[];
+  // instances whose client activity could not be read (their other stats can
+  // still be included)
+  errors: Record<string, string>;
 }
 
 export interface AuditEntry {

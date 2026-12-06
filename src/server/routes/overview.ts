@@ -33,6 +33,13 @@ type Raw = Record<string, unknown>;
 // Clients drawn separately in the client activity chart (one per series colour).
 const CLIENT_ACTIVITY_SERIES = 6;
 
+type Settled<T> = { value: T } | { error: string };
+const settle = <T>(p: Promise<T>): Promise<Settled<T>> =>
+  p.then(
+    (value) => ({ value }),
+    (err: unknown) => ({ error: err instanceof Error ? err.message : String(err) })
+  );
+
 
 export function overviewRouter(ctx: Ctx, registry: ApiRegistry): Router {
   const r = express.Router();
@@ -102,10 +109,12 @@ export function overviewRouter(ctx: Ctx, registry: ApiRegistry): Router {
         c.getTopClients(depth, false, window),
         c.getUpstreams(window),
         c.getHistory(window),
-        c.getClientHistory(window),
-        c.getQueryTypes(window),
+        // Parsed here, so a response without its list is an error for this
+        // instance. These two fail on their own: the instance's other stats
+        // are still shown.
+        settle(c.getClientHistory(window).then(parseClientHistory)),
+        settle(c.getQueryTypes(window).then(parseQueryTypes)),
       ]);
-      // Parsed here, so a response without its list fails this instance.
       return {
         summary,
         topDomains,
@@ -113,8 +122,8 @@ export function overviewRouter(ctx: Ctx, registry: ApiRegistry): Router {
         topClients,
         upstreams,
         history,
-        clientHistory: parseClientHistory(clientHistory),
-        queryTypes: parseQueryTypes(queryTypes),
+        clientHistory,
+        queryTypes,
       };
     });
 
@@ -125,8 +134,8 @@ export function overviewRouter(ctx: Ctx, registry: ApiRegistry): Router {
       topClients: Raw;
       upstreams: Raw;
       history: Raw;
-      clientHistory: ParsedClientHistory;
-      queryTypes: Map<string, number>;
+      clientHistory: Settled<ParsedClientHistory>;
+      queryTypes: Settled<Map<string, number>>;
     };
     const ok: [string, Data][] = [];
     const errors: Record<string, string> = {};
@@ -136,6 +145,19 @@ export function overviewRouter(ctx: Ctx, registry: ApiRegistry): Router {
     }
     const pick = <T>(select: (d: Data) => T): Record<string, T> => Object.fromEntries(ok.map(([i, d]) => [i, select(d)]));
     const step = own(CLIENT_ACTIVITY_STEP, range);
+    // Splits one chart's per-instance results into data and errors.
+    const part = <T>(select: (d: Data) => Settled<T>) => {
+      const data: Record<string, T> = {};
+      const failed: Record<string, string> = {};
+      for (const [i, d] of ok) {
+        const s = select(d);
+        if ('value' in s) setOwn(data, i, s.value);
+        else setOwn(failed, i, s.error);
+      }
+      return { data, failed };
+    };
+    const clientHistory = part((d) => d.clientHistory);
+    const queryTypes = part((d) => d.queryTypes);
 
     const summaries: Record<string, NormalizedSummary> = Object.fromEntries(
       Object.entries(pick((d) => d.summary)).map(([i, s]) => [i, normalizeSummary(s)])
@@ -151,12 +173,11 @@ export function overviewRouter(ctx: Ctx, registry: ApiRegistry): Router {
       topClients: mergeCounts(pick((d) => d.topClients), 'clients', clientKeyOf, clientLabelOf, count),
       upstreams: mergeCounts(pick((d) => d.upstreams), 'upstreams', upstreamKeyOf, upstreamLabelOf, 20),
       history: mergeHistory(pick((d) => d.history)),
-      clientActivity: mergeClientActivity(
-        pick((d) => d.clientHistory),
-        CLIENT_ACTIVITY_SERIES,
-        window && step ? { ...window, step } : undefined
-      ),
-      queryTypes: mergeQueryTypes(pick((d) => d.queryTypes)),
+      clientActivity: {
+        ...mergeClientActivity(clientHistory.data, CLIENT_ACTIVITY_SERIES, window && step ? { ...window, step } : undefined),
+        errors: clientHistory.failed,
+      },
+      queryTypes: { types: mergeQueryTypes(queryTypes.data), errors: queryTypes.failed },
     };
     res.json(body);
   }));
