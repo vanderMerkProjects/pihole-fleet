@@ -103,6 +103,16 @@ describe('renaming an entry', () => {
     expect(f.rows().find((r) => r.domain === NEW)?.comment).toBe('keep me');
   });
 
+  it('finishes on a retry after the old entry could not be deleted', async () => {
+    const f = fakeClient([{ ...base, domain: OLD, type: 'allow', kind: 'regex' }], { keepOnDelete: true });
+    await expect(renameOnInstance(domains, f.client as never, `allow/regex/${OLD}`, entry(NEW), false)).rejects.toThrow();
+    const retry = fakeClient(f.rows().map(({ id: _id, groups: _g, ...r }) => r));
+    const stats = await renameOnInstance(domains, retry.client as never, `allow/regex/${OLD}`, entry(NEW), false);
+    expect(retry.calls).toEqual([`delete allow/regex/${OLD}`]);
+    expect(retry.rows().map((r) => r.domain)).toEqual([NEW]);
+    expect(stats).toMatchObject({ unchanged: 1, deleted: 1 });
+  });
+
   it('treats a change of case in an exact domain as the same entry', async () => {
     const f = fakeClient([{ ...base, domain: 'example.com', type: 'deny', kind: 'exact' }]);
     const body = domains.schema.parse(entry('EXAMPLE.com', { type: 'deny', kind: 'exact' }));
