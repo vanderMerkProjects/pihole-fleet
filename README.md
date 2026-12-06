@@ -32,16 +32,28 @@ needs to be installed on the Pi-holes.
   - Instance-specific keys (interface, ports, paths, TLS) are hidden by default.
     Password hashes and other secrets are redacted and never copied.
   - Settings locked by `FTLCONF_*` environment variables are flagged.
+  - Guided **DNS**, **DHCP** and **Privacy** forms, like Pi-hole's own Settings pages: upstream
+    servers (Pi-hole's providers as checkboxes, plus custom ones), conditional forwarding, DNSSEC,
+    the listening mode and rate limiting; the DHCP server, its range, router, lease time, IPv6
+    (SLAAC + RA) and static leases; the privacy level, query logging and how long history is kept.
+    A form starts from one instance's values, marks where the instances differ, and applies only
+    what you change, through the same preview as above.
 - **Dashboard.** Combined statistics, with ranges of 24 h (live) or 7, 30 or 90 days
   (long-term database):
   - queries, blocked and percentage;
-  - top domains, top blocked domains, top clients and upstreams;
-  - a history chart, combined or split per instance.
+  - top domains, top blocked domains, top clients, upstreams and query types;
+  - a history chart, combined or split per instance;
+  - client activity: queries over time of the busiest clients, matched by address across
+    instances.
 
   Each instance also gets a status card (blocking, version, gravity age, diagnosis
   messages), and blocking can be toggled on all instances.
 - **Diagnosis messages.** Pi-hole's diagnosis messages of every instance in one list, as on
   Pi-hole's own Tools → Pi-hole diagnosis page, each of which can be dismissed.
+- **Network and interfaces.** As on Pi-hole's Tools → Network and Tools → Interfaces pages:
+  - the devices each Pi-hole has seen (hardware address, vendor, IP addresses and names, first
+    seen, last query, number of queries) in one table, each of which can be deleted;
+  - per Pi-hole, its default gateway and interfaces with addresses, link state and traffic.
 - **System**, as on Pi-hole's Settings → System page, side by side for all instances: host,
   CPU, load, memory, temperature, uptime, Pi-hole/FTL/web versions, DNS cache, DNS replies and
   DHCP counters, with DNS restart and flushing the DNS log or network table.
@@ -75,6 +87,8 @@ needs to be installed on the Pi-holes.
   - Teleporter backup download per instance.
   - Gravity update on all instances, with streamed output.
   - Rolling DNS restart.
+  - Tail log files: the dnsmasq, FTL or web server log of one Pi-hole, followed live, as on
+    Pi-hole's own Tools → Tail log files page.
 - **API** with tokens for scripts and home automation: read-only tokens, or tokens that may also
   toggle blocking, change lists, run sync jobs or make backups. An API docs page and an OpenAPI
   document describe every route. See [docs/api.md](docs/api.md).

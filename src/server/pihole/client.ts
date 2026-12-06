@@ -15,6 +15,10 @@ import type {
   PiGroup,
   PiList,
   PiMessage,
+  PiLog,
+  LogFile,
+  PiNetworkDevice,
+  PiNetworkInfo,
   PiSearch,
   PiSearchDomain,
   PiSearchGravity,
@@ -22,6 +26,8 @@ import type {
   DomainType,
   ListType,
 } from '../../shared/types.js';
+import { parseNetworkDevices, parseNetworkInfo } from './network.js';
+
 import type { DhcpLease, InstanceSystem } from '../../shared/system.js';
 import {
   BadResponseError,
@@ -34,6 +40,9 @@ import {
   parseSystem,
   parseVersions,
 } from './system.js';
+
+const NETWORK_MAX_DEVICES = 999;
+const NETWORK_MAX_ADDRESSES = 25;
 
 export class PiholeApiError extends Error {
   constructor(
@@ -66,6 +75,8 @@ interface Processed {
 }
 
 const ALREADY_PRESENT = /already present/i;
+
+const isCount = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0;
 
 class Semaphore {
   private queue: (() => void)[] = [];
@@ -415,7 +426,8 @@ export class PiholeClient {
   // ── Config ────────────────────────────────────────────────────────────────
 
   getConfigDetailed() {
-    return this.get<{ config: Record<string, unknown> }>('/config', { detailed: true });
+    // `dns_servers`: Pi-hole's suggested upstream providers.
+    return this.get<{ config: Record<string, unknown>; dns_servers?: unknown }>('/config', { detailed: true });
   }
 
   getConfigElement<T = unknown>(path: string) {
@@ -471,6 +483,18 @@ export class PiholeClient {
       ? this.get<Record<string, unknown>>('/history/database', range)
       : this.get<Record<string, unknown>>('/history');
   }
+  // Live: N=0 returns every client, so the fleet-wide ranking is not cut short
+  // by each instance's own top N.
+  getClientHistory(range?: { from: number; until: number }) {
+    return range
+      ? this.get<Record<string, unknown>>('/history/database/clients', range)
+      : this.get<Record<string, unknown>>('/history/clients', { N: 0 });
+  }
+  getQueryTypes(range?: { from: number; until: number }) {
+    return range
+      ? this.get<Record<string, unknown>>('/stats/database/query_types', range)
+      : this.get<Record<string, unknown>>('/stats/query_types');
+  }
   // Query log. Filters are passed through as Pi-hole's own parameters; the
   // timeout is short because the page polls this in live mode, except for
   // reads from the long-term database (`disk`), which can be slow.
@@ -518,6 +542,71 @@ export class PiholeClient {
       throw err;
     }
   }
+  // A log file's lines after `nextID`, or Pi-hole's whole buffer without it.
+  // Without its list, a usable nextID or a well-formed line the answer is an
+  // error: the cursor must not move past lines that were never shown. Errors
+  // never quote the log itself.
+  async getLog(file: LogFile, nextID?: number): Promise<PiLog> {
+    const r = await this.request<{ log?: unknown[]; nextID?: unknown; pid?: unknown; file?: unknown }>(
+      'GET',
+      `/logs/${file}`,
+      { query: { nextID }, timeoutMs: 10_000 }
+    );
+    const lines = this.listOf(r.log, 'log').map((l) => {
+      const o = (l ?? {}) as Record<string, unknown>;
+      if (typeof o.message !== 'string' || typeof o.timestamp !== 'number') {
+        throw new PiholeApiError(`Unexpected response from ${this.name}: a log line without its text or time`, 502, 'bad_response');
+      }
+      return {
+        timestamp: o.timestamp,
+        message: o.message,
+        prio: typeof o.prio === 'string' && o.prio !== '' ? o.prio : null,
+      };
+    });
+    if (!isCount(r.nextID)) {
+      throw new PiholeApiError(`Unexpected response from ${this.name}: no nextID for the log`, 502, 'bad_response');
+    }
+    return {
+      lines,
+      nextID: r.nextID,
+      pid: isCount(r.pid) ? r.pid : null,
+      file: typeof r.file === 'string' && r.file !== '' ? r.file : null,
+    };
+  }
+  // ── Network ───────────────────────────────────────────────────────────────
+
+  private badResponse = (what: string): never => {
+    throw new PiholeApiError(`Unexpected response from ${this.name}: ${what}`, 502, 'bad_response');
+  };
+
+  // The devices Pi-hole has seen (its network table), most recently active
+  // first. FTL returns only 10 devices with 3 addresses each unless asked for
+  // more; these are the limits Pi-hole's own Network page uses. One more of
+  // each is asked for, to tell whether anything was cut off (`more`).
+  async getNetworkDevices(maxDevices = NETWORK_MAX_DEVICES): Promise<{ devices: PiNetworkDevice[]; more: boolean }> {
+    const r = await this.get<unknown>('/network/devices', {
+      max_devices: maxDevices + 1,
+      max_addresses: NETWORK_MAX_ADDRESSES + 1,
+    });
+    const devices = parseNetworkDevices(r, this.badResponse, NETWORK_MAX_ADDRESSES);
+    return { devices: devices.slice(0, maxDevices), more: devices.length > maxDevices };
+  }
+  // Returns false when there was no such device (already deleted).
+  async deleteNetworkDevice(id: number): Promise<boolean> {
+    try {
+      await this.request('DELETE', `/network/devices/${id}`);
+      return true;
+    } catch (err) {
+      if (err instanceof PiholeApiError && err.status === 404) return false;
+      throw err;
+    }
+  }
+  // Default gateway and interfaces (addresses, link state, traffic counters).
+  async getNetworkInfo(): Promise<PiNetworkInfo> {
+    const r = await this.get<unknown>('/network/gateway', { detailed: true });
+    return parseNetworkInfo(r, this.badResponse);
+  }
+
   // Pi-hole's Search Lists: the allow/deny entries, regexes and adlists that
   // match a domain. `limit` is Pi-hole's N, applied to each kind of match.
   // A partial search scans the whole gravity table, hence the longer timeout.

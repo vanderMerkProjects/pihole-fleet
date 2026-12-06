@@ -1,8 +1,9 @@
 // Reading, planning and applying Pi-hole settings across instances. Used by
 // the settings page and by scheduled sync.
 
+import { readDnsServers } from '../../shared/pihole-forms.js';
 import { own } from '../../shared/safe.js';
-import type { InstanceResult } from '../../shared/types.js';
+import type { DnsServerSuggestion, InstanceResult } from '../../shared/types.js';
 import { flattenDetailedConfig, type FlatConfigItem, isSecretItem, isSecretPath, mergeDeep, nestPath } from './diff.js';
 import type { Fleet } from './fleet.js';
 
@@ -30,6 +31,8 @@ export interface SettingsPlan {
 export interface FlatConfigRead {
   flat: Record<string, Map<string, FlatConfigItem>>;
   errors: Record<string, string>;
+  // Pi-hole's suggested upstream providers, from the first instance read.
+  dnsServers?: DnsServerSuggestion[];
 }
 
 const kindOf = (v: unknown): string => (v === null ? 'null' : Array.isArray(v) ? 'list' : typeof v);
@@ -76,11 +79,14 @@ export function valueProblem(item: FlatConfigItem, value: unknown): string | nul
 export async function readFlatConfig(fleet: Fleet, names?: string[]): Promise<FlatConfigRead> {
   const flat: Record<string, Map<string, FlatConfigItem>> = {};
   const errors: Record<string, string> = {};
-  for (const res of await fleet.runAll(async (c) => (await c.getConfigDetailed()).config, names)) {
-    if (res.ok) flat[res.instance] = flattenDetailedConfig(res.data);
-    else errors[res.instance] = res.error;
+  let dnsServers: DnsServerSuggestion[] = [];
+  for (const res of await fleet.runAll(async (c) => c.getConfigDetailed(), names)) {
+    if (res.ok) {
+      flat[res.instance] = flattenDetailedConfig(res.data.config);
+      if (!dnsServers.length) dnsServers = readDnsServers(res.data.dns_servers);
+    } else errors[res.instance] = res.error;
   }
-  return { flat, errors };
+  return { flat, errors, dnsServers };
 }
 
 // `read` may pass configurations already read (it must cover the targets and

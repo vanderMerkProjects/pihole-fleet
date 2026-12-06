@@ -14,7 +14,10 @@ import { DhcpLeases } from './pages/DhcpLeases';
 import { DnsRecords } from './pages/DnsRecords';
 import { EntriesPage } from './pages/Entries';
 import { Login } from './pages/Login';
+import { Logs } from './pages/Logs';
+import { Interfaces } from './pages/Interfaces';
 import { Messages } from './pages/Messages';
+import { Network } from './pages/Network';
 import { QueryLog } from './pages/QueryLog';
 import { SearchLists } from './pages/SearchLists';
 import { Backups } from './pages/Backups';
@@ -187,6 +190,9 @@ export function App() {
             <NavLink to="/dhcp-leases">DHCP leases</NavLink>
             <NavLink to="/tools">Tools &amp; backups</NavLink>
             <NavLink to="/messages">Diagnosis messages</NavLink>
+            <NavLink to="/logs">Tail log files</NavLink>
+            <NavLink to="/network">Network</NavLink>
+            <NavLink to="/interfaces">Interfaces</NavLink>
             <NavLink to="/activity">Activity</NavLink>
             <NavLink to="/api-docs">API docs</NavLink>
             {me.managed && (
@@ -251,13 +257,16 @@ export function App() {
             <Route path="/clients" element={<EntriesPage key="clients" kind="clients" />} />
             <Route path="/dns" element={<DnsRecords />} />
             <Route path="/search" element={<SearchLists />} />
-            <Route path="/settings" element={<Settings />} />
+            <Route path="/settings/*" element={<Settings />} />
             <Route path="/system" element={<System />} />
             <Route path="/dhcp-leases" element={<DhcpLeases />} />
             <Route path="/sync" element={<Sync />} />
             <Route path="/backups" element={<Backups managed={Boolean(me.managed)} />} />
             <Route path="/tools" element={<Tools />} />
             <Route path="/messages" element={<Messages />} />
+            <Route path="/logs" element={<Logs />} />
+            <Route path="/network" element={<Network />} />
+            <Route path="/interfaces" element={<Interfaces />} />
             <Route path="/activity" element={<Activity />} />
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>

@@ -63,6 +63,138 @@ export interface DiagnosisMessages {
   errors: Record<string, string>;
 }
 
+// Pi-hole's log files, as on its Tools → Tail log files page.
+export const LOG_FILES = ['dnsmasq', 'ftl', 'webserver'] as const;
+export type LogFile = (typeof LOG_FILES)[number];
+
+export interface PiLogLine {
+  // Unix time in seconds, with fractions.
+  timestamp: number;
+  message: string;
+  // FTL's own log has priorities (INFO, WARNING, …); the others have none.
+  prio: string | null;
+}
+
+// One answer of Pi-hole's /api/logs/<file>.
+export interface PiLog {
+  lines: PiLogLine[];
+  // The id of the next line to arrive.
+  nextID: number;
+  // FTL's process id; a new one means FTL restarted and its buffer started over.
+  pid: number | null;
+  // The file on the Pi-hole.
+  file: string | null;
+}
+
+// Where a tail left off, to ask for the lines after it.
+export interface LogCursor {
+  nextID: number;
+  pid: number | null;
+}
+
+export interface LogTail {
+  lines: PiLogLine[];
+  cursor: LogCursor;
+  file: string | null;
+  // FTL restarted since the cursor, so these lines start over from its new buffer.
+  restarted: boolean;
+  // Lines that left Pi-hole's buffer before they could be read.
+  skipped: number;
+}
+
+// One device in Pi-hole's network table (Tools → Network). Times are Unix
+// seconds; 0 means never.
+export interface PiNetworkDevice {
+  id: number;
+  hwaddr: string;
+  interface: string;
+  macVendor: string;
+  firstSeen: number;
+  lastQuery: number;
+  numQueries: number;
+  // Most recently seen first, at most as many as were asked for.
+  ips: { ip: string; name: string | null; lastSeen: number }[];
+  // True when the device has more addresses than were asked for.
+  ipsTruncated: boolean;
+}
+
+export interface NetworkDevice extends PiNetworkDevice {
+  instance: string;
+}
+
+export interface NetworkDevices {
+  instances: string[];
+  // Most recently active first, all instances together.
+  devices: NetworkDevice[];
+  // Instances that have more devices than are shown.
+  truncated: string[];
+  // Instances whose network table could not be read.
+  errors: Record<string, string>;
+}
+
+// FTL formats byte counters itself, e.g. { value: 970.1, unit: "k" }.
+export interface PiByteCount {
+  value: number;
+  unit: string;
+}
+
+export interface PiInterfaceAddress {
+  family: string;
+  address: string;
+  // This host's own address, when it differs from `address` (on a
+  // point-to-point link `address` is the peer).
+  local: string | null;
+  prefixlen: number | null;
+  // e.g. "private", "global (GUA)", "link-local (LL)"
+  addressType: string | null;
+  scope: string | null;
+  flags: string[];
+}
+
+export interface PiInterfaceStats {
+  rxBytes: PiByteCount | null;
+  txBytes: PiByteCount | null;
+  rxPackets: number | null;
+  txPackets: number | null;
+  rxErrors: number | null;
+  txErrors: number | null;
+  rxDropped: number | null;
+  txDropped: number | null;
+}
+
+export interface PiInterface {
+  name: string;
+  // Operational state as Pi-hole reports it ("up", "down", "unknown", …).
+  state: string | null;
+  carrier: boolean | null;
+  // Mbit/s; null when the link has no speed (virtual interfaces).
+  speed: number | null;
+  type: string | null;
+  hwaddr: string | null;
+  flags: string[];
+  addresses: PiInterfaceAddress[];
+  stats: PiInterfaceStats | null;
+}
+
+export interface PiGateway {
+  family: string;
+  interface: string | null;
+  address: string | null;
+  // This host's addresses on that interface, in the same family.
+  local: string[];
+}
+
+export interface PiNetworkInfo {
+  gateway: PiGateway[];
+  interfaces: PiInterface[];
+}
+
+export interface NetworkInterfaces {
+  instances: string[];
+  hosts: ({ instance: string } & PiNetworkInfo)[];
+  errors: Record<string, string>;
+}
+
 // One instance's answer to Pi-hole's Search Lists (GET /api/search/{domain}),
 // with group ids as Pi-hole gives them.
 export interface PiSearchDomain {
@@ -235,6 +367,14 @@ export interface SettingsDiff {
   instances: string[];
   errors: Record<string, string>;
   rows: ConfigRow[];
+  // Pi-hole's suggested upstream DNS providers (from the first instance read).
+  dnsServers?: DnsServerSuggestion[];
+}
+
+export interface DnsServerSuggestion {
+  name: string;
+  v4: string[];
+  v6: string[];
 }
 
 export type InstanceResult<T = unknown> =
@@ -294,6 +434,35 @@ export interface CombinedStats {
   topClients: CountItem[];
   upstreams: CountItem[];
   history: HistoryPoint[];
+  clientActivity: ClientActivity;
+  queryTypes: {
+    // every query type, busiest first (zero counts included)
+    types: CountItem[];
+    // instances whose query types could not be read
+    errors: Record<string, string>;
+  };
+}
+
+export interface ClientActivityPoint {
+  timestamp: number;
+  // one count per entry of ClientActivity.clients, in that order
+  counts: number[];
+  // queries of all other clients
+  others: number;
+}
+
+// Queries over time per client, combined across instances.
+export interface ClientActivity {
+  // the busiest clients, busiest first; count is their total in the range
+  clients: CountItem[];
+  // total queries of all other clients
+  others: number;
+  // slot length in seconds, or null for Pi-hole's own (live) slots
+  step: number | null;
+  history: ClientActivityPoint[];
+  // instances whose client activity could not be read (their other stats can
+  // still be included)
+  errors: Record<string, string>;
 }
 
 export interface AuditEntry {
