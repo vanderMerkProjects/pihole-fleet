@@ -65,9 +65,22 @@ describe('query log time range', () => {
 });
 
 describe('allow / deny from the query log', () => {
-  it('adds where missing, switches on where off, and leaves the rest', () => {
-    const entries = { a: { enabled: true }, b: { enabled: false }, c: null };
-    expect(planAddEntry(entries, ['a', 'b', 'c', 'd'])).toEqual({ add: ['c', 'd'], enable: ['b'], present: ['a'] });
-    expect(planAddEntry(undefined, ['a'])).toEqual({ add: ['a'], enable: [], present: [] });
+  it('adds where missing, fixes what is off or outside Default, and leaves the rest', () => {
+    const entries = {
+      a: { enabled: true, comment: 'mine', groups: ['Default', 'kids'] },
+      b: { enabled: false, comment: 'off', groups: ['Default'] },
+      c: null,
+      e: { enabled: true, comment: null, groups: ['kids'] },
+    };
+    expect(planAddEntry(entries, ['a', 'b', 'c', 'd', 'e', 'f'], ['f'])).toEqual({
+      add: ['c', 'd'],
+      update: [
+        { instance: 'b', comment: 'off', groups: ['Default'] },
+        { instance: 'e', comment: null, groups: ['kids', 'Default'] },
+      ],
+      present: ['a'],
+      unreadable: ['f'],
+    });
+    expect(planAddEntry(undefined, ['a'])).toEqual({ add: ['a'], update: [], present: [], unreadable: [] });
   });
 });

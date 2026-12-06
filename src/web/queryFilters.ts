@@ -75,24 +75,43 @@ export function secondsToLocalInput(seconds: number): string {
 
 interface PresentEntry {
   enabled: boolean;
+  comment: string | null;
+  groups: string[];
 }
 
-// Which target instances need the entry added, which have it switched off
-// (enable it, keeping their own comment and groups), and which already have
-// it on. An instance whose entries could not be read is treated as missing it:
-// adding is an upsert, so that is safe, only less careful with its comment.
+export const DEFAULT_GROUP = 'Default';
+
+export interface EntryPlan {
+  // Instances without the entry: add it.
+  add: string[];
+  // Instances whose entry is switched off or not in the Default group: switch
+  // it on and add Default, keeping its own comment and other groups.
+  update: { instance: string; comment: string | null; groups: string[] }[];
+  // Instances whose entry is on and in the Default group already.
+  present: string[];
+  // Instances whose entries could not be read: left alone, since adding is an
+  // upsert and would overwrite an entry that is there.
+  unreadable: string[];
+}
+
 export function planAddEntry(
   entries: Record<string, PresentEntry | null> | undefined,
-  targets: string[]
-): { add: string[]; enable: string[]; present: string[] } {
-  const add: string[] = [];
-  const enable: string[] = [];
-  const present: string[] = [];
+  targets: string[],
+  unreadable: readonly string[] = []
+): EntryPlan {
+  const plan: EntryPlan = { add: [], update: [], present: [], unreadable: [] };
   for (const name of targets) {
+    if (unreadable.includes(name)) {
+      plan.unreadable.push(name);
+      continue;
+    }
     const e = entries ? Object.entries(entries).find(([k]) => k === name)?.[1] : undefined;
-    if (!e) add.push(name);
-    else if (e.enabled) present.push(name);
-    else enable.push(name);
+    if (!e) plan.add.push(name);
+    else if (e.enabled && e.groups.includes(DEFAULT_GROUP)) plan.present.push(name);
+    else {
+      const groups = e.groups.includes(DEFAULT_GROUP) ? e.groups : [...e.groups, DEFAULT_GROUP];
+      plan.update.push({ instance: name, comment: e.comment, groups });
+    }
   }
-  return { add, enable, present };
+  return plan;
 }

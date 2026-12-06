@@ -27,6 +27,7 @@ import { useInstances } from '../instances';
 import { latestOnly } from '../latest';
 import {
   localInputToSeconds,
+  DEFAULT_GROUP,
   planAddEntry,
   RANGE_PRESETS,
   type RangeChoice,
@@ -565,23 +566,32 @@ const COMMENT = 'Added from the query log';
 
 const entryKey = (type: DomainType, domain: string) => `${type}/exact/${domain.toLowerCase()}`;
 
+const UNREADABLE = 'Its allow/deny entries could not be read, so nothing was changed there.';
+
+// The plan for adding the entry, from each target's current entries.
+const planFor = (matrix: Matrix<DomainEntry>, type: DomainType, domain: string, targets: string[]) =>
+  planAddEntry(matrix.rows.find((r) => r.key === entryKey(type, domain))?.entries, targets, Object.keys(matrix.errors));
+
 // Adds an exact allow or deny entry for `domain` to the Default group of each
 // target. An instance that already has the entry keeps its own comment and
-// groups: a switched-off one is switched on, one that is on is left alone.
+// other groups; it is switched on and gets Default if it lacks either. An
+// instance whose entries can't be read is left alone (and can be retried):
+// adding is an upsert, and would overwrite an entry it can't see.
 async function addToList(domain: string, type: DomainType, comment: string, targets: string[]): Promise<InstanceResult[]> {
-  const key = entryKey(type, domain);
-  const matrix = await getJson<Matrix<DomainEntry>>('/api/domains').catch(() => null);
-  const plan = planAddEntry(matrix?.rows.find((r) => r.key === key)?.entries, targets);
-  const results: InstanceResult[] = plan.present.map((instance) => ({ instance, ok: true, data: { unchanged: 1 } }));
-  if (plan.add.length) {
-    const entry = { domain, type, kind: 'exact', comment: comment.trim() || null, groups: ['Default'], enabled: true };
-    const r = await postJson<Results>('/api/domains/apply', { entries: [entry], instances: plan.add });
-    results.push(...r.results);
-  }
-  if (plan.enable.length) {
-    const r = await postJson<Results>('/api/domains/set-enabled', { keys: [key], enabled: true, instances: plan.enable });
-    results.push(...r.results);
-  }
+  const matrix = await getJson<Matrix<DomainEntry>>('/api/domains');
+  const plan = planFor(matrix, type, domain, targets);
+  const entry = (c: string | null, groups: string[]) => ({ domain, type, kind: 'exact', comment: c, groups, enabled: true });
+  const apply = async (e: ReturnType<typeof entry>, instances: string[]) =>
+    (await postJson<Results>('/api/domains/apply', { entries: [e], instances })).results;
+  const results: InstanceResult[] = [
+    ...plan.present.map((instance): InstanceResult => ({ instance, ok: true, data: { unchanged: 1 } })),
+    ...plan.unreadable.map((instance): InstanceResult => ({ instance, ok: false, error: UNREADABLE })),
+  ];
+  const writes = [
+    ...(plan.add.length ? [apply(entry(comment.trim() || null, [DEFAULT_GROUP]), plan.add)] : []),
+    ...plan.update.map((u) => apply(entry(u.comment, u.groups), [u.instance])),
+  ];
+  for (const r of await Promise.all(writes)) results.push(...r);
   return targets.flatMap((t) => results.filter((x) => x.instance === t));
 }
 
@@ -608,7 +618,7 @@ function AllowDenyDialog({
 
   const names = targets ?? instances.map((i) => i.name);
   const entriesOf = (key: string) => matrix?.rows.find((r) => r.key === key)?.entries;
-  const plan = matrix ? planAddEntry(entriesOf(entryKey(type, row.domain)), names) : null;
+  const plan = matrix ? planFor(matrix, type, row.domain, names) : null;
   // Pi-hole lets an allow entry win over a deny entry for the same domain.
   const opposite = entriesOf(entryKey(type === 'allow' ? 'deny' : 'allow', row.domain)) ?? {};
   const allowWins = type === 'deny' ? names.filter((n) => own(opposite, n)?.enabled) : [];
@@ -628,8 +638,16 @@ function AllowDenyDialog({
         {plan && plan.present.length > 0 && (
           <p className="muted small">Already there and on: {plan.present.join(', ')}.</p>
         )}
-        {plan && plan.enable.length > 0 && (
-          <p className="muted small">Already there but switched off, so it is switched on: {plan.enable.join(', ')}.</p>
+        {plan && plan.update.length > 0 && (
+          <p className="muted small">
+            Already there but switched off or not in the Default group, so it is switched on and added to Default,
+            keeping its comment and other groups: {plan.update.map((u) => u.instance).join(', ')}.
+          </p>
+        )}
+        {plan && plan.unreadable.length > 0 && (
+          <p className="warn-text small">
+            {plan.unreadable.join(', ')}: entries could not be read, so nothing will be changed there.
+          </p>
         )}
         {allowWins.length > 0 && (
           <p className="warn-text small">
