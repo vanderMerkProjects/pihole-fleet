@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import type { ClientActivity, CombinedStats, CountItem, HistoryPoint, InstanceResult, InstanceStatus } from '../../shared/types.js';
 import { own } from '../../shared/safe.js';
 import { getJson, postJson, type Results } from '../api';
+import { assignSlots } from '../chartColours';
 import { ErrorBox, fmt, InstanceErrors, ResultsPanel, timeAgo, useBusy } from '../components';
 
 const RANGES = [
@@ -330,7 +331,7 @@ function HistoryChart({
 
 // Client series colours. In this order the shared series colours keep
 // neighbouring segments apart for colour-blind readers, so segments are
-// stacked in it too.
+// stacked in slot order too.
 const CLIENT_CLASSES = ['s0', 's1', 's3', 's2', 's5', 's4'];
 
 const chartTime = (ts: number) =>
@@ -338,11 +339,16 @@ const chartTime = (ts: number) =>
 
 function ClientActivityChart({ activity }: { activity: ClientActivity }) {
   const { clients, history, others } = activity;
+  // A client keeps its colour across refreshes while it stays among the
+  // busiest, whatever its rank or the other clients do. The stack and the
+  // legend follow the colour order; the table stays ranked.
+  const slotsRef = useRef<ReadonlyMap<string, number>>(new Map());
+  const slots = assignSlots(slotsRef.current, clients.map((c) => c.key), CLIENT_CLASSES.length);
+  slotsRef.current = slots;
   if (history.length === 0 || (clients.length === 0 && others === 0)) return <p className="muted">No client activity</p>;
-  // A client keeps its colour while the ranking changes: colours, the stack
-  // and the legend go by address, not by rank (the table stays ranked).
-  const byAddress = clients.map((c, k) => ({ c, k })).sort((a, b) => a.c.key.localeCompare(b.c.key));
-  const classOf = (key: string) => CLIENT_CLASSES[byAddress.findIndex((x) => x.c.key === key) % CLIENT_CLASSES.length];
+  const slotOf = (key: string) => slots.get(key) ?? 0;
+  const bySlot = clients.map((c, k) => ({ c, k })).sort((a, b) => slotOf(a.c.key) - slotOf(b.c.key));
+  const classOf = (key: string) => CLIENT_CLASSES.at(slotOf(key));
   const W = 900;
   const H = 180;
   const pad = 4;
@@ -370,7 +376,7 @@ function ClientActivityChart({ activity }: { activity: ClientActivity }) {
           };
           return (
             <g key={p.timestamp}>
-              {byAddress.map(({ c, k }) => seg(c.key, classOf(c.key), p.counts.at(k) ?? 0))}
+              {bySlot.map(({ c, k }) => seg(c.key, classOf(c.key), p.counts.at(k) ?? 0))}
               {seg('others', 'other', p.others)}
               <title>
                 {[
@@ -386,7 +392,7 @@ function ClientActivityChart({ activity }: { activity: ClientActivity }) {
       <div className="row between tiny muted">
         <span>{chartTime(first)}</span>
         <span className="legend">
-          {byAddress.map(({ c }) => (
+          {bySlot.map(({ c }) => (
             <span key={c.key}>
               <i className={classOf(c.key)} /> {c.label}
             </span>
