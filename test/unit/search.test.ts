@@ -2,9 +2,11 @@ import type { AddressInfo } from 'node:net';
 import type { Server } from 'node:http';
 import express from 'express';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { createApp } from '../../src/server/app.js';
+import { loadConfig } from '../../src/server/config.js';
 import { instanceSearch } from '../../src/server/fleet/search.js';
 import { parseSearch, PiholeClient } from '../../src/server/pihole/client.js';
-import type { PiGroup, PiSearch } from '../../src/shared/types.js';
+import type { ListSearchResult, PiGroup, PiSearch } from '../../src/shared/types.js';
 
 const LIST = 'https://example.com/hosts';
 
@@ -189,5 +191,62 @@ describe('PiholeClient.searchLists', () => {
     await expect(c.searchLists('ad.example.com', { partial: false, limit: 20 })).rejects.toThrow(
       'Unexpected response from pi1: no search result'
     );
+  });
+});
+
+describe('GET /api/search', () => {
+  let pihole: Server;
+  let app: Server;
+  let base = '';
+
+  beforeAll(async () => {
+    const fake = express();
+    fake.get('/api/search/{*rest}', (_req, res) => {
+      res.json(answer([exactDeny], [gravityRow('ad.example.com')]));
+    });
+    fake.get('/api/groups', (_req, res) => {
+      res.json({ groups: [{ id: 0, name: 'Default', comment: null, enabled: true }] });
+    });
+    const listen = (a: express.Express) =>
+      new Promise<Server>((resolve) => {
+        const s = a.listen(0, '127.0.0.1', () => { resolve(s); });
+      });
+    pihole = await listen(fake);
+    const piUrl = `http://127.0.0.1:${(pihole.address() as AddressInfo).port}`;
+    // "down" points at a port nothing listens on.
+    const cfg = loadConfig({ AUTH_DISABLED: 'true', PIHOLE_INSTANCES: `one|${piUrl}|,down|http://127.0.0.1:9|` });
+    app = await listen(createApp(cfg).app);
+    base = `http://127.0.0.1:${(app.address() as AddressInfo).port}`;
+  });
+
+  afterAll(() => {
+    app.close();
+    pihole.close();
+  });
+
+  it('answers per instance, with a failed instance in errors', async () => {
+    const res = await fetch(`${base}/api/search?domain=ad.example.com&partial=1&limit=100`);
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as ListSearchResult;
+    expect(body).toMatchObject({ domain: 'ad.example.com', partial: true, limit: 100 });
+    expect(body.instances.map((i) => i.instance)).toEqual(['one']);
+    expect(body.instances[0]?.entries).toEqual([
+      { domain: 'ad.example.com', type: 'deny', kind: 'exact', comment: 'test', enabled: true, groups: ['#2', 'Default'] },
+    ]);
+    expect(body.instances[0]?.lists.map((l) => l.address)).toEqual([LIST]);
+    expect(Object.keys(body.errors)).toEqual(['down']);
+  });
+
+  it.each([
+    ['no domain', '', /domain: Enter a domain/],
+    ['a domain with a slash', 'domain=a%2Fb', /domain: Enter a domain without/],
+    ['a limit above Pi-hole’s', 'domain=x&limit=20000', /limit:/],
+    ['an unknown partial value', 'domain=x&partial=maybe', /partial:/],
+  ])('rejects %s', async (_what, qs, issue) => {
+    const res = await fetch(`${base}/api/search?${qs}`);
+    expect(res.status).toBe(400);
+    const body = (await res.json()) as { issues: string[] };
+    expect(body.issues).toHaveLength(1);
+    expect(body.issues[0]).toMatch(issue);
   });
 });

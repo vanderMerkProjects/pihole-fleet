@@ -21,11 +21,11 @@ const querySchema = z.object({
   // One path segment on Pi-hole's side; `%` would also be a wildcard in its
   // partial (LIKE) search.
   domain: z
-    .string()
+    .string({ error: 'Enter a domain' })
     .trim()
     .min(1, 'Enter a domain')
     .max(255)
-    .regex(/^[^\s/\\?#%]*$/,'Enter a domain without spaces or / \\ ? # %'),
+    .regex(/^[^\s/\\?#%]*$/, 'Enter a domain without spaces or / \\ ? # %'),
   partial: flag,
   limit: z.coerce.number().int().min(1).max(MAX_LIMIT).default(20),
 });
