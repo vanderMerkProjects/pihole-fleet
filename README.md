@@ -35,8 +35,10 @@ needs to be installed on the Pi-holes.
 - **Dashboard.** Combined statistics, with ranges of 24 h (live) or 7, 30 or 90 days
   (long-term database):
   - queries, blocked and percentage;
-  - top domains, top blocked domains, top clients and upstreams;
-  - a history chart, combined or split per instance.
+  - top domains, top blocked domains, top clients, upstreams and query types;
+  - a history chart, combined or split per instance;
+  - client activity: queries over time of the busiest clients, matched by address across
+    instances.
 
   Each instance also gets a status card (blocking, version, gravity age, diagnosis
   messages), and blocking can be toggled on all instances.

@@ -387,6 +387,35 @@ export interface CombinedStats {
   topClients: CountItem[];
   upstreams: CountItem[];
   history: HistoryPoint[];
+  clientActivity: ClientActivity;
+  queryTypes: {
+    // every query type, busiest first (zero counts included)
+    types: CountItem[];
+    // instances whose query types could not be read
+    errors: Record<string, string>;
+  };
+}
+
+export interface ClientActivityPoint {
+  timestamp: number;
+  // one count per entry of ClientActivity.clients, in that order
+  counts: number[];
+  // queries of all other clients
+  others: number;
+}
+
+// Queries over time per client, combined across instances.
+export interface ClientActivity {
+  // the busiest clients, busiest first; count is their total in the range
+  clients: CountItem[];
+  // total queries of all other clients
+  others: number;
+  // slot length in seconds, or null for Pi-hole's own (live) slots
+  step: number | null;
+  history: ClientActivityPoint[];
+  // instances whose client activity could not be read (their other stats can
+  // still be included)
+  errors: Record<string, string>;
 }
 
 export interface AuditEntry {
