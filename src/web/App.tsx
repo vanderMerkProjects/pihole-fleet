@@ -257,7 +257,7 @@ export function App() {
             <Route path="/clients" element={<EntriesPage key="clients" kind="clients" />} />
             <Route path="/dns" element={<DnsRecords />} />
             <Route path="/search" element={<SearchLists />} />
-            <Route path="/settings" element={<Settings />} />
+            <Route path="/settings/*" element={<Settings />} />
             <Route path="/system" element={<System />} />
             <Route path="/dhcp-leases" element={<DhcpLeases />} />
             <Route path="/sync" element={<Sync />} />

@@ -426,7 +426,8 @@ export class PiholeClient {
   // ── Config ────────────────────────────────────────────────────────────────
 
   getConfigDetailed() {
-    return this.get<{ config: Record<string, unknown> }>('/config', { detailed: true });
+    // `dns_servers`: Pi-hole's suggested upstream providers.
+    return this.get<{ config: Record<string, unknown>; dns_servers?: unknown }>('/config', { detailed: true });
   }
 
   getConfigElement<T = unknown>(path: string) {

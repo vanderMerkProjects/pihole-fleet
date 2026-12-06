@@ -55,12 +55,13 @@ export function settingsRouter(ctx: Ctx, registry: ApiRegistry): Router {
   const r = express.Router();
   const api = documented(r, registry, 'Settings');
 
-  api.get('/settings', { scope: 'read', summary: 'Pi-hole settings compared across instances (secrets redacted)' }, wrap(async (_req, res) => {
-    const { flat, errors } = await readFlatConfig(ctx.fleet);
+  api.get('/settings', { scope: 'read', summary: 'Pi-hole settings compared across instances (secrets redacted), with the upstream DNS providers Pi-hole suggests' }, wrap(async (_req, res) => {
+    const { flat, errors, dnsServers } = await readFlatConfig(ctx.fleet);
     const body: SettingsDiff = {
       instances: ctx.fleet.names(),
       errors,
       rows: buildSettingsRows(ctx.fleet.names(), flat, ctx.cfg.settingsDiff.ignore),
+      dnsServers,
     };
     res.json(body);
   }));

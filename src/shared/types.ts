@@ -367,6 +367,14 @@ export interface SettingsDiff {
   instances: string[];
   errors: Record<string, string>;
   rows: ConfigRow[];
+  // Pi-hole's suggested upstream DNS providers (from the first instance read).
+  dnsServers?: DnsServerSuggestion[];
+}
+
+export interface DnsServerSuggestion {
+  name: string;
+  v4: string[];
+  v6: string[];
 }
 
 export type InstanceResult<T = unknown> =
