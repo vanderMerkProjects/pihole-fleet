@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import type { ConfigRow, InstanceResult, SettingsDiff } from '../../shared/types.js';
+import { useCallback, useEffect, useId, useMemo, useState } from 'react';
+import type { ConfigOption, ConfigRow, InstanceResult, SettingsDiff } from '../../shared/types.js';
 import { getJson, postJson, type Results } from '../api';
 import { ErrorBox, InstanceErrors, InstancePicker, Modal, noneSelected, requestInstances, ResultsPanel, type Selection, useBusy } from '../components';
 import { useInstances } from '../instances';
@@ -26,8 +26,10 @@ export function Settings() {
   const [showIgnored, setShowIgnored] = useState(false);
   const [search, setSearch] = useState('');
   const [pending, setPending] = useState<{ changes: Change[]; targets: Selection } | null>(null);
-  const [editing, setEditing] = useState<ConfigRow | null>(null);
-  const [results, setResults] = useState<InstanceResult[] | null>(null);
+  // A row to set, or 'pick' to choose any setting first.
+  const [editing, setEditing] = useState<ConfigRow | 'pick' | null>(null);
+  // The last apply's results, with its changes so failed instances can be retried.
+  const [results, setResults] = useState<{ changes: Change[]; results: InstanceResult[] } | null>(null);
   const { busy, error, run } = useBusy();
 
   // Only the newest load's answer is shown (see Entries).
@@ -59,14 +61,26 @@ export function Settings() {
   return (
     <>
       <header className="page-head">
-        <h1>Settings diff</h1>
-        <button type="button" onClick={() => void run(load)} disabled={busy}>
-          Refresh
-        </button>
+        <h1>Settings</h1>
+        <div className="row gap">
+          <button type="button" className="primary" onClick={() => { setEditing('pick'); }} disabled={!diff}>
+            Set a setting…
+          </button>
+          <button type="button" onClick={() => void run(load)} disabled={busy}>
+            Refresh
+          </button>
+        </div>
       </header>
       <ErrorBox error={error} />
       {diff && <InstanceErrors errors={diff.errors} />}
-      {results && <ResultsPanel title="Apply settings" results={results} onClose={() => { setResults(null); }} />}
+      {results && (
+        <ResultsPanel
+          title="Apply settings"
+          results={results.results}
+          onRetryFailed={(failed) => { setPending({ changes: results.changes, targets: failed }); }}
+          onClose={() => { setResults(null); }}
+        />
+      )}
       <div className="toolbar">
         <input type="search" placeholder="Filter by setting path" value={search} onChange={(e) => { setSearch(e.target.value); }} />
         <label>
@@ -137,9 +151,10 @@ export function Settings() {
           </div>
         </section>
       ))}
-      {editing && (
+      {editing && diff && (
         <SetValue
-          row={editing}
+          rows={diff.rows}
+          initial={editing === 'pick' ? null : editing}
           onClose={() => { setEditing(null); }}
           onNext={(change, targets) => {
             setEditing(null);
@@ -153,8 +168,8 @@ export function Settings() {
           targets={pending.targets}
           onClose={() => { setPending(null); }}
           onDone={async (r) => {
+            setResults({ changes: pending.changes, results: r.results });
             setPending(null);
-            setResults(r.results);
             // A failed reload shows its error; Apply itself is done.
             await run(load);
           }}
@@ -164,42 +179,203 @@ export function Settings() {
   );
 }
 
-function SetValue({ row, onClose, onNext }: { row: ConfigRow; onClose: () => void; onNext: (c: Change, targets: Selection) => void }) {
-  const first = Object.values(row.values).find((v) => v !== undefined);
-  const isString = typeof first === 'string';
-  const [text, setText] = useState(isString ? String(first) : JSON.stringify(first, null, 1));
-  const [targets, setTargets] = useState<Selection>(null);
-  const [err, setErr] = useState('');
-  const next = () => {
-    let value: unknown = text;
-    if (!isString) {
-      try {
-        value = JSON.parse(text);
-      } catch {
-        setErr('Enter valid JSON (e.g. true, 42, ["a","b"]).');
-        return;
-      }
-    }
-    onNext({ path: row.path, value }, targets);
-  };
+function SetValue({
+  rows,
+  initial,
+  onClose,
+  onNext,
+}: {
+  rows: ConfigRow[];
+  initial: ConfigRow | null;
+  onClose: () => void;
+  onNext: (c: Change, targets: Selection) => void;
+}) {
+  const [path, setPath] = useState(initial?.path ?? '');
+  const settable = useMemo(() => rows.filter((r) => !r.secret), [rows]);
+  const row = initial ?? settable.find((r) => r.path === path.trim());
+  const secret = !row && rows.some((r) => r.secret && r.path === path.trim());
   return (
-    <Modal title={`Set ${row.path}`} onClose={onClose}>
+    <Modal title={initial ? `Set ${initial.path}` : 'Set a setting'} onClose={onClose}>
       <div className="form">
-        {row.description && <p className="muted small pre">{row.description}</p>}
-        <label>
-          Value {row.type ? <span className="muted">({row.type})</span> : null}
-          <textarea className="mono" rows={isString ? 2 : 4} value={text} onChange={(e) => { setText(e.target.value); }} />
-        </label>
-        {err && <div className="error-box">{err}</div>}
-        <InstancePicker value={targets} onChange={setTargets} />
-        <div className="row gap end">
-          <button type="button" onClick={onClose}>Cancel</button>
-          <button type="button" className="primary" onClick={next} disabled={noneSelected(targets)}>
-            Preview
-          </button>
-        </div>
+        {!initial && (
+          <label>
+            Setting
+            <input
+              className="mono"
+              list="setting-paths"
+              placeholder="e.g. dns.blocking.mode"
+              value={path}
+              onChange={(e) => { setPath(e.target.value); }}
+            />
+            <datalist id="setting-paths">
+              {settable.map((r) => (
+                <option key={r.path} value={r.path} />
+              ))}
+            </datalist>
+          </label>
+        )}
+        {secret && <div className="error-box">This setting holds a secret and can&apos;t be set from here.</div>}
+        {row ? (
+          <ValueEditor key={row.path} row={row} onCancel={onClose} onNext={onNext} />
+        ) : (
+          <div className="row gap end">
+            <button type="button" onClick={onClose}>Cancel</button>
+          </div>
+        )}
       </div>
     </Modal>
+  );
+}
+
+// How a setting's value is edited, from its enum values or its current value.
+type Kind = 'enum' | 'bool' | 'number' | 'text' | 'lines' | 'json';
+
+function kindOf(row: ConfigRow, sample: unknown): Kind {
+  if (row.options?.length) return 'enum';
+  if (typeof sample === 'boolean') return 'bool';
+  if (typeof sample === 'number') return 'number';
+  if (typeof sample === 'string') return 'text';
+  if (Array.isArray(sample) && sample.every((x) => typeof x === 'string')) return 'lines';
+  return 'json';
+}
+
+function toText(kind: Kind, v: unknown): string {
+  if (v === undefined) return '';
+  if (kind === 'lines' && Array.isArray(v)) return v.join('\n');
+  if (kind === 'json') return JSON.stringify(v, null, 1);
+  return typeof v === 'string' ? v : JSON.stringify(v);
+}
+
+function parseValue(kind: Kind, text: string, options: ConfigOption[] = []): { value: unknown } | { error: string } {
+  switch (kind) {
+    case 'enum': {
+      const opt = options.find((o) => String(o.value) === text);
+      return opt ? { value: opt.value } : { error: 'Pick one of the listed values.' };
+    }
+    case 'bool':
+      return { value: text === 'true' };
+    case 'number': {
+      const n = Number(text);
+      return text.trim() !== '' && Number.isFinite(n) ? { value: n } : { error: 'Enter a number.' };
+    }
+    case 'text':
+      return { value: text };
+    case 'lines':
+      return { value: text.split('\n').map((l) => l.trim()).filter(Boolean) };
+    case 'json':
+      try {
+        return { value: JSON.parse(text) as unknown };
+      } catch {
+        return { error: 'Enter valid JSON (e.g. true, 42, ["a","b"]).' };
+      }
+  }
+}
+
+function ValueEditor({ row, onCancel, onNext }: { row: ConfigRow; onCancel: () => void; onNext: (c: Change, targets: Selection) => void }) {
+  const instances = useInstances();
+  const current = Object.values(row.values).filter((v) => v !== undefined);
+  const sample = current.at(0) ?? row.default;
+  const kind = kindOf(row, sample);
+  // Start from the value every instance has, or else the first one.
+  const [text, setText] = useState(toText(kind, sample));
+  // Instances where an environment variable sets the value can't be changed:
+  // leave them out unless every instance is locked.
+  const [targets, setTargets] = useState<Selection>(() => {
+    const open = instances.map((i) => i.name).filter((n) => !row.envLocked.includes(n));
+    return row.envLocked.length === 0 || open.length === 0 ? null : open;
+  });
+  const [err, setErr] = useState('');
+  const next = () => {
+    const parsed = parseValue(kind, text, row.options);
+    if ('error' in parsed) {
+      setErr(parsed.error);
+      return;
+    }
+    onNext({ path: row.path, value: parsed.value }, targets);
+  };
+  const chosen = row.options?.find((o) => String(o.value) === text);
+  const inputId = useId();
+  return (
+    <>
+      {row.description && <p className="muted small pre">{row.description}</p>}
+      <table className="compact">
+        <tbody>
+          {instances.map((i) => (
+            <tr key={i.name}>
+              <td>{i.name}</td>
+              <td className="mono">
+                {show(row.values[i.name])}
+                {row.envLocked.includes(i.name) && (
+                  <span className="tag" title="Set by an environment variable (FTLCONF_…); it can't be changed here">
+                    env
+                  </span>
+                )}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <label htmlFor={inputId}>
+        <span>
+          New value {row.type ? <span className="muted">({row.type})</span> : null}
+        </span>
+      {kind === 'enum' && (
+        <select id={inputId} value={text} onChange={(e) => { setText(e.target.value); }}>
+          {!chosen && <option value={text}>{text || '—'}</option>}
+          {row.options?.map((o) => (
+            <option key={String(o.value)} value={String(o.value)}>
+              {String(o.value)}
+            </option>
+          ))}
+        </select>
+      )}
+      {kind === 'bool' && (
+        <select id={inputId} value={text} onChange={(e) => { setText(e.target.value); }}>
+          <option value="true">true</option>
+          <option value="false">false</option>
+        </select>
+      )}
+      {kind === 'number' && (
+        <input
+          id={inputId}
+          type="number"
+          className="mono"
+          step={row.type?.includes('integer') ? 1 : 'any'}
+          min={row.type?.startsWith('unsigned') ? 0 : undefined}
+          value={text}
+          onChange={(e) => { setText(e.target.value); }}
+        />
+      )}
+      {kind === 'text' && <input id={inputId} className="mono" value={text} onChange={(e) => { setText(e.target.value); }} />}
+      {(kind === 'lines' || kind === 'json') && (
+        <textarea id={inputId} className="mono" rows={kind === 'lines' ? 5 : 4} value={text} onChange={(e) => { setText(e.target.value); }} />
+      )}
+      {kind === 'lines' && <span className="small">One entry per line.</span>}
+      </label>
+      {chosen?.description && <p className="muted small">{chosen.description}</p>}
+      {row.allowed && <p className="muted small pre">Allowed: {row.allowed}</p>}
+      {row.envLocked.length > 0 && row.envLocked.length >= instances.length && (
+        <div className="note">Every instance sets this with an environment variable (FTLCONF_…), so it can&apos;t be changed here.</div>
+      )}
+      {row.default !== undefined && (
+        <div className="row gap">
+          <span className="muted small">Pi-hole default: <span className="mono">{show(row.default)}</span></span>
+          {text !== toText(kind, row.default) && (
+            <button type="button" className="small" onClick={() => { setText(toText(kind, row.default)); setErr(''); }}>
+              Use default
+            </button>
+          )}
+        </div>
+      )}
+      {err && <div className="error-box">{err}</div>}
+      <InstancePicker value={targets} onChange={setTargets} />
+      <div className="row gap end">
+        <button type="button" onClick={onCancel}>Cancel</button>
+        <button type="button" className="primary" onClick={next} disabled={noneSelected(targets)}>
+          Preview
+        </button>
+      </div>
+    </>
   );
 }
 

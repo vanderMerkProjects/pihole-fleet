@@ -21,9 +21,12 @@ needs to be installed on the Pi-holes.
     groups can be created on the fly.
 - **Local DNS.** `dns.hosts` and CNAME records get the same matrix, add, sync and
   delete actions.
-- **Settings diff.** Every Pi-hole setting is compared across instances.
-  - Use one instance's value for the others, or set a value on all.
-  - Changes are previewed first.
+- **Settings.** Every Pi-hole setting is compared across instances, and any setting can be changed.
+  - Use one instance's value for the others, or set a value on the instances you pick: **Set a setting…**
+    finds any setting, including ones that are the same everywhere. Enum settings offer their
+    values, and Pi-hole's default is one click away.
+  - Typed-in values are checked against the setting (kind of value, whole numbers, enum values)
+    before anything is written. Changes are previewed first, and failed instances can be retried.
   - Changes that restart the resolver run one instance at a time, waiting until each
     answers again.
   - Instance-specific keys (interface, ports, paths, TLS) are hidden by default.

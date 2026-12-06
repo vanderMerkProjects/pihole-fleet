@@ -123,6 +123,16 @@ export interface ConfigRow {
   envLocked: string[];
   type?: string;
   description?: string;
+  // Pi-hole's default (left out for secrets), an enum's values, and what
+  // other settings allow, as Pi-hole describes it.
+  default?: unknown;
+  options?: ConfigOption[];
+  allowed?: string;
+}
+
+export interface ConfigOption {
+  value: string | number;
+  description?: string;
 }
 
 export interface SettingsDiff {

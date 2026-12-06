@@ -177,7 +177,7 @@ export function App() {
             <div className="nav-section">System</div>
             <NavLink to="/sync">Sync jobs</NavLink>
             <NavLink to="/backups">Backups</NavLink>
-            <NavLink to="/settings">Settings diff</NavLink>
+            <NavLink to="/settings">Settings</NavLink>
             <NavLink to="/tools">Tools &amp; backups</NavLink>
             <NavLink to="/activity">Activity</NavLink>
             <NavLink to="/api-docs">API docs</NavLink>

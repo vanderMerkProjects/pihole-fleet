@@ -132,6 +132,40 @@ describe('settings', () => {
     expect(row('misc.privacylevel')?.envLocked).toEqual(['a']);
   });
 
+  it('keeps enum values, defaults and allowed-value hints, but not a secret default', () => {
+    const flat = flattenDetailedConfig({
+      dns: {
+        blocking: {
+          mode: {
+            ...detailed('NULL'),
+            type: 'enum (string)',
+            default: 'NULL',
+            allowed: [{ item: 'NULL', description: 'null reply' }, { item: 'NX' }, { bogus: true }],
+          },
+        },
+        cache: { size: { ...detailed(10000), type: 'unsigned integer', default: 10000, allowed: 'A positive integer value' } },
+      },
+      debug: { all: { ...detailed(false), type: 'boolean', allowed: null } },
+      webserver: {
+        api: {
+          password: { ...detailed('********'), type: 'password (write-only string)', default: '' },
+          app_key: { ...detailed('abc'), type: 'password (write-only string)', default: 'key-default-x' },
+        },
+      },
+    });
+    expect(flat.get('dns.blocking.mode')?.options).toEqual([{ value: 'NULL', description: 'null reply' }, { value: 'NX' }]);
+    expect(flat.get('dns.cache.size')).toMatchObject({ default: 10000, allowed: 'A positive integer value' });
+    expect(flat.get('debug.all')?.allowed).toBeUndefined();
+    const rows = buildSettingsRows(['a'], { a: flat }, []);
+    const row = (p: string) => rows.find((r) => r.path === p);
+    expect(row('dns.blocking.mode')).toMatchObject({ default: 'NULL', options: [{ value: 'NULL' }, { value: 'NX' }] });
+    // A write-only password type is a secret even when its name doesn't say so.
+    expect(row('webserver.api.app_key')?.secret).toBe(true);
+    expect(row('webserver.api.app_key')?.values).toEqual({ a: REDACTED });
+    expect(row('webserver.api.app_key')).not.toHaveProperty('default');
+    expect(JSON.stringify(rows)).not.toContain('key-default-x');
+  });
+
   it('detects secret paths', () => {
     expect(isSecretPath('webserver.api.pwhash')).toBe(true);
     expect(isSecretPath('webserver.api.totp_secret')).toBe(true);
