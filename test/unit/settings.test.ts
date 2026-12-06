@@ -39,6 +39,20 @@ describe('valueProblem', () => {
     expect(valueProblem(item('a'), null)).toBe('must be text, not null');
   });
 
+  it('lets a nullable setting move between null and a value of its kind', () => {
+    // Empty now, a number by default: a number or null fits, text doesn't.
+    const empty = item(null, { type: 'integer', default: 5 });
+    expect(valueProblem(empty, 5)).toBeNull();
+    expect(valueProblem(empty, null)).toBeNull();
+    expect(valueProblem(empty, 'x')).toBe('must be a number, not text');
+    // Set now, empty by default: back to null is fine.
+    const set = item('abc', { type: 'string', default: null });
+    expect(valueProblem(set, null)).toBeNull();
+    expect(valueProblem(set, 'def')).toBeNull();
+    // Null with no default to compare against: Pi-hole decides.
+    expect(valueProblem(item(null), 'anything')).toBeNull();
+  });
+
   it('checks integer, unsigned and 16-bit numbers', () => {
     expect(valueProblem(item(10, { type: 'integer' }), 1.5)).toBe('must be a whole number');
     expect(valueProblem(item(10, { type: 'integer' }), -3)).toBeNull();

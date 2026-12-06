@@ -51,7 +51,13 @@ export function valueProblem(item: FlatConfigItem, value: unknown): string | nul
       ? null
       : `must be one of ${item.options.map((o) => JSON.stringify(o.value)).join(', ')}`;
   }
-  const want = kindOf(item.value);
+  // A setting that may be empty (null) is compared by the kind of value it
+  // holds otherwise, its current value or its default; null stays allowed.
+  const nullable = item.value === null || item.default === null;
+  if (value === null) return nullable ? null : `must be ${kindName(kindOf(item.value))}, not null`;
+  const ref = item.value ?? item.default;
+  if (ref === null || ref === undefined) return null;
+  const want = kindOf(ref);
   const got = kindOf(value);
   if (want !== got) return `must be ${kindName(want)}, not ${kindName(got)}`;
   if (typeof value === 'number') {
@@ -61,7 +67,7 @@ export function valueProblem(item: FlatConfigItem, value: unknown): string | nul
     if (type.startsWith('unsigned') && value < 0) return 'must not be negative';
     if (type.includes('16 bit') && value > 65535) return 'must be at most 65535';
   }
-  if (Array.isArray(value) && Array.isArray(item.value) && item.value.every((x) => typeof x === 'string')) {
+  if (Array.isArray(value) && Array.isArray(ref) && ref.every((x) => typeof x === 'string')) {
     if (!value.every((x) => typeof x === 'string')) return 'must be a list of text';
   }
   return null;
