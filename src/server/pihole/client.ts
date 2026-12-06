@@ -15,6 +15,8 @@ import type {
   PiGroup,
   PiList,
   PiMessage,
+  PiLog,
+  LogFile,
   PiNetworkDevice,
   PiNetworkInfo,
   PiSearch,
@@ -73,6 +75,8 @@ interface Processed {
 }
 
 const ALREADY_PRESENT = /already present/i;
+
+const isCount = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0;
 
 class Semaphore {
   private queue: (() => void)[] = [];
@@ -536,6 +540,37 @@ export class PiholeClient {
       if (err instanceof PiholeApiError && err.status === 404) return false;
       throw err;
     }
+  }
+  // A log file's lines after `nextID`, or Pi-hole's whole buffer without it.
+  // Without its list, a usable nextID or a well-formed line the answer is an
+  // error: the cursor must not move past lines that were never shown. Errors
+  // never quote the log itself.
+  async getLog(file: LogFile, nextID?: number): Promise<PiLog> {
+    const r = await this.request<{ log?: unknown[]; nextID?: unknown; pid?: unknown; file?: unknown }>(
+      'GET',
+      `/logs/${file}`,
+      { query: { nextID }, timeoutMs: 10_000 }
+    );
+    const lines = this.listOf(r.log, 'log').map((l) => {
+      const o = (l ?? {}) as Record<string, unknown>;
+      if (typeof o.message !== 'string' || typeof o.timestamp !== 'number') {
+        throw new PiholeApiError(`Unexpected response from ${this.name}: a log line without its text or time`, 502, 'bad_response');
+      }
+      return {
+        timestamp: o.timestamp,
+        message: o.message,
+        prio: typeof o.prio === 'string' && o.prio !== '' ? o.prio : null,
+      };
+    });
+    if (!isCount(r.nextID)) {
+      throw new PiholeApiError(`Unexpected response from ${this.name}: no nextID for the log`, 502, 'bad_response');
+    }
+    return {
+      lines,
+      nextID: r.nextID,
+      pid: isCount(r.pid) ? r.pid : null,
+      file: typeof r.file === 'string' && r.file !== '' ? r.file : null,
+    };
   }
   // ── Network ───────────────────────────────────────────────────────────────
 

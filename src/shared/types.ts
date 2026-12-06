@@ -63,6 +63,45 @@ export interface DiagnosisMessages {
   errors: Record<string, string>;
 }
 
+// Pi-hole's log files, as on its Tools → Tail log files page.
+export const LOG_FILES = ['dnsmasq', 'ftl', 'webserver'] as const;
+export type LogFile = (typeof LOG_FILES)[number];
+
+export interface PiLogLine {
+  // Unix time in seconds, with fractions.
+  timestamp: number;
+  message: string;
+  // FTL's own log has priorities (INFO, WARNING, …); the others have none.
+  prio: string | null;
+}
+
+// One answer of Pi-hole's /api/logs/<file>.
+export interface PiLog {
+  lines: PiLogLine[];
+  // The id of the next line to arrive.
+  nextID: number;
+  // FTL's process id; a new one means FTL restarted and its buffer started over.
+  pid: number | null;
+  // The file on the Pi-hole.
+  file: string | null;
+}
+
+// Where a tail left off, to ask for the lines after it.
+export interface LogCursor {
+  nextID: number;
+  pid: number | null;
+}
+
+export interface LogTail {
+  lines: PiLogLine[];
+  cursor: LogCursor;
+  file: string | null;
+  // FTL restarted since the cursor, so these lines start over from its new buffer.
+  restarted: boolean;
+  // Lines that left Pi-hole's buffer before they could be read.
+  skipped: number;
+}
+
 // One device in Pi-hole's network table (Tools → Network). Times are Unix
 // seconds; 0 means never.
 export interface PiNetworkDevice {

@@ -81,6 +81,8 @@ needs to be installed on the Pi-holes.
   - Teleporter backup download per instance.
   - Gravity update on all instances, with streamed output.
   - Rolling DNS restart.
+  - Tail log files: the dnsmasq, FTL or web server log of one Pi-hole, followed live, as on
+    Pi-hole's own Tools → Tail log files page.
 - **API** with tokens for scripts and home automation: read-only tokens, or tokens that may also
   toggle blocking, change lists, run sync jobs or make backups. An API docs page and an OpenAPI
   document describe every route. See [docs/api.md](docs/api.md).
