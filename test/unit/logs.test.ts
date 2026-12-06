@@ -79,8 +79,16 @@ describe('tailLog', () => {
 
   it('only compares process ids when both are known', async () => {
     const { read, asked } = reader(log(5, ['d'], null));
-    await expect(tailLog(read, { nextID: 4, pid: 52 })).resolves.toMatchObject({ restarted: false, cursor: { nextID: 5, pid: null } });
+    await expect(tailLog(read, { nextID: 4, pid: 52 })).resolves.toMatchObject({ restarted: false, cursor: { nextID: 5, pid: 52 } });
     expect(asked).toEqual([4]);
+  });
+
+  it('notices a restart after an answer without a process id', async () => {
+    const first = reader(log(5, ['d'], null));
+    const t = await tailLog(first.read, { nextID: 4, pid: 52 });
+    const { read, asked } = reader(log(9, ['x'], 90), log(9, ['n1'], 90));
+    await expect(tailLog(read, t.cursor)).resolves.toMatchObject({ restarted: true, cursor: { nextID: 9, pid: 90 } });
+    expect(asked).toEqual([5, undefined]);
   });
 });
 
@@ -138,7 +146,7 @@ interface FakeLog {
   pid: number;
   written: string[];
   size: number;
-  mode?: 'down' | 'no-list' | 'null-list' | 'bad-next' | 'odd-entries';
+  mode?: 'down' | 'no-list' | 'null-list' | 'bad-next' | 'odd-entries' | 'null-entry' | 'no-message' | 'no-time';
   seen: Record<string, unknown>[];
 }
 const fakes = new Map<string, FakeLog>();
@@ -171,7 +179,12 @@ beforeAll(async () => {
       return;
     }
     if (f.mode === 'odd-entries') {
-      res.json({ log: [null, { message: 7, prio: '', timestamp: 'x' }, { message: 'ok', prio: 'INFO', timestamp: 2 }], nextID: 3, pid: 'x' });
+      res.json({ log: [{ message: '', prio: '', timestamp: 1 }, { message: 'ok', prio: 'INFO', timestamp: 2 }], nextID: 3, pid: 'x' });
+      return;
+    }
+    if (f.mode === 'null-entry' || f.mode === 'no-message' || f.mode === 'no-time') {
+      const bad = f.mode === 'null-entry' ? null : f.mode === 'no-message' ? { message: 7, timestamp: 1 } : { message: 'x', timestamp: 'x' };
+      res.json({ log: [{ message: 'ok', timestamp: 1 }, bad], nextID: 3, pid: f.pid });
       return;
     }
     const next = f.written.length;
@@ -250,7 +263,7 @@ describe('GET /logs/:file', () => {
   });
 
   it('treats an answer without its list or cursor as an error, never as no lines', async () => {
-    for (const mode of ['no-list', 'null-list', 'bad-next'] as const) {
+    for (const mode of ['no-list', 'null-list', 'bad-next', 'null-entry', 'no-message', 'no-time'] as const) {
       fake('b').mode = mode;
       const r = await get('/logs/dnsmasq?instance=b');
       expect(r.body.ok).toBe(false);
@@ -258,13 +271,12 @@ describe('GET /logs/:file', () => {
     }
   });
 
-  it('reads odd entries as plain values', async () => {
+  it('reads an empty priority and an odd process id as none', async () => {
     fake('b').mode = 'odd-entries';
     const r = await get('/logs/dnsmasq?instance=b');
     if (!r.body.ok) throw new Error(r.body.error);
     expect(r.body.data.lines).toEqual([
-      { timestamp: 0, message: '', prio: null },
-      { timestamp: 0, message: '', prio: null },
+      { timestamp: 1, message: '', prio: null },
       { timestamp: 2, message: 'ok', prio: 'INFO' },
     ]);
     expect(r.body.data.cursor).toEqual({ nextID: 3, pid: null });

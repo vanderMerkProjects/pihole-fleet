@@ -15,7 +15,8 @@ export async function tailLog(read: (nextID?: number) => Promise<PiLog>, cursor:
   if (newProcess || answer.nextID < cursor.nextID) return tailOf(await read(), true, 0);
   // Lines between the cursor and the first one returned had already left the buffer.
   const skipped = Math.max(0, answer.nextID - answer.lines.length - cursor.nextID);
-  return tailOf(answer, false, skipped);
+  // An answer without a process id keeps the known one, so a later restart is still noticed.
+  return tailOf({ ...answer, pid: answer.pid ?? cursor.pid }, false, skipped);
 }
 
 function tailOf(answer: PiLog, restarted: boolean, skipped: number): LogTail {

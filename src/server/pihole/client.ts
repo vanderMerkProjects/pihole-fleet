@@ -504,8 +504,9 @@ export class PiholeClient {
     }
   }
   // A log file's lines after `nextID`, or Pi-hole's whole buffer without it.
-  // Without its list or a usable nextID the answer is an error: a broken
-  // cursor would silently stop the tail. Errors never quote the log itself.
+  // Without its list, a usable nextID or a well-formed line the answer is an
+  // error: the cursor must not move past lines that were never shown. Errors
+  // never quote the log itself.
   async getLog(file: LogFile, nextID?: number): Promise<PiLog> {
     const r = await this.request<{ log?: unknown[]; nextID?: unknown; pid?: unknown; file?: unknown }>(
       'GET',
@@ -514,9 +515,12 @@ export class PiholeClient {
     );
     const lines = this.listOf(r.log, 'log').map((l) => {
       const o = (l ?? {}) as Record<string, unknown>;
+      if (typeof o.message !== 'string' || typeof o.timestamp !== 'number') {
+        throw new PiholeApiError(`Unexpected response from ${this.name}: a log line without its text or time`, 502, 'bad_response');
+      }
       return {
-        timestamp: typeof o.timestamp === 'number' ? o.timestamp : 0,
-        message: typeof o.message === 'string' ? o.message : '',
+        timestamp: o.timestamp,
+        message: o.message,
         prio: typeof o.prio === 'string' && o.prio !== '' ? o.prio : null,
       };
     });
