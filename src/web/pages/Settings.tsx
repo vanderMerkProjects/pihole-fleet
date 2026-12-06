@@ -61,7 +61,7 @@ export function Settings() {
   return (
     <>
       <header className="page-head">
-        <h1>Settings</h1>
+        <h1>Pi-hole settings</h1>
         <div className="row gap">
           <button type="button" className="primary" onClick={() => { setEditing('pick'); }} disabled={!diff}>
             Set a setting…
@@ -201,11 +201,20 @@ function SetValue({
           <label>
             Setting
             <input
+              type="search"
               className="mono"
               list="setting-paths"
               placeholder="e.g. dns.blocking.mode"
               value={path}
               onChange={(e) => { setPath(e.target.value); }}
+              onKeyDown={(e) => {
+                // Escape clears what was typed (and closes the suggestions)
+                // instead of closing the dialog; on an empty field it closes.
+                if (e.key === 'Escape' && path) {
+                  e.stopPropagation();
+                  setPath('');
+                }
+              }}
             />
             <datalist id="setting-paths">
               {settable.map((r) => (

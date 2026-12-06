@@ -21,7 +21,7 @@ needs to be installed on the Pi-holes.
     groups can be created on the fly.
 - **Local DNS.** `dns.hosts` and CNAME records get the same matrix, add, sync and
   delete actions.
-- **Settings.** Every Pi-hole setting is compared across instances, and any setting can be changed.
+- **Pi-hole settings.** Every Pi-hole setting is compared across instances, and any setting can be changed.
   - Use one instance's value for the others, or set a value on the instances you pick: **Set a setting…**
     finds any setting, including ones that are the same everywhere. Enum settings offer their
     values, and Pi-hole's default is one click away.

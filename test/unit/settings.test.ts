@@ -92,6 +92,21 @@ describe('planSettings', () => {
     expect(plan.perInstance).toEqual({ a: [{ path: 'dns.blocking.mode', from: 'NULL', to: 'NX', restartsDns: false }], b: [] });
   });
 
+  it('does not check the kind of a value copied from another instance', async () => {
+    const mixed: FlatConfigRead = {
+      flat: { a: config({ 'misc.x': item('10', { type: 'string' }) }), b: config({ 'misc.x': item(5, { type: 'integer' }) }) },
+      errors: {},
+    };
+    const plan = await planSettings(noFleet, [{ path: 'misc.x', fromInstance: 'a' }], ['a', 'b'], mixed);
+    expect(plan.problems).toEqual([]);
+    expect(plan.perInstance.b).toEqual([{ path: 'misc.x', from: 5, to: '10', restartsDns: false }]);
+  });
+
+  it('refuses to copy a secret by its type from the source', async () => {
+    const plan = await planSettings(noFleet, [{ path: 'webserver.api.app_key', fromInstance: 'a' }], ['b'], read);
+    expect(plan.problems).toEqual(["webserver.api.app_key holds a secret and can't be copied or set from here."]);
+  });
+
   it('refuses secrets by name and by type', async () => {
     const plan = await planSettings(
       noFleet,

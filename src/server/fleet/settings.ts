@@ -105,6 +105,10 @@ export async function planSettings(
         problems.push(`${ch.path} not found on ${ch.fromInstance}${why ? ` (${why})` : ''}.`);
         continue;
       }
+      if (isSecretItem(ch.path, src)) {
+        problems.push(`${ch.path} holds a secret and can't be copied or set from here.`);
+        continue;
+      }
       value = src.value;
     }
     for (const t of targets) {
