@@ -32,6 +32,12 @@ needs to be installed on the Pi-holes.
   - Instance-specific keys (interface, ports, paths, TLS) are hidden by default.
     Password hashes and other secrets are redacted and never copied.
   - Settings locked by `FTLCONF_*` environment variables are flagged.
+  - Guided **DNS**, **DHCP** and **Privacy** forms, like Pi-hole's own Settings pages: upstream
+    servers (Pi-hole's providers as checkboxes, plus custom ones), conditional forwarding, DNSSEC,
+    the listening mode and rate limiting; the DHCP server, its range, router, lease time, IPv6
+    (SLAAC + RA) and static leases; the privacy level, query logging and how long history is kept.
+    A form starts from one instance's values, marks where the instances differ, and applies only
+    what you change, through the same preview as above.
 - **Dashboard.** Combined statistics, with ranges of 24 h (live) or 7, 30 or 90 days
   (long-term database):
   - queries, blocked and percentage;

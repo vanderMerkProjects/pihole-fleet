@@ -1,15 +1,14 @@
 import { useCallback, useEffect, useId, useMemo, useState } from 'react';
+import { Navigate, NavLink, Route, Routes, useLocation } from 'react-router-dom';
 import type { ConfigOption, ConfigRow, InstanceResult, SettingsDiff } from '../../shared/types.js';
 import { getJson, postJson, type Results } from '../api';
 import { ErrorBox, InstanceErrors, InstancePicker, Modal, noneSelected, requestInstances, ResultsPanel, type Selection, useBusy } from '../components';
 import { useInstances } from '../instances';
 import { latestOnly } from '../latest';
-
-interface Change {
-  path: string;
-  value?: unknown;
-  fromInstance?: string;
-}
+import { DhcpForm } from './settings/DhcpForm';
+import { DnsForm } from './settings/DnsForm';
+import { type Change, show } from './settings/form';
+import { PrivacyForm } from './settings/PrivacyForm';
 
 interface Plan {
   perInstance: Record<string, { path: string; from: unknown; to: unknown; restartsDns: boolean }[]>;
@@ -17,20 +16,24 @@ interface Plan {
   problems: string[];
 }
 
-const show = (v: unknown) => (v === undefined ? '—' : typeof v === 'string' ? v || '""' : JSON.stringify(v));
+const TABS = [
+  { to: '/settings', label: 'All settings' },
+  { to: '/settings/dns', label: 'DNS' },
+  { to: '/settings/dhcp', label: 'DHCP' },
+  { to: '/settings/privacy', label: 'Privacy' },
+];
 
 export function Settings() {
-  const instances = useInstances();
   const [diff, setDiff] = useState<SettingsDiff | null>(null);
-  const [showAll, setShowAll] = useState(false);
-  const [showIgnored, setShowIgnored] = useState(false);
-  const [search, setSearch] = useState('');
   const [pending, setPending] = useState<{ changes: Change[]; targets: Selection } | null>(null);
   // A row to set, or 'pick' to choose any setting first.
   const [editing, setEditing] = useState<ConfigRow | 'pick' | null>(null);
   // The last apply's results, with its changes so failed instances can be retried.
   const [results, setResults] = useState<{ changes: Change[]; results: InstanceResult[] } | null>(null);
+  // Counts applies, so the guided forms start over from the new values.
+  const [applied, setApplied] = useState(0);
   const { busy, error, run } = useBusy();
+  const onAll = useLocation().pathname.replace(/\/+$/, '') === '/settings';
 
   // Only the newest load's answer is shown (see Entries).
   const [startLoad] = useState(latestOnly);
@@ -43,29 +46,27 @@ export function Settings() {
     void run(load);
   }, [load, run]);
 
-  const rows = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    return (diff?.rows ?? []).filter(
-      (r) => (showAll || r.differs) && (showIgnored || !r.ignored) && (!q || r.path.toLowerCase().includes(q))
-    );
-  }, [diff, showAll, showIgnored, search]);
-
-  const byTopic = useMemo(() => {
-    const m = new Map<string, ConfigRow[]>();
-    for (const r of rows) m.set(r.topic, [...(m.get(r.topic) ?? []), r]);
-    return [...m.entries()];
-  }, [rows]);
-
-  const differing = diff?.rows.filter((r) => r.differs && !r.ignored).length ?? 0;
+  const apply = (changes: Change[], targets: Selection) => {
+    setPending({ changes, targets });
+  };
 
   return (
     <>
       <header className="page-head">
         <h1>Pi-hole settings</h1>
         <div className="row gap">
-          <button type="button" className="primary" onClick={() => { setEditing('pick'); }} disabled={!diff}>
-            Set a setting…
-          </button>
+          <nav className="tabs" aria-label="Settings pages">
+            {TABS.map((t) => (
+              <NavLink key={t.to} to={t.to} end>
+                {t.label}
+              </NavLink>
+            ))}
+          </nav>
+          {onAll && (
+            <button type="button" className="primary" onClick={() => { setEditing('pick'); }} disabled={!diff}>
+              Set a setting…
+            </button>
+          )}
           <button type="button" onClick={() => void run(load)} disabled={busy}>
             Refresh
           </button>
@@ -81,6 +82,77 @@ export function Settings() {
           onClose={() => { setResults(null); }}
         />
       )}
+      {diff && (
+        <Routes>
+          <Route index element={<AllSettings diff={diff} onSet={setEditing} onApply={apply} />} />
+          {/* Keyed by the applies, so a form starts over from the new values. */}
+          <Route path="dns" element={<DnsForm key={applied} diff={diff} onApply={apply} />} />
+          <Route path="dhcp" element={<DhcpForm key={applied} diff={diff} onApply={apply} />} />
+          <Route path="privacy" element={<PrivacyForm key={applied} diff={diff} onApply={apply} />} />
+          <Route path="*" element={<Navigate to="/settings" replace />} />
+        </Routes>
+      )}
+      {editing && diff && (
+        <SetValue
+          rows={diff.rows}
+          initial={editing === 'pick' ? null : editing}
+          onClose={() => { setEditing(null); }}
+          onNext={(change, targets) => {
+            setEditing(null);
+            setPending({ changes: [change], targets });
+          }}
+        />
+      )}
+      {pending && (
+        <ApplyPreview
+          changes={pending.changes}
+          targets={pending.targets}
+          onClose={() => { setPending(null); }}
+          onDone={async (r) => {
+            setResults({ changes: pending.changes, results: r.results });
+            setPending(null);
+            // A failed reload shows its error; Apply itself is done.
+            await run(load);
+            setApplied((n) => n + 1);
+          }}
+        />
+      )}
+    </>
+  );
+}
+
+// Every setting, compared across instances.
+function AllSettings({
+  diff,
+  onSet,
+  onApply,
+}: {
+  diff: SettingsDiff;
+  onSet: (row: ConfigRow) => void;
+  onApply: (changes: Change[], targets: Selection) => void;
+}) {
+  const instances = useInstances();
+  const [showAll, setShowAll] = useState(false);
+  const [showIgnored, setShowIgnored] = useState(false);
+  const [search, setSearch] = useState('');
+
+  const rows = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return diff.rows.filter(
+      (r) => (showAll || r.differs) && (showIgnored || !r.ignored) && (!q || r.path.toLowerCase().includes(q))
+    );
+  }, [diff, showAll, showIgnored, search]);
+
+  const byTopic = useMemo(() => {
+    const m = new Map<string, ConfigRow[]>();
+    for (const r of rows) m.set(r.topic, [...(m.get(r.topic) ?? []), r]);
+    return [...m.entries()];
+  }, [rows]);
+
+  const differing = diff.rows.filter((r) => r.differs && !r.ignored).length;
+
+  return (
+    <>
       <div className="toolbar">
         <input type="search" placeholder="Filter by setting path" value={search} onChange={(e) => { setSearch(e.target.value); }} />
         <label>
@@ -93,7 +165,7 @@ export function Settings() {
         <span className="spacer" />
         <span className="muted">{differing} setting(s) differ</span>
       </div>
-      {diff && rows.length === 0 && (
+      {rows.length === 0 && (
         <div className="card center muted">{differing === 0 ? 'All compared settings are identical. 🎉' : 'Nothing matches the filter.'}</div>
       )}
       {byTopic.map(([topic, topicRows]) => (
@@ -126,11 +198,12 @@ export function Settings() {
                           <button type="button"
                             className="small"
                             title={`Copy ${i.name}'s value to the other instances`}
-                            onClick={() => { setPending({
-                                changes: [{ path: r.path, fromInstance: i.name }],
-                                targets: instances.map((x) => x.name).filter((n) => n !== i.name),
-                              }); }
-                            }
+                            onClick={() => {
+                              onApply(
+                                [{ path: r.path, fromInstance: i.name }],
+                                instances.map((x) => x.name).filter((n) => n !== i.name)
+                              );
+                            }}
                           >
                             Use this
                           </button>
@@ -139,7 +212,7 @@ export function Settings() {
                     ))}
                     <td className="actions">
                       {!r.secret && (
-                        <button type="button" className="small" onClick={() => { setEditing(r); }}>
+                        <button type="button" className="small" onClick={() => { onSet(r); }}>
                           Set…
                         </button>
                       )}
@@ -151,30 +224,6 @@ export function Settings() {
           </div>
         </section>
       ))}
-      {editing && diff && (
-        <SetValue
-          rows={diff.rows}
-          initial={editing === 'pick' ? null : editing}
-          onClose={() => { setEditing(null); }}
-          onNext={(change, targets) => {
-            setEditing(null);
-            setPending({ changes: [change], targets });
-          }}
-        />
-      )}
-      {pending && (
-        <ApplyPreview
-          changes={pending.changes}
-          targets={pending.targets}
-          onClose={() => { setPending(null); }}
-          onDone={async (r) => {
-            setResults({ changes: pending.changes, results: r.results });
-            setPending(null);
-            // A failed reload shows its error; Apply itself is done.
-            await run(load);
-          }}
-        />
-      )}
     </>
   );
 }

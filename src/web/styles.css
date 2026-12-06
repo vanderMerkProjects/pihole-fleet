@@ -359,6 +359,103 @@ textarea {
   background: var(--accent);
   color: var(--accent-text);
 }
+.tabs a {
+  padding: 0.42rem 0.85rem;
+  color: inherit;
+  text-decoration: none;
+  background: var(--panel);
+}
+.tabs a + a {
+  border-left: 1px solid var(--border);
+}
+.tabs a.active {
+  background: var(--accent);
+  color: var(--accent-text);
+}
+
+/* Guided settings forms */
+.settings-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.8rem;
+}
+.form-grid > div {
+  display: flex;
+  flex-direction: column;
+  gap: 0.8rem;
+}
+.form-section h2 {
+  margin-top: 0;
+}
+.section-meta {
+  font-size: 0.8rem;
+  font-weight: normal;
+}
+.form-section .field + .field {
+  margin-top: 0.9rem;
+}
+.field > input:not([type='checkbox']):not([type='radio']) {
+  display: block;
+  width: 100%;
+  max-width: 24rem;
+  margin-top: 0.25rem;
+}
+.field input.num-input {
+  width: 8rem;
+}
+.form-section .help {
+  margin: 0.3rem 0 0;
+}
+.check-row {
+  display: flex;
+  gap: 0.5rem;
+  align-items: flex-start;
+}
+.check-row input {
+  margin-top: 0.2rem;
+  flex: none;
+}
+.radio-option {
+  display: flex;
+  gap: 0.5rem;
+  align-items: flex-start;
+  margin-top: 0.55rem;
+}
+.radio-option input[type='radio'] {
+  margin-top: 0.2rem;
+  padding: 0;
+  flex: none;
+}
+.block-text {
+  display: block;
+  font-weight: normal;
+}
+.differs-values {
+  display: block;
+  color: var(--warn);
+  font-weight: normal;
+}
+.tag.changed {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+.form-section textarea {
+  width: 100%;
+}
+table.list-editor input {
+  width: 100%;
+  min-width: 7rem;
+}
+table.upstreams {
+  width: auto;
+}
+.form-footer {
+  position: sticky;
+  bottom: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+}
 .picker {
   border: none;
   padding: 0;

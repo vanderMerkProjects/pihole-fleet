@@ -244,7 +244,7 @@ export function App() {
             <Route path="/groups" element={<EntriesPage key="groups" kind="groups" />} />
             <Route path="/clients" element={<EntriesPage key="clients" kind="clients" />} />
             <Route path="/dns" element={<DnsRecords />} />
-            <Route path="/settings" element={<Settings />} />
+            <Route path="/settings/*" element={<Settings />} />
             <Route path="/sync" element={<Sync />} />
             <Route path="/backups" element={<Backups managed={Boolean(me.managed)} />} />
             <Route path="/tools" element={<Tools />} />
