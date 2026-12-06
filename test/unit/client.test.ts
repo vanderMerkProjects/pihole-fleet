@@ -159,9 +159,9 @@ describe('PiholeClient diagnosis messages', () => {
     await c.logout();
   });
 
-  it('rejects a message without a numeric id', async () => {
+  it('rejects a message without a positive integer id', async () => {
     const c = make();
-    for (const entry of [{ type: 'LIST', plain: 'x' }, { id: '3' }, { id: 1.5 }, null]) {
+    for (const entry of [{ type: 'LIST', plain: 'x' }, { id: '3' }, { id: 1.5 }, { id: 0 }, { id: -2 }, null]) {
       messagesBody = { messages: [entry] };
       await expect(c.getMessages()).rejects.toMatchObject({ key: 'bad_response' });
     }

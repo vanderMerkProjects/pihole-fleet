@@ -470,13 +470,14 @@ export class PiholeClient {
   getMessagesCount() {
     return this.get<{ count?: number }>('/info/messages/count');
   }
-  // Diagnosis messages. A message without a numeric id could not be
-  // dismissed, so it fails the whole answer like a missing list does.
+  // Diagnosis messages. Pi-hole numbers them from 1; a message without such
+  // an id could not be dismissed, so it fails the whole answer like a missing
+  // list does.
   async getMessages(): Promise<PiMessage[]> {
     const r = await this.get<{ messages?: unknown[] }>('/info/messages');
     return this.listOf(r.messages, 'messages').map((m) => {
       const o = (m ?? {}) as Record<string, unknown>;
-      if (typeof o.id !== 'number' || !Number.isInteger(o.id)) {
+      if (typeof o.id !== 'number' || !Number.isInteger(o.id) || o.id < 1) {
         throw new PiholeApiError(`Unexpected response from ${this.name}: a message without an id`, 502, 'bad_response');
       }
       return {
