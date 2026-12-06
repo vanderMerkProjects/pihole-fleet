@@ -90,25 +90,34 @@ export function isUpstreamSelected(upstreams: string[], addr: string): boolean {
   return upstreams.some((u) => usesAddress(u, addr));
 }
 
-export function toggleUpstream(upstreams: string[], addr: string, on: boolean): string[] {
-  if (on) return isUpstreamSelected(upstreams, addr) ? upstreams : [...upstreams, addr];
-  return upstreams.filter((u) => !usesAddress(u, addr));
+// The form's two inputs for dns.upstreams: provider addresses ticked in the
+// table, and the lines of the custom servers box (as typed). They are kept
+// apart, so text typed in the box never turns into a ticked provider.
+export interface UpstreamParts {
+  picked: string[];
+  custom: string[];
 }
 
 const providerAddresses = (providers: DnsServerSuggestion[]) => providers.flatMap((p) => [...p.v4, ...p.v6]);
 
-// Entries that are none of the providers' addresses.
-export function customUpstreams(upstreams: string[], providers: DnsServerSuggestion[]): string[] {
+export function splitUpstreams(upstreams: string[], providers: DnsServerSuggestion[]): UpstreamParts {
   const addrs = providerAddresses(providers);
-  return upstreams.filter((u) => !addrs.some((a) => usesAddress(u, a)));
+  const isProvider = (u: string) => addrs.some((a) => usesAddress(u, a));
+  return { picked: upstreams.filter(isProvider), custom: upstreams.filter((u) => !isProvider(u)) };
 }
 
-// Replaces the custom entries, keeping the selected provider addresses.
-export function withCustomUpstreams(upstreams: string[], providers: DnsServerSuggestion[], custom: string[]): string[] {
-  const addrs = providerAddresses(providers);
-  const kept = upstreams.filter((u) => addrs.some((a) => usesAddress(u, a)));
-  const added = custom.map((c) => c.trim()).filter(Boolean);
-  return [...new Set([...kept, ...added])];
+export function joinUpstreams(parts: UpstreamParts): string[] {
+  return [...new Set([...parts.picked, ...parts.custom.map((c) => c.trim()).filter(Boolean)])];
+}
+
+// Ticks or unticks a provider address. Unticking also removes it from the
+// custom lines, so the address is gone from the list either way.
+export function pickUpstream(parts: UpstreamParts, addr: string, on: boolean): UpstreamParts {
+  if (on) return isUpstreamSelected(joinUpstreams(parts), addr) ? parts : { ...parts, picked: [...parts.picked, addr] };
+  return {
+    picked: parts.picked.filter((u) => !usesAddress(u, addr)),
+    custom: parts.custom.filter((c) => !usesAddress(c.trim(), addr)),
+  };
 }
 
 // "<ip or host name>[#<port>]": no spaces or commas, a valid port if given.

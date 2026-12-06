@@ -67,9 +67,19 @@ export function SettingsForm({
   const row = useCallback((path: string) => rows.get(path), [rows]);
   const current = useCallback((path: string) => own(rows.get(path)?.values, base), [rows, base]);
   const value = useCallback((path: string) => (draft.has(path) ? draft.get(path) : current(path)), [draft, current]);
-  const set = useCallback((path: string, v: unknown) => {
-    setDraft((d) => new Map(d).set(path, v));
-  }, []);
+  // An edit put back to the base instance's value is dropped, so the form never
+  // sends a field it shows as unchanged.
+  const set = useCallback(
+    (path: string, v: unknown) => {
+      setDraft((d) => {
+        const next = new Map(d);
+        if (same(v, current(path))) next.delete(path);
+        else next.set(path, v);
+        return next;
+      });
+    },
+    [current],
+  );
   const changed = useCallback((path: string) => draft.has(path) && !same(draft.get(path), current(path)), [draft, current]);
   const setInvalid = useCallback((path: string, problem: string | null) => {
     setInvalidMap((m) => {

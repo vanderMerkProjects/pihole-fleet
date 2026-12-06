@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
 import {
-  customUpstreams,
   dhcpRangeProblems,
   duplicateMacs,
   formatList,
@@ -13,17 +12,18 @@ import {
   isNetmask,
   isServerAddress,
   isUpstreamSelected,
+  joinUpstreams,
   leaseTimeProblem,
   parseList,
   parseRevServer,
   parseStaticLease,
   parseUint,
+  pickUpstream,
   readDnsServers,
   revServerProblem,
+  splitUpstreams,
   staticLeaseProblem,
-  toggleUpstream,
   upstreamProblem,
-  withCustomUpstreams,
 } from '../../src/shared/pihole-forms.js';
 
 const providers = [
@@ -96,21 +96,35 @@ describe('upstream DNS servers', () => {
     expect(isUpstreamSelected(['9.9.9.9#5353'], '9.9.9.9')).toBe(false);
   });
 
-  it('adds and removes provider addresses, keeping the rest in order', () => {
-    const list = ['127.0.0.1#5335', '9.9.9.9#53'];
-    expect(toggleUpstream(list, '1.1.1.1', true)).toEqual(['127.0.0.1#5335', '9.9.9.9#53', '1.1.1.1']);
-    expect(toggleUpstream(list, '9.9.9.9', true)).toBe(list);
-    expect(toggleUpstream(list, '9.9.9.9', false)).toEqual(['127.0.0.1#5335']);
-  });
-
-  it('separates custom servers from provider addresses', () => {
-    const list = ['9.9.9.9', '127.0.0.1#5335', '2620:fe::9', 'docker-resolver'];
-    expect(customUpstreams(list, providers)).toEqual(['127.0.0.1#5335', 'docker-resolver']);
-    expect(withCustomUpstreams(list, providers, [' 192.168.1.1 ', '', '9.9.9.9'])).toEqual([
+  it('splits provider addresses from custom servers and joins them back', () => {
+    const list = ['9.9.9.9', '127.0.0.1#5335', '2620:fe::9#53', 'docker-resolver'];
+    const parts = splitUpstreams(list, providers);
+    expect(parts).toEqual({ picked: ['9.9.9.9', '2620:fe::9#53'], custom: ['127.0.0.1#5335', 'docker-resolver'] });
+    expect(joinUpstreams({ picked: ['9.9.9.9'], custom: [' 192.168.1.1 ', '', '9.9.9.9'] })).toEqual([
       '9.9.9.9',
-      '2620:fe::9',
       '192.168.1.1',
     ]);
+  });
+
+  it('ticks and unticks provider addresses', () => {
+    const parts = { picked: ['9.9.9.9#53'], custom: ['127.0.0.1#5335'] };
+    expect(joinUpstreams(pickUpstream(parts, '1.1.1.1', true))).toEqual(['9.9.9.9#53', '1.1.1.1', '127.0.0.1#5335']);
+    expect(pickUpstream(parts, '9.9.9.9', true)).toBe(parts);
+    expect(joinUpstreams(pickUpstream(parts, '9.9.9.9', false))).toEqual(['127.0.0.1#5335']);
+  });
+
+  it('unticks a provider address that was typed as a custom server', () => {
+    const parts = { picked: [], custom: ['1.1.1.1', '127.0.0.1#5335'] };
+    expect(isUpstreamSelected(joinUpstreams(parts), '1.1.1.1')).toBe(true);
+    expect(joinUpstreams(pickUpstream(parts, '1.1.1.1', false))).toEqual(['127.0.0.1#5335']);
+  });
+
+  it('keeps a custom address that passes through a provider address while typing', () => {
+    let parts = splitUpstreams(['9.9.9.9'], providers);
+    for (const text of ['1', '1.1.1.1', '1.1.1.12']) parts = { ...parts, custom: text.split('\n') };
+    expect(parts.custom).toEqual(['1.1.1.12']);
+    expect(joinUpstreams(parts)).toEqual(['9.9.9.9', '1.1.1.12']);
+    expect(isUpstreamSelected(joinUpstreams(parts), '1.1.1.1')).toBe(false);
   });
 
   it('checks custom entries', () => {

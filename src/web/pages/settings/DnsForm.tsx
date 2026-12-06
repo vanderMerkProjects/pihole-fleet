@@ -4,16 +4,17 @@
 
 import { useId, useState } from 'react';
 import {
-  customUpstreams,
   formatRevServer,
   isUpstreamSelected,
+  joinUpstreams,
   parseList,
   parseRevServer,
+  pickUpstream,
   type RevServer,
   revServerProblem,
-  toggleUpstream,
+  splitUpstreams,
+  type UpstreamParts,
   upstreamProblem,
-  withCustomUpstreams,
 } from '../../../shared/pihole-forms.js';
 import { field } from '../../../shared/safe.js';
 import type { DnsServerSuggestion, SettingsDiff } from '../../../shared/types.js';
@@ -143,7 +144,14 @@ function Upstreams({ providers }: { providers: DnsServerSuggestion[] }) {
   const editable = useEditable(path);
   const upstreams = useStringList(path);
   const id = useId();
-  const [custom, setCustom] = useState(() => customUpstreams(upstreams, providers).join('\n'));
+  // The provider ticks and the custom lines are kept apart, so typing in the
+  // custom box never ticks or unticks a provider on the way to another address.
+  const [parts, setParts] = useState<UpstreamParts>(() => splitUpstreams(upstreams, providers));
+  const update = (next: UpstreamParts) => {
+    setParts(next);
+    set(path, joinUpstreams(next));
+  };
+  const joined = joinUpstreams(parts);
 
   const box = (addr: string | undefined) =>
     addr ? (
@@ -151,10 +159,10 @@ function Upstreams({ providers }: { providers: DnsServerSuggestion[] }) {
         <input
           type="checkbox"
           aria-label={addr}
-          checked={isUpstreamSelected(upstreams, addr)}
+          checked={isUpstreamSelected(joined, addr)}
           disabled={!editable}
           onChange={(e) => {
-            set(path, toggleUpstream(upstreams, addr, e.target.checked));
+            update(pickUpstream(parts, addr, e.target.checked));
           }}
         />
       </td>
@@ -193,12 +201,11 @@ function Upstreams({ providers }: { providers: DnsServerSuggestion[] }) {
         id={id}
         className="mono"
         rows={3}
-        value={custom}
+        value={parts.custom.join('\n')}
         disabled={!editable}
         placeholder="One per line: IP#port, e.g. 127.0.0.1#5335"
         onChange={(e) => {
-          setCustom(e.target.value);
-          set(path, withCustomUpstreams(upstreams, providers, e.target.value.split('\n')));
+          update({ ...parts, custom: e.target.value.split('\n') });
         }}
       />
       <Help>
