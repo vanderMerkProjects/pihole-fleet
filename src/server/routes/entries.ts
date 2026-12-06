@@ -239,10 +239,11 @@ function sameFields<E extends object>(a: Adapter<E>, x: E, y: E): boolean {
 // entry goes in first, so a failure leaves both rather than neither. An
 // instance without the old entry simply gets the new one. An instance that
 // already has a different entry under the new key is refused: replacing would
-// overwrite that entry's own comment, groups and state. After the old entry is
-// gone, the new one is checked again: a concurrent delete or a rename the
-// other way (B to A while this one moves A to B) can have removed it, and
-// writing it back keeps the rename from ending with neither.
+// overwrite that entry's own comment, groups and state. Afterwards the new
+// entry is checked again: a concurrent delete or a rename the other way (B to
+// A while this one moves A to B) can have removed it, and writing it back
+// keeps the rename from ending with neither. One that is there but was edited
+// meanwhile is left as it is.
 export async function renameOnInstance<E extends object>(
   a: Adapter<E>,
   c: PiholeClient,
@@ -264,13 +265,10 @@ export async function renameOnInstance<E extends object>(
   const stats = await applyOnInstance(a, c, [entry], createMissingGroups, new Map(current.map((e) => [a.keyOf(e), e])));
   await removeVerified(a, c, old);
   stats.deleted = old.length;
-  if (old.length) {
-    const now = (await a.read(c, await c.getGroups())).find((e) => a.keyOf(e) === to);
-    if (!now || !sameFields(a, now, entry)) {
-      const again = await applyOnInstance(a, c, [entry], createMissingGroups);
-      stats.created += again.created;
-      stats.updated += again.updated;
-    }
+  if (!(await a.read(c, await c.getGroups())).some((e) => a.keyOf(e) === to)) {
+    const again = await applyOnInstance(a, c, [entry], createMissingGroups);
+    stats.created += again.created;
+    stats.updated += again.updated;
   }
   return stats;
 }
