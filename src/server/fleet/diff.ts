@@ -190,6 +190,13 @@ export function isSecretPath(path: string): boolean {
 
 export const REDACTED = '[redacted]';
 
+// Secrets are only compared as set or not set: Pi-hole salts its password
+// hashes, so two instances with the same password still store different
+// values. A path an instance doesn't have counts as not set.
+function secretIsSet(item: FlatConfigItem | undefined): boolean {
+  return item !== undefined && item.value !== '' && item.value != null;
+}
+
 // Wildcard match without regular expressions: `*` matches any run of
 // characters, `?` one character. Linear-time greedy matcher with
 // backtracking to the last star.
@@ -236,11 +243,13 @@ export function buildSettingsRows(
     const secret = isSecretPath(path);
     const items = readable.map((i) => [i, byInstance.get(i)?.get(path)] as const);
     const raw = items.map(([, it]) => (it ? JSON.stringify(it.value) : undefined));
-    const differs = raw.some((r) => r !== raw.at(0));
+    const differs = secret
+      ? items.some(([, it]) => secretIsSet(it) !== secretIsSet(items.at(0)?.[1]))
+      : raw.some((r) => r !== raw.at(0));
     const values = Object.fromEntries(
       items.map(([i, it]): [string, unknown] => {
         if (!it) return [i, undefined];
-        if (secret) return [i, it.value === '' || it.value == null ? '' : REDACTED];
+        if (secret) return [i, secretIsSet(it) ? REDACTED : ''];
         return [i, it.value];
       })
     );

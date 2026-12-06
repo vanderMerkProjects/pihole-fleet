@@ -115,6 +115,7 @@ export interface ConfigRow {
   path: string;
   topic: string;
   values: Record<string, unknown>; // instance → value (redacted for secrets)
+  // for secrets: set on some instances and not on others (hashes are salted)
   differs: boolean;
   secret: boolean;
   ignored: boolean;
