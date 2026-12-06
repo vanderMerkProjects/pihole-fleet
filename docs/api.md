@@ -23,7 +23,7 @@ Each token has one or more scopes, and each route needs one of them:
 
 | Scope | Allows |
 | --- | --- |
-| `read` | Status, stats, diagnosis messages, the query log, Pi-hole log files, lists, local DNS, the settings diff, sync jobs, the backups list, Unbound and dnsdist stats, activity. |
+| `read` | Status, stats, diagnosis messages, the query log, Pi-hole log files, lists, list search, local DNS, the settings diff, sync jobs, the backups list, Unbound and dnsdist stats, activity. |
 | `blocking` | Turn blocking on or off, with an optional timer. |
 | `entries` | Add, change, enable, delete and sync allow/deny entries, adlists, groups, clients and local DNS records. |
 | `settings` | Apply Pi-hole setting changes across instances. |

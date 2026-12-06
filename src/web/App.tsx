@@ -16,6 +16,7 @@ import { Login } from './pages/Login';
 import { Logs } from './pages/Logs';
 import { Messages } from './pages/Messages';
 import { QueryLog } from './pages/QueryLog';
+import { SearchLists } from './pages/SearchLists';
 import { Backups } from './pages/Backups';
 import { BackupSettings } from './pages/BackupSettings';
 import { CompanionSettings } from './pages/CompanionSettings';
@@ -176,6 +177,7 @@ export function App() {
             <NavLink to="/groups">Groups</NavLink>
             <NavLink to="/clients">Clients</NavLink>
             <NavLink to="/dns">Local DNS</NavLink>
+            <NavLink to="/search">Search lists</NavLink>
             <div className="nav-section">System</div>
             <NavLink to="/sync">Sync jobs</NavLink>
             <NavLink to="/backups">Backups</NavLink>
@@ -246,6 +248,7 @@ export function App() {
             <Route path="/groups" element={<EntriesPage key="groups" kind="groups" />} />
             <Route path="/clients" element={<EntriesPage key="clients" kind="clients" />} />
             <Route path="/dns" element={<DnsRecords />} />
+            <Route path="/search" element={<SearchLists />} />
             <Route path="/settings" element={<Settings />} />
             <Route path="/sync" element={<Sync />} />
             <Route path="/backups" element={<Backups managed={Boolean(me.managed)} />} />
