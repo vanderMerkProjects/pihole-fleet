@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { own } from '../../shared/safe.js';
 import type { InstanceResult, Matrix, MatrixRow } from '../../shared/types.js';
 import { getJson, postJson, postStream, type Results } from '../api';
@@ -90,8 +91,12 @@ export function EntriesPage({ kind }: { kind: Kind }) {
   const instances = useInstances();
   const [matrix, setMatrix] = useState<Matrix<Entry> | null>(null);
   const [onlyDiff, setOnlyDiff] = useState(false);
-  const [search, setSearch] = useState('');
-  const [typeFilter, setTypeFilter] = useState('');
+  // Other pages (Search lists) link here with ?search= and ?type=.
+  const [params] = useSearchParams();
+  const urlSearch = params.get('search') ?? '';
+  const urlType = params.get('type') ?? '';
+  const [search, setSearch] = useState(urlSearch);
+  const [typeFilter, setTypeFilter] = useState(def.typeOptions?.includes(urlType) ? urlType : '');
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [results, setResults] = useState<{ title: string; results: InstanceResult[]; retry?: (i: string[]) => void } | null>(null);
   const [editing, setEditing] = useState<Entry | 'new' | null>(null);
@@ -99,6 +104,13 @@ export function EntriesPage({ kind }: { kind: Kind }) {
   const [deleteKeys, setDeleteKeys] = useState<string[] | null>(null);
   const [offerGravity, setOfferGravity] = useState(false);
   const { busy, error, run } = useBusy();
+
+  // Following another such link, back/forward, or the sidebar's link without
+  // a filter replaces the filter shown.
+  useEffect(() => {
+    setSearch(urlSearch);
+    setTypeFilter(def.typeOptions?.includes(urlType) ? urlType : '');
+  }, [urlSearch, urlType, def.typeOptions]);
 
   // Only the newest load's answer is shown: a refresh still pending when a
   // write's reload starts must not bring back data from before the write.
