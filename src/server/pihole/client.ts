@@ -516,7 +516,7 @@ export class PiholeClient {
   // more; these are the limits Pi-hole's own Network page uses.
   async getNetworkDevices(maxDevices = NETWORK_MAX_DEVICES): Promise<PiNetworkDevice[]> {
     const r = await this.get<unknown>('/network/devices', { max_devices: maxDevices, max_addresses: NETWORK_MAX_ADDRESSES });
-    return parseNetworkDevices(r, this.badResponse);
+    return parseNetworkDevices(r, this.badResponse, NETWORK_MAX_ADDRESSES);
   }
   // Returns false when there was no such device (already deleted).
   async deleteNetworkDevice(id: number): Promise<boolean> {

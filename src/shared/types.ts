@@ -73,7 +73,10 @@ export interface PiNetworkDevice {
   firstSeen: number;
   lastQuery: number;
   numQueries: number;
+  // Most recently seen first, as many as were asked for.
   ips: { ip: string; name: string | null; lastSeen: number }[];
+  // True when the device has more addresses than were asked for.
+  ipsTruncated: boolean;
 }
 
 export interface NetworkDevice extends PiNetworkDevice {

@@ -42,8 +42,9 @@ describe('parseNetworkDevices', () => {
           { ip: '127.0.0.1', name: 'localhost', lastSeen: 1796585880 },
           { ip: '::1', name: null, lastSeen: 1796585880 },
         ],
+        ipsTruncated: false,
       },
-      { id: 2, hwaddr: '06:f7:2b:10:ae:1c', interface: 'eth0', macVendor: '', firstSeen: 1796584920, lastQuery: 0, numQueries: 0, ips: [] },
+      { id: 2, hwaddr: '06:f7:2b:10:ae:1c', interface: 'eth0', macVendor: '', firstSeen: 1796584920, lastQuery: 0, numQueries: 0, ips: [], ipsTruncated: false },
     ]);
   });
 
@@ -65,8 +66,14 @@ describe('parseNetworkDevices', () => {
 
   it('tolerates missing fields inside a device', () => {
     expect(parseNetworkDevices({ devices: [{ id: 4, macVendor: null, ips: [{ ip: '10.0.0.4', name: '' }, { name: 'x' }] }] }, fail)).toEqual([
-      { id: 4, hwaddr: '', interface: '', macVendor: '', firstSeen: 0, lastQuery: 0, numQueries: 0, ips: [{ ip: '10.0.0.4', name: null, lastSeen: 0 }] },
+      { id: 4, hwaddr: '', interface: '', macVendor: '', firstSeen: 0, lastQuery: 0, numQueries: 0, ips: [{ ip: '10.0.0.4', name: null, lastSeen: 0 }], ipsTruncated: false },
     ]);
+  });
+
+  it('flags a device that has as many addresses as were asked for', () => {
+    const [lo, eth] = parseNetworkDevices(devicesBody, fail, 2);
+    expect(lo?.ipsTruncated).toBe(true);
+    expect(eth?.ipsTruncated).toBe(false);
   });
 });
 

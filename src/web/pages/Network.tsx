@@ -52,6 +52,14 @@ export function Network() {
   }, [data, search, instance]);
 
   const remove = async (d: NetworkDevice) => {
+    // Pi-hole adds a device again when it shows up, but its address and
+    // query history is gone for good.
+    if (
+      !window.confirm(
+        `Delete ${d.hwaddr || 'this device'} from the network table of ${d.instance}? Its addresses and query history there can't be restored.`
+      )
+    )
+      return;
     const r = await run(() => postJson<Results>('/api/network/devices/delete', { instance: d.instance, id: d.id }));
     if (!r) return;
     // A deleted device simply leaves the list; only a failure is reported.
@@ -141,6 +149,7 @@ export function Network() {
                           {a.name && <span className="muted"> ({a.name})</span>}
                         </div>
                       ))}
+                      {d.ipsTruncated && <div className="small muted">Older addresses not shown</div>}
                     </td>
                     <td className="nowrap" title={fullTime(d.firstSeen)}>
                       {timeAgo(d.firstSeen)}

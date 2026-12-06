@@ -25,13 +25,16 @@ const str = (v: unknown): string | null => (typeof v === 'string' ? v : null);
 const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
 const strings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []);
 
-export function parseNetworkDevices(body: unknown, fail: Fail): PiNetworkDevice[] {
+// `maxAddresses` is the max_addresses the request asked for: a device that
+// reaches it may have more addresses than were returned.
+export function parseNetworkDevices(body: unknown, fail: Fail, maxAddresses = Infinity): PiNetworkDevice[] {
   const list = obj(body).devices;
   if (!Array.isArray(list)) return fail('no devices list');
   return list.map((d) => {
     const o = obj(d);
     // The id is what a delete names; a device without one can't be handled.
     if (typeof o.id !== 'number' || !Number.isInteger(o.id) || o.id < 1) return fail('a device without an id');
+    const rawIps: unknown[] = Array.isArray(o.ips) ? o.ips : [];
     return {
       id: o.id,
       hwaddr: str(o.hwaddr) ?? '',
@@ -40,13 +43,14 @@ export function parseNetworkDevices(body: unknown, fail: Fail): PiNetworkDevice[
       firstSeen: num(o.firstSeen) ?? 0,
       lastQuery: num(o.lastQuery) ?? 0,
       numQueries: num(o.numQueries) ?? 0,
-      ips: (Array.isArray(o.ips) ? o.ips : []).flatMap((x) => {
+      ips: rawIps.flatMap((x) => {
         const a = obj(x);
         const ip = str(a.ip);
         if (!ip) return [];
         const name = str(a.name);
         return [{ ip, name: name || null, lastSeen: num(a.lastSeen) ?? 0 }];
       }),
+      ipsTruncated: rawIps.length >= maxAddresses,
     };
   });
 }
