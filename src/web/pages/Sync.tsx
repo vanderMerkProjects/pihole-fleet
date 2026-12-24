@@ -1,6 +1,7 @@
 import { type ReactNode, useCallback, useEffect, useId, useState } from 'react';
 import { field, own } from '../../shared/safe.js';
 import {
+  RESOURCE_SETTINGS,
   SYNC_RESOURCES,
   type SyncJob,
   type SyncJobView,
@@ -468,6 +469,9 @@ function JobEditor({
   };
 
   const needsSource = d.mode !== 'two-way';
+  const ignored = RESOURCE_SETTINGS.filter(({ path }) =>
+    d.settings.include.some((p) => p.trim() === path || p.trim().startsWith(`${path}.`))
+  );
 
   return (
     <Modal title={id ? 'Edit sync job' : 'New sync job'} onClose={onClose}>
@@ -551,47 +555,15 @@ function JobEditor({
         {d.mode !== 'teleporter' && (
           <fieldset className="group">
             <legend>What to sync</legend>
-            <p className="muted small">
-              Filters are patterns (<code>*</code>, <code>?</code>) on the entry key; leave Include empty for all.
-            </p>
             {SYNC_RESOURCES.map((r) => {
               const f = own(d.resources, r) ?? { enabled: false, include: [], exclude: [] };
               return (
-                <details key={r} className="resource">
-                  <summary>
-                    <label className="inline">
-                      <input
-                        type="checkbox"
-                        checked={f.enabled}
-                        onChange={(e) => {
-                          setResource(r, { enabled: e.target.checked });
-                        }}
-                      />{' '}
-                      {field(RESOURCE_LABELS, r)}
-                    </label>
-                    {(f.include.length > 0 || f.exclude.length > 0) && <span className="tag">filtered</span>}
-                  </summary>
-                  <div className="row gap wrap">
-                    <ListText
-                        label={<>Include ({field(KEY_HINTS, r)})</>}
-                        multiline
-                        className="mono"
-                        value={f.include}
-                        onChange={(v) => {
-                          setResource(r, { include: v });
-                        }}
-                      />
-                    <ListText
-                        label="Exclude"
-                        multiline
-                        className="mono"
-                        value={f.exclude}
-                        onChange={(v) => {
-                          setResource(r, { exclude: v });
-                        }}
-                      />
-                  </div>
-                </details>
+                <ResourceRow
+                  key={r}
+                  resource={r}
+                  filter={f}
+                  onChange={(patch) => { setResource(r, patch); }}
+                />
               );
             })}
             <label>
@@ -661,9 +633,9 @@ function JobEditor({
                     ))}
                   </select>
                 </label>
-                <div className="row gap wrap">
+                <div className="filters">
                   <ListText
-                      label="Include settings (e.g. dns.upstreams, dns.*)"
+                      label="Include settings"
                       multiline
                       className="mono"
                       value={d.settings.include}
@@ -681,9 +653,24 @@ function JobEditor({
                       }}
                     />
                 </div>
+                {ignored.length > 0 && (
+                  <div className="note small">
+                    {ignored.map(({ path, resource }) => (
+                      <div key={path}>
+                        <code>{path}</code> does nothing here: <b>{field(RESOURCE_LABELS, resource)}</b> under What to sync copies it
+                        {own(d.resources, resource)?.enabled ? ', and that is on.' : ', and that is off. '}
+                        {!own(d.resources, resource)?.enabled && (
+                          <button type="button" className="link" onClick={() => { setResource(resource, { enabled: true }); }}>
+                            Turn it on
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
                 <p className="muted small">
-                  Only settings matching Include are copied. Instance-specific settings from the settings-diff ignore
-                  list and the local DNS / CNAME record lists are always skipped.
+                  One per line, e.g. <code>dns.upstreams</code> or <code>dns.*</code>. Only settings matching Include are
+                  copied. Instance-specific settings from the settings-diff ignore list are always skipped.
                 </p>
               </>
             )}
@@ -854,5 +841,44 @@ function JobEditor({
         </div>
       </div>
     </Modal>
+  );
+}
+
+// One kind of entry: whether it is synced, and a button that opens its filters.
+function ResourceRow({
+  resource,
+  filter,
+  onChange,
+}: {
+  resource: SyncResource;
+  filter: Draft['resources'][SyncResource];
+  onChange: (patch: Partial<Draft['resources'][SyncResource]>) => void;
+}) {
+  const count = filter.include.length + filter.exclude.length;
+  const [open, setOpen] = useState(false);
+  const panel = useId();
+  return (
+    <div className="resource">
+      <div className="row between">
+        <label className="inline">
+          <input type="checkbox" checked={filter.enabled} onChange={(e) => { onChange({ enabled: e.target.checked }); }} />{' '}
+          {field(RESOURCE_LABELS, resource)}
+        </label>
+        <button type="button" className="small" aria-expanded={open} aria-controls={panel} onClick={() => { setOpen(!open); }}>
+          {open ? '▾' : '▸'} {count > 0 ? `Filters (${String(count)})` : 'Filters'}
+        </button>
+      </div>
+      {open && (
+        <div id={panel}>
+          <div className="filters">
+            <ListText label="Include" multiline className="mono" value={filter.include} onChange={(include) => { onChange({ include }); }} />
+            <ListText label="Exclude" multiline className="mono" value={filter.exclude} onChange={(exclude) => { onChange({ exclude }); }} />
+          </div>
+          <p className="muted small">
+            One pattern per line (<code>*</code>, <code>?</code>), matched with the {field(KEY_HINTS, resource)}. Leave Include empty for all.
+          </p>
+        </div>
+      )}
+    </div>
   );
 }

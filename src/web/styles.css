@@ -874,6 +874,8 @@ td.new {
 }
 .form label.inline {
   display: inline-flex;
+  /* Only as wide as its text: a click beside it must not toggle the box. */
+  align-self: flex-start;
   flex-direction: row;
   align-items: center;
   gap: 0.3rem;
@@ -892,17 +894,20 @@ fieldset.group legend {
   padding: 0 0.3rem;
   font-weight: 600;
 }
-details.resource summary {
-  display: flex;
-  align-items: center;
-  gap: 0.4rem;
-  cursor: pointer;
+.resource + .resource {
+  border-top: 1px solid var(--border);
+  padding-top: 0.5rem;
 }
-details.resource .row {
-  margin: 0.4rem 0 0.2rem 1.4rem;
+.filters {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 0.6rem 1.2rem;
 }
-details.resource textarea {
-  min-width: 220px;
+.resource .filters {
+  margin-top: 0.5rem;
+}
+.filters textarea {
+  width: 100%;
 }
 .card.job.disabled {
   opacity: 0.7;
