@@ -301,7 +301,8 @@ export class BackupService {
         })
       );
     });
-    this.audit.record(user, 'backup.restore', `${destinationId}:${name} → ${instance}`, results);
+    const from = this.instanceOf(name);
+    this.audit.record(user, 'backup.restore', `${destinationId}:${name} → ${instance}`, results, from === null ? [] : [from]);
     return results;
   }
 

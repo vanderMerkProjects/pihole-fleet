@@ -127,7 +127,7 @@ export class SyncEngine {
         const errs = run.errors.filter((e) => e.instance === instance);
         return errs.length ? { instance, ok: false, error: errs.map((e) => e.error).join('; ') } : { instance, ok: true, data: null };
       });
-      this.deps.audit.record(opts.user, `sync.${job.mode}`, `${job.name}: ${run.status}${run.message ? ` — ${run.message}` : ''}`, results);
+      this.deps.audit.record(opts.user, `sync.${job.mode}`, `${job.name}: ${run.status}${run.message ? ` — ${run.message}` : ''}`, results, run.instances);
     }
     return run;
   }
