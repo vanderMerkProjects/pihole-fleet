@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useId, useMemo, useState } from 'react';
 import { Navigate, NavLink, Route, Routes, useLocation } from 'react-router-dom';
 import type { ConfigOption, ConfigRow, InstanceResult, SettingsDiff } from '../../shared/types.js';
-import { getJson, postJson, type Results } from '../api';
+import { postJson, type Results } from '../api';
 import { ErrorBox, InstanceErrors, InstancePicker, Modal, noneSelected, requestInstances, ResultsPanel, type Selection, useBusy } from '../components';
-import { useInstances } from '../instances';
+import { useInstances, useSiteGet } from '../instances';
 import { latestOnly } from '../latest';
 import { DhcpForm } from './settings/DhcpForm';
 import { DnsForm } from './settings/DnsForm';
@@ -38,14 +38,15 @@ export function Settings() {
 
   // Only the newest load's answer is shown (see Entries).
   const [startLoad] = useState(latestOnly);
+  const get = useSiteGet();
   const load = useCallback(async () => {
     const latest = startLoad();
-    const d = await getJson<SettingsDiff>('/api/settings');
+    const d = await get<SettingsDiff>('/api/settings');
     if (latest()) {
       setDiff(d);
       setGeneration((n) => n + 1);
     }
-  }, [startLoad]);
+  }, [get, startLoad]);
   useEffect(() => {
     void run(load);
   }, [load, run]);

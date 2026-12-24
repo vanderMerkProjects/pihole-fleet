@@ -1,8 +1,8 @@
-import { useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { CompanionHistoryView, CompanionRange, CompanionUnit, CompanionView } from '../../shared/types.js';
 import { getJson } from '../api';
 import { ErrorBox, fmt, timeAgo, useBusy } from '../components';
-import { InstancesContext } from '../instances';
+import { useInstances } from '../instances';
 import { latestOnly } from '../latest';
 
 const RANGES: [CompanionRange, string][] = [
@@ -17,7 +17,7 @@ const KIND_LABEL ={ unbound: 'Unbound', dnsdist: 'dnsdist' } as const;
 
 // Unbound and dnsdist stats, next to the Pi-holes they serve.
 export function Companions() {
-  const instances = useContext(InstancesContext);
+  const instances = useInstances();
   const [list, setList] = useState<CompanionView[] | null>(null);
   const [only, setOnly] = useState('');
   const [range, setRange] = useState<CompanionRange>('24h');
@@ -44,7 +44,9 @@ export function Companions() {
     return () => { clearInterval(t); };
   }, [load, run]);
 
-  const shown = (list ?? []).filter((c) => !only || c.instances.length === 0 || c.instances.includes(only));
+  // Endpoints that serve every Pi-hole, or one of those shown.
+  const wanted = only ? [only] : instances.map((i) => i.name);
+  const shown = (list ?? []).filter((c) => c.instances.length === 0 || c.instances.some((n) => wanted.includes(n)));
 
   return (
     <>

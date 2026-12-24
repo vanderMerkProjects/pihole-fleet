@@ -2,7 +2,7 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom';
 import { own } from '../../shared/safe.js';
 import type { InstanceResult, Matrix, MatrixRow } from '../../shared/types.js';
-import { getJson, postJson, postStream, type Results } from '../api';
+import { postJson, postStream, type Results } from '../api';
 import {
   ErrorBox,
   InstanceErrors,
@@ -15,7 +15,7 @@ import {
   StatusBadge,
   useBusy,
 } from '../components';
-import { useInstances } from '../instances';
+import { useInstances, useSiteGet } from '../instances';
 import { latestOnly } from '../latest';
 
 type Kind = 'domains' | 'lists' | 'groups' | 'clients';
@@ -121,11 +121,12 @@ export function EntriesPage({ kind }: { kind: Kind }) {
   // Only the newest load's answer is shown: a refresh still pending when a
   // write's reload starts must not bring back data from before the write.
   const [startLoad] = useState(latestOnly);
+  const get = useSiteGet();
   const load = useCallback(async () => {
     const latest = startLoad();
-    const m = await getJson<Matrix<Entry>>(`/api/${kind}`);
+    const m = await get<Matrix<Entry>>(`/api/${kind}`);
     if (latest()) setMatrix(m);
-  }, [kind, startLoad]);
+  }, [get, kind, startLoad]);
 
   useEffect(() => {
     setSelected(new Set());

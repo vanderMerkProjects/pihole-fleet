@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { own } from '../../shared/safe.js';
 import type { DnsRecordEntry, InstanceResult, Matrix } from '../../shared/types.js';
-import { getJson, postJson, type Results } from '../api';
+import { postJson, type Results } from '../api';
 import {
   ErrorBox,
   InstanceErrors,
@@ -14,7 +14,7 @@ import {
   StatusBadge,
   useBusy,
 } from '../components';
-import { useInstances } from '../instances';
+import { useInstances, useSiteGet } from '../instances';
 import { latestOnly } from '../latest';
 
 type Kind = 'hosts' | 'cname';
@@ -68,11 +68,12 @@ export function DnsRecords() {
   // answer is used: an answer for an earlier view, or an older load of the
   // same view (e.g. one started before a write finished), is dropped.
   const [startLoad] = useState(latestOnly);
+  const get = useSiteGet();
   const load = useCallback(async (target: { kind: Kind; gen: number }) => {
     const latest = startLoad();
     const current = () => latest() && viewRef.current.gen === target.gen;
     try {
-      const m = await getJson<Matrix<DnsRecordEntry>>(`/api/dns/${target.kind}`);
+      const m = await get<Matrix<DnsRecordEntry>>(`/api/dns/${target.kind}`);
       if (current()) {
         setLoaded({ gen: target.gen, matrix: m });
         setFailure(null);
@@ -80,7 +81,7 @@ export function DnsRecords() {
     } catch (e) {
       if (current()) setFailure({ gen: target.gen, error: e });
     }
-  }, [startLoad]);
+  }, [get, startLoad]);
 
   useEffect(() => {
     setFailure(null);
