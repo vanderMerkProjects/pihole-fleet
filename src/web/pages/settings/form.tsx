@@ -6,7 +6,7 @@ import { createContext, Fragment, type ReactNode, useCallback, useContext, useId
 import { parseUint } from '../../../shared/pihole-forms.js';
 import { own } from '../../../shared/safe.js';
 import type { ConfigRow, SettingsDiff } from '../../../shared/types.js';
-import { InstancePicker, noneSelected, type Selection } from '../../components';
+import { TargetPicker, useTargets } from '../../targets';
 
 export interface Change {
   path: string;
@@ -53,7 +53,7 @@ export function SettingsForm({
   // Format checks on the values the form would apply (`changed` tells which
   // settings the user changed, so untouched values don't block a preview).
   problems?: (value: (path: string) => unknown, changed: (path: string) => boolean) => string[];
-  onApply: (changes: Change[], targets: Selection) => void;
+  onApply: (changes: Change[], targets: string[]) => void;
   children: ReactNode;
 }) {
   const readable = useMemo(() => diff.instances.filter((i) => !Object.hasOwn(diff.errors, i)), [diff]);
@@ -62,7 +62,7 @@ export function SettingsForm({
   const [draft, setDraft] = useState<Map<string, unknown>>(() => new Map());
   const [invalid, setInvalidMap] = useState<Map<string, string>>(() => new Map());
   const [epoch, setEpoch] = useState(0);
-  const [targets, setTargets] = useState<Selection>(null);
+  const targets = useTargets();
 
   const row = useCallback((path: string) => rows.get(path), [rows]);
   const current = useCallback((path: string) => own(rows.get(path)?.values, base), [rows, base]);
@@ -98,7 +98,7 @@ export function SettingsForm({
     setEpoch((e) => e + 1);
   };
 
-  const selected = targets ?? readable;
+  const selected = targets.names;
   // A change is sent when it changes something on a selected instance.
   const changes: Change[] = [...draft]
     .filter(([p, v]) => selected.some((i) => !same(own(rows.get(p)?.values, i), v)))
@@ -149,7 +149,7 @@ export function SettingsForm({
               ))}
             </div>
           )}
-          <InstancePicker value={targets} onChange={setTargets} />
+          <TargetPicker targets={targets} />
           <div className="row gap end">
             <span className="muted small">
               {changes.length === 0 ? 'No changes' : `${changes.length} setting(s) changed`}
@@ -166,9 +166,9 @@ export function SettingsForm({
             <button
               type="button"
               className="primary"
-              disabled={changes.length === 0 || blockers.length > 0 || noneSelected(targets)}
+              disabled={changes.length === 0 || blockers.length > 0 || selected.length === 0}
               onClick={() => {
-                onApply(changes, targets);
+                onApply(changes, selected);
               }}
             >
               Preview changes

@@ -2,12 +2,11 @@
 // the privacy level and how long the database keeps history.
 
 import type { SettingsDiff } from '../../../shared/types.js';
-import type { Selection } from '../../components';
 import { type Change, CheckField, Help, NumberField, RadioField, Section, SettingsForm } from './form';
 
 const PATHS = ['dns.queryLogging', 'misc.privacylevel', 'database.DBimport', 'database.maxDBdays', 'database.network.expire'];
 
-export function PrivacyForm({ diff, onApply }: { diff: SettingsDiff; onApply: (changes: Change[], targets: Selection) => void }) {
+export function PrivacyForm({ diff, onApply }: { diff: SettingsDiff; onApply: (changes: Change[], targets: string[]) => void }) {
   return (
     <SettingsForm diff={diff} paths={PATHS} onApply={onApply}>
       <div className="grid-2 form-grid">

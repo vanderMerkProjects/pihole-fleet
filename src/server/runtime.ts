@@ -70,7 +70,6 @@ import {
 } from './config.js';
 import { PiholeClient } from './pihole/client.js';
 import { validateCron } from './schedule.js';
-import type { SyncService } from './sync/service.js';
 import { duplicate, newSiteId, type StoredSites } from './sites.js';
 import { own, setOwn } from '../shared/safe.js';
 import { Store } from './store.js';
@@ -605,6 +604,7 @@ export class Runtime implements AdminApi {
       })),
       default: sites.defaultId,
       original: sites.originalId,
+      originalFixed: base.original !== undefined,
       defaultFixed: base.default !== undefined,
       compareAcross: sites.compareAcross,
       compareFixed: base.compareAcross !== undefined,
@@ -659,10 +659,10 @@ export class Runtime implements AdminApi {
     return id;
   }
 
-  private changeSites(change: (sites: StoredSites) => void, session: Session, action: string, detail: string): Promise<void> {
+  private changeSites(change: (sites: StoredSites, jobs: SyncJobView[]) => void, session: Session, action: string, detail: string): Promise<void> {
     return this.changeFleet(
-      (next) => {
-        change(this.withSites(next));
+      (next, jobs) => {
+        change(this.withSites(next), jobs);
       },
       session.u,
       action,
@@ -683,7 +683,8 @@ export class Runtime implements AdminApi {
         this.freeSiteName(name);
         // Ids of tokens too: a new site must not fall within an old limit.
         const { cfg } = this.merged;
-        const taken = [...cfg.sites.list, ...sites.list].map((s) => s.id);
+        // And names, which must not equal another site's id.
+        const taken = [...cfg.sites.list, ...sites.list].flatMap((s) => [s.id, s.name.toLowerCase()]);
         const named = cfg.apiTokens.flatMap((t) => (Array.isArray(t.sites) ? t.sites : []));
         const assigned = Object.values(sites.assigned);
         sites.list.push({ id: newSiteId(name, [...taken, ...named, ...assigned, cfg.sites.originalId]), name });
@@ -726,8 +727,8 @@ export class Runtime implements AdminApi {
 
   // A job that lists no instances writes to all of its source's site: moving
   // the source would point it at another site's Pi-holes.
-  private assertNoImpliedJob(service: SyncService | undefined, instance: string): void {
-    const job = service?.overview().jobs.find((j) => j.mode !== 'two-way' && j.source === instance && !j.instances.length);
+  private assertNoImpliedJob(jobs: SyncJobView[], instance: string): void {
+    const job = jobs.find((j) => j.mode !== 'two-way' && j.source === instance && !j.instances.length);
     if (job) {
       throw new AdminError(409, `The sync job "${job.name}" copies from "${instance}" to all instances of its site. Choose that job's instances first`);
     }
@@ -737,11 +738,9 @@ export class Runtime implements AdminApi {
     if (this.envCfg.sitesBase.assigned.has(instance)) {
       throw new AdminError(409, `The site of "${instance}" is set in the config file; change it there`);
     }
-    const service = await this.built?.sync.ready;
     await this.changeSites(
-      (sites) => {
-        // Checked here, once earlier changes are done.
-        if (this.merged.cfg.sites.of(instance) !== site) this.assertNoImpliedJob(service, instance);
+      (sites, jobs) => {
+        if (this.merged.cfg.sites.of(instance) !== site) this.assertNoImpliedJob(jobs, instance);
         if (!this.merged.sources.instances.has(instance)) throw new AdminError(404, `Unknown instance "${instance}"`);
         setOwn(sites.assigned, instance, this.knownSite(site));
       },
@@ -1305,7 +1304,8 @@ export class Runtime implements AdminApi {
   // that sync jobs need are checked here, against the settings as they are
   // when the change runs, so two changes can't each take away one.
   private changeFleet(
-    change: (next: StoredSettings) => void,
+    // `jobs`: as they are when the change runs; none can change meanwhile.
+    change: (next: StoredSettings, jobs: SyncJobView[]) => void,
     user: string,
     action: string,
     detail: string
@@ -1316,10 +1316,11 @@ export class Runtime implements AdminApi {
       const running = () => Boolean(old && (old.sync.busy || old.backups.busy));
       const refuse = () => new AdminError(409, 'A sync, backup or rolling change is running. Try again when it has finished.');
       if (old && (old.fleet.busy || running())) throw refuse();
+      const service = await old?.sync.ready;
       const swap = async () => {
-        const jobs = old ? (await old.sync.ready).overview().jobs : [];
+        const jobs = service?.overview().jobs ?? [];
         const next = structuredClone(this.stored ?? emptySettings());
-        change(next);
+        change(next, jobs);
         const merged = mergeSettings(this.envCfg, next);
         invalid(merged);
         refuseNeededDestinations(this.merged.cfg.backups.destinations, merged.cfg.backups.destinations, jobs);
@@ -1343,7 +1344,9 @@ export class Runtime implements AdminApi {
         }
         this.build();
       };
-      if (old) await old.fleet.exclusive(swap);
+      // Jobs hold still too: one saved meanwhile was checked against the old
+      // instances and sites.
+      if (old && service) await old.fleet.exclusive(() => service.hold(swap));
       else await swap();
       this.audit.record(user, action, detail, []);
       if (old) void old.fleet.logoutAll();

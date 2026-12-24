@@ -12,8 +12,9 @@ import {
 } from '../../shared/types.js';
 import { getJson, postJson } from '../api';
 import { ErrorBox, InstancePicker, Modal, noneSelected, ScheduleEditor, type Selection, scheduleText, useBusy } from '../components';
-import { useInstances, useSeveralSites } from '../instances';
+import { useInstances, useNamedSelection } from '../instances';
 import { latestOnly } from '../latest';
+import { useConfirmChange } from '../targets';
 
 type Draft = Omit<SyncJob, 'id'>;
 
@@ -150,7 +151,8 @@ const STATUS_CLASS: Record<SyncRun['status'], string> = {
 
 export function Sync() {
   const instances = useInstances();
-  const several = useSeveralSites();
+  const named = useNamedSelection();
+  const confirm = useConfirmChange();
   const [overview, setOverview] = useState<SyncOverview | null>(null);
   const [editing, setEditing] = useState<{ id: string | null; draft: Draft } | null>(null);
   const [dryRun, setDryRun] = useState<SyncRun | null>(null);
@@ -189,7 +191,21 @@ export function Sync() {
       const r = await run(() => postJson<SyncRun>(`/api/sync/jobs/${job.id}/run`, { dryRun: true }));
       if (r) setDryRun(r);
     } else {
-      await run(() => postJson(`/api/sync/jobs/${job.id}/run`, { dryRun: false }));
+      const from = job.mode === 'two-way' ? undefined : (job.source ?? undefined);
+      const target = await confirm({
+        title: `Run the sync job "${job.name}"`,
+        hosts: job.changes,
+        from,
+        detail:
+          from && job.changes.includes(from) ? (
+            <>
+              This also changes <b>{from}</b> itself: {job.gravity === 'always' ? 'its gravity is updated' : 'it gets the settings of another Pi-hole'}.
+            </>
+          ) : undefined,
+        action: 'Run now',
+      });
+      if (!target) return;
+      await run(() => postJson(`/api/sync/jobs/${job.id}/run`, { dryRun: false, revision: job.revision }));
       await load();
     }
   };
@@ -256,8 +272,8 @@ export function Sync() {
               <dt>Instances</dt>
               <dd>
                 {job.source && job.mode !== 'two-way' ? `${job.source} → ` : ''}
-                {job.instances.length || several
-                  ? job.participants.filter((n) => job.mode === 'two-way' || n !== job.source).join(', ')
+                {job.instances.length || named
+                  ? job.participants.filter((n) => job.mode === 'two-way' || n !== job.source).join(', ') || 'none'
                   : job.mode === 'two-way'
                     ? 'all instances'
                     : 'all others'}
@@ -442,13 +458,14 @@ function JobEditor({
   onSaved: () => Promise<void>;
 }) {
   const instances = useInstances();
-  const several = useSeveralSites();
+  const named = useNamedSelection();
   const [d, setD] = useState<Draft>(initial);
   // In a job, `instances: []` means "all"; the picker distinguishes "all"
   // (null) from "none" ([]), and "none" can't be saved.
   const [targets, setTargets] = useState<Selection>(
-    initial.instances.length ? initial.instances : several && id ? participants : null
+    initial.instances.length ? initial.instances : named ? participants : null
   );
+  const [chose, setChose] = useState(false);
   const { busy, error, run } = useBusy();
   const uid = useId();
   const set = (patch: Partial<Draft>) => {
@@ -463,7 +480,10 @@ function JobEditor({
 
   const save = async () => {
     const everyone = instances.map((i) => i.name).filter((n) => d.mode === 'two-way' || n !== d.source);
-    const body = { ...d, instances: targets ?? (several ? everyone : []) };
+    // A stored job for "all" stays one while nothing that decides what it
+    // stands for is changed.
+    const same = id !== null && !chose && initial.instances.length === 0 && d.mode === initial.mode && d.source === initial.source;
+    const body = { ...d, instances: same ? [] : (targets ?? (named ? everyone : [])) };
     const saved = await run(() => postJson(id ? `/api/sync/jobs/${id}` : '/api/sync/jobs', body));
     if (saved) await onSaved();
   };
@@ -529,11 +549,11 @@ function JobEditor({
           )}
           <InstancePicker
             value={targets}
-            onChange={setTargets}
+            onChange={(v) => { setTargets(v); setChose(true); }}
             label={d.mode === 'two-way' ? 'Participants' : 'Targets'}
             exclude={needsSource ? (d.source ?? undefined) : undefined}
           />
-          {(several || d.crossSite) && (
+          {(named || d.crossSite) && (
             <label className="inline">
               <input type="checkbox" checked={d.crossSite} onChange={(e) => { set({ crossSite: e.target.checked }); }} /> Allow
               copying between sites

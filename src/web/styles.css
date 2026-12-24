@@ -548,6 +548,65 @@ table.upstreams {
   color: var(--muted);
 }
 
+.picker.by-site {
+  display: grid;
+  gap: 0.4rem;
+}
+.picker.by-site legend {
+  float: none;
+}
+.picker-site {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 0.9rem;
+}
+.picker-site-name {
+  font-weight: 700;
+}
+
+/* What a change goes to */
+.confirm {
+  color: inherit;
+  margin: auto;
+}
+.confirm::backdrop {
+  background: rgb(0 0 0 / 0.55);
+}
+.confirm h2 {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.host-list {
+  display: grid;
+  gap: 0.5rem;
+  padding: 0.8rem 1rem;
+  border: 1px solid var(--border);
+  border-left: 4px solid var(--accent);
+  border-radius: var(--radius);
+}
+.host-list ul {
+  margin: 0;
+  padding-left: 1.2rem;
+  font-size: 1.05rem;
+  font-weight: 600;
+}
+.host-list-site {
+  color: var(--muted);
+}
+.host-list.several {
+  background: var(--warn-bg);
+  border-color: var(--warn);
+}
+.host-list.several .host-list-site {
+  color: var(--warn);
+  font-weight: 700;
+}
+.host-list-warning {
+  color: var(--warn);
+  font-size: 1.1rem;
+  font-weight: 700;
+}
+
 /* Tables */
 .table-wrap {
   overflow-x: auto;

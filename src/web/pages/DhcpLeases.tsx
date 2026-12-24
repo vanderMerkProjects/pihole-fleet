@@ -6,6 +6,7 @@ import { postJson, type Results } from '../api';
 import { ErrorBox, InstanceErrors, ResultsPanel, useBusy } from '../components';
 import { useSiteGet } from '../instances';
 import { latestOnly } from '../latest';
+import { useConfirmChange } from '../targets';
 
 // Pi-hole's "Currently active DHCP leases" (Settings → DHCP) for every
 // instance. The DHCP server itself is set up on the settings pages.
@@ -26,6 +27,7 @@ export function DhcpLeases() {
   const { busy, error, run } = useBusy();
   const [startLoad] = useState(latestOnly);
   const get = useSiteGet();
+  const confirm = useConfirmChange();
   const load = useCallback(
     () =>
       run(async () => {
@@ -42,7 +44,14 @@ export function DhcpLeases() {
 
   const remove = async (l: FleetDhcpLease) => {
     const who = l.name ? `${l.ip} (${l.name})` : l.ip;
-    if (!window.confirm(`Delete the lease of ${who} on ${l.instance}? The device gets a new lease, maybe with another address, when it next asks.`)) return;
+    const target = await confirm({
+      title: `Delete the lease of ${who}`,
+      hosts: [l.instance],
+      detail: 'The device gets a new lease, maybe with another address, when it next asks.',
+      action: 'Delete',
+      danger: true,
+    });
+    if (!target) return;
     const r = await run(() => postJson<Results>('/api/dhcp/leases/delete', { instance: l.instance, ip: l.ip }));
     if (!r) return;
     // A deleted lease simply leaves the list; only a failure is reported.

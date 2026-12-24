@@ -4,6 +4,7 @@ import { postJson, type Results } from '../api';
 import { ErrorBox, InstanceErrors, ResultsPanel, useBusy } from '../components';
 import { useSiteGet } from '../instances';
 import { latestOnly } from '../latest';
+import { useConfirmChange } from '../targets';
 
 // Pi-hole's diagnosis messages (its Tools → Pi-hole diagnosis page) for every
 // instance. Messages are shown as Pi-hole's plain text; its HTML version is
@@ -14,6 +15,7 @@ export function Messages() {
   const { busy, error, run } = useBusy();
   const [startLoad] = useState(latestOnly);
   const get = useSiteGet();
+  const confirm = useConfirmChange();
   const load = useCallback(
     () =>
       run(async () => {
@@ -29,6 +31,8 @@ export function Messages() {
   }, [load]);
 
   const dismiss = async (m: DiagnosisMessage) => {
+    const target = await confirm({ title: `Dismiss a ${m.type} message`, hosts: [m.instance], detail: m.plain, action: 'Dismiss' });
+    if (!target) return;
     const r = await run(() => postJson<Results>('/api/messages/dismiss', { instance: m.instance, id: m.id }));
     if (!r) return;
     // A dismissed message simply leaves the list; only a failure is reported.

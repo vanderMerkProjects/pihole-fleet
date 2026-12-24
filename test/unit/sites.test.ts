@@ -4,13 +4,14 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import express from 'express';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ApiScope, ApiTokenCreated, ApiTokenSettingsView } from '../../src/shared/api.js';
 import type { AuditEntry, BackupSettingsView, InstanceView, MeResponse, SiteSettingsView, SitesView, SyncJobView, SyncOverview, SyncRun } from '../../src/shared/types.js';
 import { newToken } from '../../src/server/api/tokens.js';
 import { AuditLog } from '../../src/server/audit.js';
 import { loadConfig } from '../../src/server/config.js';
 import { buildMatrix, buildSettingsRows, flattenDetailedConfig } from '../../src/server/fleet/diff.js';
+import { Fleet } from '../../src/server/fleet/fleet.js';
 import { Runtime } from '../../src/server/runtime.js';
 import { loadFileSites, newSiteId, Sites, type SitesBase, type StoredSites } from '../../src/server/sites.js';
 
@@ -54,7 +55,10 @@ describe('sites', () => {
     // With the original site gone, nothing falls to another site.
     const gone = resolve({ ...two, original: 'old' });
     expect(gone.sites.implied()).toEqual([]);
-    expect(gone.warnings.join()).toMatch(/"old" no longer exists/);
+    expect(gone.warnings.join()).toMatch(/"old" no longer exists.*Choose a default site/);
+    for (const set of [{ original: 'old' }, { default: 'site-a' }]) {
+      expect(resolve({ ...two, original: 'old' }, names, { ...noFile, ...set }).warnings.join()).toMatch(/Set `original` in the config file/);
+    }
     const other = resolve({ list: [{ id: 'site-b', name: 'Site B' }], original: 'site-a', assigned: {} });
     expect(other.sites.several).toBe(false);
     expect(other.sites.implied()).toEqual([]);
@@ -209,7 +213,7 @@ describe('changes with several sites', () => {
     expect((await req('POST', '/admin/instances', { ...b1, site: 'nope' })).status).toBe(404);
     expect((await req('POST', '/admin/instances', { ...b1, site: 'site-b' })).status).toBe(200);
     expect(((await req('GET', '/admin/instances')).body as InstanceView[]).map((i) => [i.name, i.site])).toEqual([['a1', 'home'], ['a2', 'home'], ['b1', 'site-b']]);
-    expect((await req('GET', '/sites')).body as SitesView).toMatchObject({ default: 'home', unassigned: [], compareAcross: false });
+    expect((await req('GET', '/sites')).body as SitesView).toMatchObject({ default: 'home', original: 'home', unassigned: [], compareAcross: false });
   });
 
   it('refuses a change that names no target, or that spans sites unasked', async () => {
@@ -266,6 +270,17 @@ describe('changes with several sites', () => {
     expect((await req('POST', `/sync/jobs/${id}/delete`, {})).status).toBe(200);
   });
 
+  it('runs a job only as it was confirmed', async () => {
+    const input = { name: 'r', mode: 'one-way', source: 'a1' };
+    const made = (await req('POST', '/sync/jobs', input)).body as SyncJobView;
+    const run = (revision: string) => req('POST', `/sync/jobs/${made.id}/run`, { dryRun: true, revision });
+    expect((await run(made.revision)).status).toBe(200);
+    expect((await req('POST', `/sync/jobs/${made.id}`, { ...input, gravity: 'always' })).status).toBe(200);
+    const late = await run(made.revision);
+    expect([late.status, JSON.stringify(late.body)]).toEqual([400, expect.stringMatching(/has changed/)]);
+    expect((await req('POST', `/sync/jobs/${made.id}/delete`, {})).status).toBe(200);
+  });
+
   it('counts the source a two-way job copies settings from', async () => {
     const job = { name: 'y', mode: 'two-way', source: 'b1', instances: ['a1', 'a2'], settings: { enabled: true, include: ['dns.*'] } };
     expect(JSON.stringify((await req('POST', '/sync/jobs', job)).body)).toMatch(/more than one site/);
@@ -283,6 +298,26 @@ describe('changes with several sites', () => {
     expect((await req('POST', `/sync/jobs/${id}/run`, { dryRun: true }, oldToken)).status).toBe(200);
     expect(await runs(oldToken)).toEqual([['a1', 'a2']]);
     expect((await req('POST', `/sync/jobs/${id}/delete`, {})).status).toBe(200);
+  });
+
+  it('sees a job saved after an earlier change replaced the sync service', async () => {
+    const exclusive = Fleet.prototype.exclusive;
+    let calls = 0;
+    let made: { status: number; body: unknown } | undefined;
+    const spy = vi.spyOn(Fleet.prototype, 'exclusive').mockImplementation(async function <T>(this: Fleet, fn: () => Promise<T>): Promise<T> {
+      // The second change: the first has replaced the service by now.
+      if (++calls === 2) made = await req('POST', '/sync/jobs', { name: 'late', mode: 'one-way', source: 'a1' });
+      return exclusive.call(this, fn) as Promise<T>;
+    });
+    try {
+      const first = req('PUT', '/admin/sites', { compareAcross: false });
+      const moved = req('PUT', '/admin/instances/a1/site', { site: 'site-b' });
+      expect((await first).status).toBe(200);
+      expect([(await moved).status, made?.status]).toEqual([409, 201]);
+    } finally {
+      spy.mockRestore();
+    }
+    expect((await req('POST', `/sync/jobs/${(made?.body as SyncJobView).id}/delete`, {})).status).toBe(200);
   });
 
   it('refuses moving the source of a job that writes to its whole site', async () => {
@@ -340,6 +375,13 @@ describe('changes with several sites', () => {
   });
 });
 
+describe('comparing across sites', () => {
+  it('leaves an unassigned instance on its own', () => {
+    const { sites } = resolve({ ...two, compareAcross: true }, [...names, 'x1']);
+    expect(sites.compareGroups([...names, 'x1'])).toEqual([names, ['x1']]);
+  });
+});
+
 describe('sites in the config file', () => {
   it('reads sites, instance sites and token sites', () => {
     const file = join(mkdtempSync(join(tmpdir(), 'pf-sites-cfg-')), 'config.yml');
@@ -393,6 +435,7 @@ api: { tokens: [{ name: t, scopes: [read, blocking], sites: [site-a], sha256: "$
     r = await Runtime.start(loadConfig({ CONFIG_FILE: file, AUTH_DISABLED: 'true', DATA_DIR: dir }), { log: () => undefined });
     expect(r.config.sites.implied()).toEqual([]);
     const s = await listen(r.handle);
+    expect(await (await fetch(`${s.url}/api/sites`)).json()).toMatchObject({ sites: [{ id: 'site-b' }], original: null });
     const res = await fetch(`${s.url}/api/v1/blocking`, {
       method: 'POST',
       headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },

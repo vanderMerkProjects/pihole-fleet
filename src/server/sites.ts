@@ -122,8 +122,11 @@ export class Sites {
     // of old jobs and tokens silently moving to another site.
     const originalId = base.original ?? stored?.original ?? defaultId;
     if (!known.has(originalId)) {
+      // What the config file sets can't be repaired in the app.
+      const fixed = base.original !== undefined || base.default !== undefined;
+      const repair = fixed ? "Set `original` in the config file's sites to an existing one." : 'Choose a default site to use that one instead.';
       warnings.push(
-        `The site "${originalId}" no longer exists. Sync jobs, backup selections and API tokens that name no site belonged to it and now have no instances. Choose a default site to use that one instead, or set \`original\` in the config file's sites.`
+        `The site "${originalId}" no longer exists. Sync jobs, backup selections and API tokens that name no site belonged to it and now have no instances. ${repair}`
       );
     }
 
@@ -193,9 +196,12 @@ export class Sites {
     return [...groups.values()];
   }
 
-  // As groups(), or a single one when sites are compared with each other.
+  // As groups(), but the sites together when they are compared with each
+  // other. An unassigned instance is compared with nothing either way.
   compareGroups(instances: string[]): string[][] {
-    return this.compareAcross ? [instances] : this.groups(instances);
+    if (!this.compareAcross) return this.groups(instances);
+    const assigned = instances.filter((n) => this.of(n) !== null);
+    return [...(assigned.length ? [assigned] : []), ...instances.filter((n) => this.of(n) === null).map((n) => [n])];
   }
 
   // Whether these instances belong to more than one site (an unassigned

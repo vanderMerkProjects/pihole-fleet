@@ -4,6 +4,7 @@ import { postJson, type Results } from '../api';
 import { ErrorBox, fmt, InstanceErrors, ResultsPanel, timeAgo, useBusy } from '../components';
 import { useSiteGet } from '../instances';
 import { latestOnly } from '../latest';
+import { useConfirmChange } from '../targets';
 
 const DAY = 86400;
 
@@ -34,6 +35,7 @@ export function Network() {
   const { busy, error, run } = useBusy();
   const [startLoad] = useState(latestOnly);
   const get = useSiteGet();
+  const confirm = useConfirmChange();
   const load = useCallback(
     () =>
       run(async () => {
@@ -56,12 +58,14 @@ export function Network() {
   const remove = async (d: NetworkDevice) => {
     // Pi-hole adds a device again when it shows up, but its address and
     // query history is gone for good.
-    if (
-      !window.confirm(
-        `Delete ${d.hwaddr || 'this device'} from the network table of ${d.instance}? Its addresses and query history there can't be restored.`
-      )
-    )
-      return;
+    const target = await confirm({
+      title: `Delete ${d.hwaddr || 'this device'} from the network table`,
+      hosts: [d.instance],
+      detail: "Its addresses and query history there can't be restored.",
+      action: 'Delete',
+      danger: true,
+    });
+    if (!target) return;
     const r = await run(() => postJson<Results>('/api/network/devices/delete', { instance: d.instance, id: d.id }));
     if (!r) return;
     // A deleted device simply leaves the list; only a failure is reported.

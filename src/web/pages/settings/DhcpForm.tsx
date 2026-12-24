@@ -14,7 +14,6 @@ import {
 } from '../../../shared/pihole-forms.js';
 import { field } from '../../../shared/safe.js';
 import type { SettingsDiff } from '../../../shared/types.js';
-import type { Selection } from '../../components';
 import { type Change, CheckField, Help, Section, SettingsForm, TextField, useEditable } from './form';
 import { useListEditor } from './lists';
 
@@ -64,7 +63,7 @@ function problems(value: (path: string) => unknown, changed: (path: string) => b
   return out;
 }
 
-export function DhcpForm({ diff, onApply }: { diff: SettingsDiff; onApply: (changes: Change[], targets: Selection) => void }) {
+export function DhcpForm({ diff, onApply }: { diff: SettingsDiff; onApply: (changes: Change[], targets: string[]) => void }) {
   return (
     <SettingsForm diff={diff} paths={PATHS} problems={problems} onApply={onApply}>
       <div className="grid-2 form-grid">

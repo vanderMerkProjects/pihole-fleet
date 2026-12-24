@@ -19,6 +19,9 @@ export function SitesCard({ view, onChanged }: { view: SiteSettingsView; onChang
     if (await run(() => sendJson('DELETE', `/api/admin/sites/${encodeURIComponent(s.id)}`))) await onChanged();
   };
 
+  // What named no site belonged to one that is gone.
+  const adopt = view.sites.some((s) => s.id === view.original) || view.originalFixed || view.defaultFixed ? undefined : view.sites.find((s) => s.id === view.default);
+
   return (
     <section className="card">
       <div className="row between">
@@ -36,6 +39,18 @@ export function SitesCard({ view, onChanged }: { view: SiteSettingsView; onChang
           {view.warnings.map((w) => (
             <div key={w}>{w}</div>
           ))}
+          {adopt && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => {
+                if (!window.confirm(`Sync jobs, backup selections and API tokens that name no site will belong to "${adopt.name}". Continue?`)) return;
+                void save({ default: adopt.id });
+              }}
+            >
+              Use {adopt.name} for them
+            </button>
+          )}
         </div>
       )}
       <div className="table-wrap">
@@ -119,8 +134,12 @@ function SiteForm({ existing, onClose, onSaved }: { existing: Site | null; onClo
       : await run(() => postJson('/api/admin/sites', { name }));
     if (ok) onSaved();
   };
+  // Stays open while saving, so the answer has a form to close.
+  const close = () => {
+    if (!busy) onClose();
+  };
   return (
-    <Modal title={existing ? `Rename ${existing.name}` : 'Add site'} onClose={onClose}>
+    <Modal title={existing ? `Rename ${existing.name}` : 'Add site'} onClose={close}>
       <form className="form" onSubmit={(e) => void save(e)}>
         <label>
           Name
@@ -128,7 +147,7 @@ function SiteForm({ existing, onClose, onSaved }: { existing: Site | null; onClo
         </label>
         <ErrorBox error={error} />
         <div className="row gap end">
-          <button type="button" onClick={onClose}>
+          <button type="button" onClick={close} disabled={busy}>
             Cancel
           </button>
           <button type="submit" className="primary" disabled={busy || !name.trim()}>

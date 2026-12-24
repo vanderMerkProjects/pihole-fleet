@@ -18,7 +18,6 @@ import {
 } from '../../../shared/pihole-forms.js';
 import { field } from '../../../shared/safe.js';
 import type { DnsServerSuggestion, SettingsDiff } from '../../../shared/types.js';
-import type { Selection } from '../../components';
 import {
   type Change,
   CheckField,
@@ -66,7 +65,7 @@ function problems(value: (path: string) => unknown, changed: (path: string) => b
   return out;
 }
 
-export function DnsForm({ diff, onApply }: { diff: SettingsDiff; onApply: (changes: Change[], targets: Selection) => void }) {
+export function DnsForm({ diff, onApply }: { diff: SettingsDiff; onApply: (changes: Change[], targets: string[]) => void }) {
   return (
     <SettingsForm diff={diff} paths={PATHS} problems={problems} onApply={onApply}>
       <div className="grid-2 form-grid">

@@ -6,7 +6,7 @@ import type { SyncJob, SyncJobView, SyncOverview, SyncRun } from '../../shared/t
 import type { Store } from '../store.js';
 import type { SyncEngine } from './engine.js';
 import type { Sites } from '../sites.js';
-import { involvedIn, type JobRepository, participantsOf } from './jobs.js';
+import { changedBy, involvedIn, type JobRepository, participantsOf, revisionOf } from './jobs.js';
 
 interface Timer {
   stop(): void;
@@ -35,7 +35,13 @@ export class SyncService {
     this.reschedule();
   }
 
+  // Runs something no job may change during.
+  hold<T>(fn: () => Promise<T>): Promise<T> {
+    return this.repo.change(fn);
+  }
+
   stop(): void {
+    this.repo.close();
     for (const t of this.timers.values()) t.stop();
     this.timers.clear();
   }
@@ -101,12 +107,15 @@ export class SyncService {
     return this.running.size > 0;
   }
 
-  async runJob(id: string, opts: { dryRun: boolean; trigger: 'schedule' | 'manual'; user: string }): Promise<SyncRun> {
+  async runJob(id: string, opts: { dryRun: boolean; trigger: 'schedule' | 'manual'; user: string; revision?: string }): Promise<SyncRun> {
     const entry = this.repo.get(id);
     if (!entry) throw new Error('Unknown job');
     const problems = this.repo.problems(id);
     if (problems.length) throw new Error(`This job needs fixing before it can run: ${problems.join('; ')}`);
     if (this.running.has(id)) throw new Error('This job is already running');
+    if (opts.revision !== undefined && opts.revision !== revisionOf(entry.job, this.sites)) {
+      throw new Error('This job has changed since you confirmed it. Check it and run it again.');
+    }
     this.running.add(id);
     try {
       const run = await this.engine.run(entry.job, opts);
@@ -138,6 +147,8 @@ export class SyncService {
       ...job,
       managedBy,
       participants: participantsOf(job, this.sites),
+      changes: changedBy(job, this.sites),
+      revision: revisionOf(job, this.sites),
       running: this.running.has(job.id),
       nextRun: this.timers.get(job.id)?.next()?.toISOString() ?? null,
       problems: this.repo.problems(job.id),
@@ -166,16 +177,16 @@ export class SyncService {
     return this.view(job, 'ui');
   }
 
-  async update(id: string, input: unknown): Promise<SyncJobView> {
+  async update(id: string, input: unknown, allowed?: () => void): Promise<SyncJobView> {
     if (this.running.has(id)) throw new Error('Wait until the job has finished running');
-    const job = await this.repo.update(id, input);
+    const job = await this.repo.update(id, input, allowed);
     this.reschedule();
     return this.view(job, 'ui');
   }
 
-  async remove(id: string): Promise<void> {
+  async remove(id: string, allowed?: () => void): Promise<void> {
     if (this.running.has(id)) throw new Error('Wait until the job has finished running');
-    await this.repo.remove(id);
+    await this.repo.remove(id, allowed);
     if (this.store) await this.store.remove(`sync-state-${id}`);
     this.reschedule();
   }

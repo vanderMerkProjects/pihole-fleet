@@ -1,20 +1,29 @@
 import { useState } from 'react';
 import type { InstanceResult } from '../../shared/types.js';
 import { postJson, type Results } from '../api';
-import { ErrorBox, InstancePicker, noneSelected, requestInstances, ResultsPanel, type Selection, useBusy } from '../components';
+import { ErrorBox, ResultsPanel, useBusy } from '../components';
 import { useInstances } from '../instances';
+import { TargetPicker, useConfirmChange, useTargets } from '../targets';
 import { GravityRunner } from './Entries';
 
 export function Tools() {
   const instances = useInstances();
   const [gravity, setGravity] = useState(false);
-  const [targets, setTargets] = useState<Selection>(null);
+  const targets = useTargets();
+  const confirm = useConfirmChange();
   const [results, setResults] = useState<InstanceResult[] | null>(null);
   const { busy, error, run } = useBusy();
 
   const restart = async () => {
-    if (!window.confirm('Restart the DNS resolver on the selected instances, one at a time?')) return;
-    const r = await run(() => postJson<Results>('/api/actions/restartdns', { instances: requestInstances(targets) }));
+    const target = await confirm({
+      title: 'Restart DNS',
+      hosts: targets.names,
+      detail: 'The DNS resolver restarts on one Pi-hole at a time. The DNS cache is emptied.',
+      action: 'Restart DNS',
+      danger: true,
+    });
+    if (!target) return;
+    const r = await run(() => postJson<Results>('/api/actions/restartdns', target));
     if (r) setResults(r.results);
   };
 
@@ -51,8 +60,8 @@ export function Tools() {
         <h2>Restart DNS resolver</h2>
         <p className="muted small">Instances restart one at a time; the next waits until the previous answers again.</p>
         <div className="row gap">
-          <InstancePicker value={targets} onChange={setTargets} label="Instances" />
-          <button type="button" className="danger" onClick={() => void restart()} disabled={busy || noneSelected(targets)}>
+          <TargetPicker targets={targets} label="Instances" />
+          <button type="button" className="danger" onClick={() => void restart()} disabled={busy || targets.names.length === 0}>
             {busy ? 'Restarting…' : 'Restart'}
           </button>
         </div>

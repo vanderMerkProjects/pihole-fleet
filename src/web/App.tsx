@@ -32,6 +32,7 @@ import { System } from './pages/System';
 import { Tools } from './pages/Tools';
 import { sitesShown } from './siteChoice';
 import { AllSites, PerSite, SiteBar } from './sites';
+import { ConfirmProvider } from './targets';
 
 type Features = { companions: boolean };
 
@@ -56,7 +57,7 @@ function retryFeatures(latest: () => boolean, set: (f: Features) => void, attemp
 // involve any of them.
 const ALL_PAGES = new Set(['/sync', '/activity']);
 
-const NO_SITES: SitesView = { sites: [], unassigned: [], default: null, compareAcross: false };
+const NO_SITES: SitesView = { sites: [], unassigned: [], default: null, original: null, compareAcross: false };
 
 const NO_METHODS: MeResponse = { authenticated: false, methods: { local: false, oidc: null, cfAccess: false } };
 
@@ -135,7 +136,7 @@ export function App() {
   }, [refresh]);
 
   const fleet = useMemo<FleetView>(
-    () => ({ instances, sites: sites.sites, compareAcross: sites.compareAcross, selected: sitesShown(sites, chosen) }),
+    () => ({ instances, sites: sites.sites, original: sites.original, compareAcross: sites.compareAcross, selected: sitesShown(sites, chosen) }),
     [instances, sites, chosen]
   );
 
@@ -182,7 +183,7 @@ export function App() {
   };
 
   return (
-    <FleetContext.Provider value={fleet}>
+    <FleetContext.Provider value={fleet}><ConfirmProvider>
       <div className="shell">
         <aside className="sidebar">
           <div className="brand">
@@ -284,7 +285,7 @@ export function App() {
             <Route path="/system" element={<PerSite><System /></PerSite>} />
             <Route path="/dhcp-leases" element={<PerSite><DhcpLeases /></PerSite>} />
             <Route path="/sync" element={<Sync />} />
-            <Route path="/backups" element={<AllSites><Backups managed={Boolean(me.managed)} /></AllSites>} />
+            <Route path="/backups" element={<AllSites evenEmpty><Backups managed={Boolean(me.managed)} /></AllSites>} />
             <Route path="/tools" element={<AllSites><Tools /></AllSites>} />
             <Route path="/messages" element={<PerSite><Messages /></PerSite>} />
             <Route path="/logs" element={<AllSites><Logs /></AllSites>} />
@@ -296,6 +297,6 @@ export function App() {
           )}
         </main>
       </div>
-    </FleetContext.Provider>
+    </ConfirmProvider></FleetContext.Provider>
   );
 }

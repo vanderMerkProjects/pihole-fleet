@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { sitesShown } from '../../src/web/siteChoice.js';
+import { emptyMeansAll, sitesShown } from '../../src/web/siteChoice.js';
 
 const site = (id: string) => ({ id, name: id, instances: [`${id}-1`] });
 
@@ -15,5 +15,16 @@ describe('sites shown', () => {
     expect(sitesShown(view, ['a', 'gone'])).toEqual(['a']);
     expect(sitesShown(view, ['gone'])).toEqual(['b']);
     expect(sitesShown(view, [])).toEqual(['b']);
+  });
+});
+
+describe('an empty selection', () => {
+  const at = (...sites: (string | null)[]) => sites.map((s) => ({ site: s }));
+  it('means every instance only while the original site holds them all', () => {
+    expect(emptyMeansAll({ sites: [site('a')], original: 'a', instances: at('a', 'a') })).toBe(true);
+    // The original site is empty, gone, or doesn't have every instance.
+    expect(emptyMeansAll({ sites: [site('a'), site('b')], original: 'a', instances: at('b', 'b') })).toBe(false);
+    expect(emptyMeansAll({ sites: [site('b')], original: null, instances: at('b') })).toBe(false);
+    expect(emptyMeansAll({ sites: [site('a')], original: 'a', instances: at('a', null) })).toBe(false);
   });
 });

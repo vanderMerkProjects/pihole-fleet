@@ -3,9 +3,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { parse } from 'yaml';
+import type { SyncJob } from '../../src/shared/types.js';
 import { Sites } from '../../src/server/sites.js';
 import { Store } from '../../src/server/store.js';
-import { JobRepository, jobInputSchema } from '../../src/server/sync/jobs.js';
+import { changedBy, JobRepository, jobInputSchema, revisionOf, settingsSourceOf } from '../../src/server/sync/jobs.js';
 import { SyncService } from '../../src/server/sync/service.js';
 
 describe('sync job schema', () => {
@@ -109,6 +110,58 @@ describe('job validation', () => {
     expect(saved.map((j) => j.id)).toEqual(['job-renamed', 'job-garbage']);
     await repo.update('job-renamed', { name: 'renamed', mode: 'one-way', source: 'a' });
     expect(repo.problems('job-renamed')).toEqual([]);
+  });
+});
+
+describe('what a job changes', () => {
+  const { sites } = Sites.resolve({ list: [], assigned: new Map() }, undefined, ['a', 'b']);
+  const job = (extra: object) => ({ id: 'j', ...jobInputSchema.parse({ name: 'j', mode: 'one-way', source: 'a', gravity: 'never', ...extra }) }) as SyncJob;
+  const settings = { enabled: true, source: 'b', include: ['dns.upstreams'] };
+
+  it('counts the source when gravity or settings reach it', () => {
+    expect(changedBy(job({}), sites)).toEqual(['b']);
+    expect(changedBy(job({ gravity: 'always' }), sites)).toEqual(['a', 'b']);
+    expect(changedBy(job({ settings }), sites)).toEqual(['a', 'b']);
+    expect(changedBy(job({ settings, instances: ['b'] }), sites)).toEqual(['b']);
+    expect(changedBy(job({ mode: 'two-way' }), sites)).toEqual(['a', 'b']);
+  });
+
+  it('ignores the settings part of a teleporter job', () => {
+    expect(settingsSourceOf(job({ mode: 'teleporter', settings }))).toBe(null);
+    expect(settingsSourceOf(job({ settings }))).toBe('b');
+  });
+
+  it('has a revision that changes with the job and with its instances', () => {
+    const more = Sites.resolve({ list: [], assigned: new Map() }, undefined, ['a', 'b', 'c']).sites;
+    expect(revisionOf(job({}), sites)).toBe(revisionOf(job({}), sites));
+    expect(revisionOf(job({ instances: ['b'] }), sites)).not.toBe(revisionOf(job({}), sites));
+    expect(revisionOf(job({}), more)).not.toBe(revisionOf(job({}), sites));
+  });
+
+  it('checks who may change a job against the job as it is by then', async () => {
+    const repo = new JobRepository([], ['a', 'b'], await Store.open(mkdtempSync(join(tmpdir(), 'allowed-'))));
+    const { id } = await repo.create({ name: 'x', mode: 'one-way', source: 'a' });
+    const allowed = () => {
+      if (repo.get(id)?.job.source !== 'a') throw new Error('Unknown job');
+    };
+    const moved = repo.update(id, { name: 'moved', mode: 'one-way', source: 'b' });
+    const edit = repo.update(id, { name: 'edit', mode: 'one-way', source: 'a' }, allowed);
+    const remove = repo.remove(id, allowed);
+    await moved;
+    await expect(edit).rejects.toThrow('Unknown job');
+    await expect(remove).rejects.toThrow('Unknown job');
+    expect(repo.get(id)?.job.name).toBe('moved');
+  });
+
+  it('refuses a save that was waiting when another repository took over', async () => {
+    const repo = new JobRepository([], ['a', 'b'], await Store.open(mkdtempSync(join(tmpdir(), 'closed-'))));
+    const swap = repo.change(async () => {
+      await Promise.resolve();
+      repo.close();
+    });
+    const late = repo.create({ name: 'late', mode: 'two-way' });
+    await swap;
+    await expect(late).rejects.toThrow(/just changed/);
   });
 });
 

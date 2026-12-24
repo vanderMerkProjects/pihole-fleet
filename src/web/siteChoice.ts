@@ -9,3 +9,10 @@ export function sitesShown(view: Pick<SitesView, 'sites' | 'default'>, chosen: s
   const fallback = ids.find((id) => id === view.default) ?? ids.at(0);
   return fallback === undefined ? [] : [fallback];
 }
+
+// Whether an empty stored selection stands for every instance, as the server
+// decides it (Sites.limited): only while the original site is the only one and
+// holds them all. Sites without instances count too.
+export function emptyMeansAll(view: Pick<SitesView, 'sites' | 'original'> & { instances: { site: string | null }[] }): boolean {
+  return view.sites.length === 1 && view.sites[0]?.id === view.original && view.instances.every((i) => i.site !== null);
+}

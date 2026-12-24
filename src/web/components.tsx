@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import type { InstanceResult, SyncSchedule } from '../shared/types.js';
 import { ApiError } from './api';
 import { useInstances } from './instances';
+import { HostChecks } from './targets';
 
 export function ResultsPanel({
   title,
@@ -83,12 +84,10 @@ export function InstanceErrors({ errors }: { errors: Record<string, string> }) {
   );
 }
 
-// Instance selection: null = every instance shown (the default), otherwise
+// Instance selection in stored settings and jobs: null = every instance shown (the default), otherwise
 // exactly the listed instances — an empty list means none, never "all".
 export type Selection = string[] | null;
 
-// For API requests: omit `instances` for "all", send the explicit list otherwise.
-export const requestInstances = (sel: Selection): string[] | undefined => sel ?? undefined;
 export const noneSelected = (sel: Selection): boolean => sel !== null && sel.length === 0;
 
 export function InstancePicker({
@@ -106,27 +105,13 @@ export function InstancePicker({
   const visible = instances.map((i) => i.name);
   // Only instances shown here count, so a hidden one can't sneak in.
   const selected = value === null ? visible : value.filter((n) => visible.includes(n));
-  const toggle = (name: string) => {
-    const next = selected.includes(name) ? selected.filter((n) => n !== name) : [...selected, name];
-    onChange(next.length === visible.length ? null : next);
-  };
   return (
-    <fieldset className="picker">
-      <legend>{label}</legend>
-      {instances.map((i) => (
-        <label key={i.name}>
-          <input
-            type="checkbox"
-            checked={selected.includes(i.name)}
-            onChange={() => {
-              toggle(i.name);
-            }}
-          />
-          {i.name}
-        </label>
-      ))}
-      {selected.length === 0 && <span className="warn-text small">Select at least one instance.</span>}
-    </fieldset>
+    <HostChecks
+      instances={instances}
+      selected={selected}
+      onChange={(next) => { onChange(next.length === visible.length ? null : next); }}
+      label={label}
+    />
   );
 }
 
