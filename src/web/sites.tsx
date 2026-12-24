@@ -80,9 +80,18 @@ function Scope({ ids, children }: { ids: string[]; children: ReactNode }) {
   return <ScopeContext.Provider value={scope}>{children}</ScopeContext.Provider>;
 }
 
-// One page for all chosen sites together.
-export function AllSites({ children }: { children: ReactNode }) {
-  const { selected } = useFleet();
+const NoPiholes = ({ names }: { names: string[] }) => (
+  <div className="card muted">
+    {names.join(', ')} {names.length === 1 ? 'has' : 'have'} no Pi-holes yet.
+  </div>
+);
+
+// One page for all chosen sites together. `evenEmpty`: a page that also has
+// something to show while none of them has a Pi-hole.
+export function AllSites({ children, evenEmpty = false }: { children: ReactNode; evenEmpty?: boolean }) {
+  const { sites, selected } = useFleet();
+  const shown = sites.filter((s) => selected.includes(s.id));
+  if (!evenEmpty && shown.length > 0 && shown.every((s) => s.instances.length === 0)) return <NoPiholes names={shown.map((s) => s.name)} />;
   return <Scope key={selected.join(',')} ids={selected}>{children}</Scope>;
 }
 
@@ -99,7 +108,7 @@ export function PerSite({ children, compares = false }: { children: ReactNode; c
       {s.instances.length > 0 ? (
         <Scope ids={[s.id]}>{children}</Scope>
       ) : (
-        <div className="card muted">{s.name} has no Pi-holes yet.</div>
+        <NoPiholes names={[s.name]} />
       )}
     </section>
   ));

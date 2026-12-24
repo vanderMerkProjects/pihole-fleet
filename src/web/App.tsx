@@ -285,7 +285,7 @@ export function App() {
             <Route path="/system" element={<PerSite><System /></PerSite>} />
             <Route path="/dhcp-leases" element={<PerSite><DhcpLeases /></PerSite>} />
             <Route path="/sync" element={<Sync />} />
-            <Route path="/backups" element={<AllSites><Backups managed={Boolean(me.managed)} /></AllSites>} />
+            <Route path="/backups" element={<AllSites evenEmpty><Backups managed={Boolean(me.managed)} /></AllSites>} />
             <Route path="/tools" element={<AllSites><Tools /></AllSites>} />
             <Route path="/messages" element={<PerSite><Messages /></PerSite>} />
             <Route path="/logs" element={<AllSites><Logs /></AllSites>} />
