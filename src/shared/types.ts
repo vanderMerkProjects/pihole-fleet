@@ -608,6 +608,12 @@ export interface SetupInput {
 
 export const SYNC_RESOURCES = ['groups', 'domains', 'lists', 'clients', 'dnsHosts', 'dnsCnames'] as const;
 export type SyncResource = (typeof SYNC_RESOURCES)[number];
+// Settings that are resources of their own (with filters, deletion handling
+// and limits): a job's settings part never copies them.
+export const RESOURCE_SETTINGS = [
+  { path: 'dns.hosts', resource: 'dnsHosts' },
+  { path: 'dns.cnameRecords', resource: 'dnsCnames' },
+] as const satisfies readonly { path: string; resource: SyncResource }[];
 
 export const TELEPORTER_GRAVITY_TABLES = [
   'group',

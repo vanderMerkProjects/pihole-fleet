@@ -21,6 +21,7 @@ import {
 import type { Store } from '../store.js';
 import type { BackupService } from '../backups/service.js';
 import {
+  RESOURCE_SETTINGS,
   SYNC_RESOURCES,
   type InstanceResult,
   type SyncJob,
@@ -75,7 +76,7 @@ const MAX_SAMPLES = 8;
 
 // Local DNS and CNAME records are resources of their own (with filters,
 // deletion handling and limits); settings sync never writes them wholesale.
-const NEVER_SYNCED_SETTINGS = new Set(['dns.hosts', 'dns.cnameRecords']);
+const NEVER_SYNCED_SETTINGS = new Set<string>(RESOURCE_SETTINGS.map((s) => s.path));
 
 export interface EngineDeps {
   cfg: AppConfig;
