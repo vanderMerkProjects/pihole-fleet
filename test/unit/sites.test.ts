@@ -69,7 +69,7 @@ describe('sites', () => {
     // A site that is named but missing never falls back to the only one.
     const lone = resolve({ list: [], assigned: { a1: 'gone' } }, ['a1']).sites;
     expect(lone.of('a1')).toBeNull();
-    expect(lone.limited).toBe(true);
+    expect([lone.several, lone.limited]).toEqual([true, true]);
     expect(lone.implied()).toEqual([]);
   });
 
@@ -399,6 +399,30 @@ api: { tokens: [{ name: t, scopes: [read, blocking], sites: [site-a], sha256: "$
       body: '{"blocking":false}',
     });
     expect([res.status, await res.text()]).toEqual([400, expect.stringMatching(/no instances/)]);
+    s.server.close();
+    await r.stop();
+  });
+
+  it('changes a lone instance without a site only when it is named', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'pf-sites-lone-'));
+    const file = join(dir, 'config.yml');
+    const { token, sha256 } = newToken();
+    writeFileSync(file, `sites: { list: [{ id: site-a }] }
+instances: [{ name: b1, url: "http://127.0.0.1:1", password: x, site: site-b }]
+api: { tokens: [{ name: t, scopes: [blocking], sites: all, sha256: "${sha256}" }] }
+`);
+    const r = await Runtime.start(loadConfig({ CONFIG_FILE: file, AUTH_DISABLED: 'true', DATA_DIR: dir }), { log: () => undefined });
+    const s = await listen(r.handle);
+    const block = async (target: object) =>
+      (
+        await fetch(`${s.url}/api/v1/blocking`, {
+          method: 'POST',
+          headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+          body: JSON.stringify({ blocking: false, ...target }),
+        })
+      ).status;
+    expect(await block({})).toBe(400);
+    expect(await block({ instances: ['b1'] })).toBe(200);
     s.server.close();
     await r.stop();
   });

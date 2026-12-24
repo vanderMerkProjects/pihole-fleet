@@ -146,9 +146,10 @@ export class Sites {
     };
   }
 
-  // Whether requests must say where a change goes.
+  // Whether requests must say where a change goes: also for an instance in no
+  // site, even when it is the only one.
   get several(): boolean {
-    return this.list.length > 1 || this.groups().length > 1;
+    return this.list.length > 1 || [...this.byInstance.values()].includes(null);
   }
 
   // The site of an instance; null while it has none.
@@ -165,7 +166,7 @@ export class Sites {
   // Whether what names no site must be held to the original one: there are
   // several, the only one left is another, or an instance is in none.
   get limited(): boolean {
-    return this.several || [...this.byInstance.values()].includes(null) || !this.list.some((s) => s.id === this.originalId);
+    return this.several || !this.list.some((s) => s.id === this.originalId);
   }
 
   // What an empty selection stands for: every instance while there is only
