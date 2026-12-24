@@ -431,7 +431,7 @@ export function entriesRouter(ctx: Ctx, registry: ApiRegistry): Router {
         stats.deleted = toDelete.length;
         return stats;
       }, targets);
-      ctx.audit.record(userOf(req), `${a.path}.sync`, `from ${body.source}: ${summarize(body.keys)}`, results);
+      ctx.audit.record(userOf(req), `${a.path}.sync`, `from ${body.source}: ${summarize(body.keys)}`, results, [body.source]);
       res.json({ results });
     }));
   }

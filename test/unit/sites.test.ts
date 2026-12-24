@@ -8,6 +8,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { ApiScope, ApiTokenCreated, ApiTokenSettingsView } from '../../src/shared/api.js';
 import type { AuditEntry, BackupSettingsView, InstanceView, MeResponse, SiteSettingsView, SitesView, SyncJobView, SyncOverview, SyncRun } from '../../src/shared/types.js';
 import { newToken } from '../../src/server/api/tokens.js';
+import { AuditLog } from '../../src/server/audit.js';
 import { loadConfig } from '../../src/server/config.js';
 import { buildMatrix, buildSettingsRows, flattenDetailedConfig } from '../../src/server/fleet/diff.js';
 import { Runtime } from '../../src/server/runtime.js';
@@ -66,7 +67,10 @@ describe('sites', () => {
     expect(sites.spans(['new', 'other'])).toBe(true);
     expect(sites.implied()).not.toContain('new');
     // A site that is named but missing never falls back to the only one.
-    expect(resolve({ list: [], assigned: { a1: 'gone' } }).sites.of('a1')).toBeNull();
+    const lone = resolve({ list: [], assigned: { a1: 'gone' } }, ['a1']).sites;
+    expect(lone.of('a1')).toBeNull();
+    expect(lone.limited).toBe(true);
+    expect(lone.implied()).toEqual([]);
   });
 
   it('lets the config file win, and refuses duplicates in it', () => {
@@ -83,6 +87,15 @@ describe('sites', () => {
     expect(newSiteId('Café du Nord!', [])).toBe('cafe-du-nord');
     expect(newSiteId('Site B', ['site-b'])).toBe('site-b-2');
     expect(newSiteId('日本', [])).toBe('site');
+  });
+});
+
+describe('activity', () => {
+  it('names the source of a copy, unless it was changed too', () => {
+    const log = new AuditLog();
+    log.record('u', 'sync', '', [{ instance: 'b1', ok: true, data: null }], ['a1', 'b1']);
+    log.record('u', 'sync', '', [{ instance: 'b1', ok: true, data: null }], ['b1']);
+    expect(log.list().map((e) => e.sources)).toEqual([undefined, ['a1']]);
   });
 });
 

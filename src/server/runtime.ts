@@ -70,6 +70,7 @@ import {
 } from './config.js';
 import { PiholeClient } from './pihole/client.js';
 import { validateCron } from './schedule.js';
+import type { SyncService } from './sync/service.js';
 import { duplicate, newSiteId, type StoredSites } from './sites.js';
 import { own, setOwn } from '../shared/safe.js';
 import { Store } from './store.js';
@@ -725,8 +726,7 @@ export class Runtime implements AdminApi {
 
   // A job that lists no instances writes to all of its source's site: moving
   // the source would point it at another site's Pi-holes.
-  private async assertNoImpliedJob(instance: string): Promise<void> {
-    const service = await this.built?.sync.ready;
+  private assertNoImpliedJob(service: SyncService | undefined, instance: string): void {
     const job = service?.overview().jobs.find((j) => j.mode !== 'two-way' && j.source === instance && !j.instances.length);
     if (job) {
       throw new AdminError(409, `The sync job "${job.name}" copies from "${instance}" to all instances of its site. Choose that job's instances first`);
@@ -737,9 +737,11 @@ export class Runtime implements AdminApi {
     if (this.envCfg.sitesBase.assigned.has(instance)) {
       throw new AdminError(409, `The site of "${instance}" is set in the config file; change it there`);
     }
-    if (this.merged.cfg.sites.of(instance) !== site) await this.assertNoImpliedJob(instance);
+    const service = await this.built?.sync.ready;
     await this.changeSites(
       (sites) => {
+        // Checked here, once earlier changes are done.
+        if (this.merged.cfg.sites.of(instance) !== site) this.assertNoImpliedJob(service, instance);
         if (!this.merged.sources.instances.has(instance)) throw new AdminError(404, `Unknown instance "${instance}"`);
         setOwn(sites.assigned, instance, this.knownSite(site));
       },

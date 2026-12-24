@@ -472,6 +472,8 @@ export interface AuditEntry {
   action: string;
   detail: string;
   results: { instance: string; ok: boolean; error?: string }[];
+  // Instances the change copied from, when they were not changed themselves.
+  sources?: string[];
 }
 
 export interface MeResponse {
