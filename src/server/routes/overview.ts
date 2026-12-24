@@ -342,7 +342,7 @@ export function overviewRouter(ctx: Ctx, registry: ApiRegistry): Router {
     // A limited token sees what happened on its own instances only; changes
     // to the app itself, and those that also reached another site, stay out.
     const all = ctx.audit.list();
-    res.json(isLimited(ctx, req) ? all.filter((e) => e.results.length > 0 && allVisible(ctx, req, e.results.map((x) => x.instance))) : all);
+    res.json(isLimited(ctx, req) ? all.filter((e) => e.results.length > 0 && allVisible(ctx, req, [...e.results.map((x) => x.instance), ...(e.sources ?? [])])) : all);
   });
 
   return r;

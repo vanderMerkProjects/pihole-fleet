@@ -237,7 +237,7 @@ export function dnsRouter(ctx: Ctx, registry: ApiRegistry): Router {
         return;
       }
       const results = await ctx.fleet.runSequential((c) => applyRecords(c, kind, source, missingKeys), targets, ROLLING);
-      ctx.audit.record(userOf(req), `dns.${kind}.sync`, `from ${body.source}: ${body.keys.slice(0, 3).join(', ')}`, results);
+      ctx.audit.record(userOf(req), `dns.${kind}.sync`, `from ${body.source}: ${body.keys.slice(0, 3).join(', ')}`, results, [body.source]);
       res.json({ results });
     }));
   }
