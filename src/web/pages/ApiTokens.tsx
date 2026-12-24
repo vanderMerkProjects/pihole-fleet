@@ -54,6 +54,9 @@ export function ApiTokens() {
   };
 
   const several = sites !== null && sites.sites.length > 1;
+  // A token that names no site belongs to the original one: when that is gone,
+  // the choice is needed for the one site that is left too.
+  const choose = sites !== null && (several || !sites.sites.some((s) => s.id === sites.original));
   const siteText = (t: ApiTokenView) => {
     if (t.sites === 'all') return 'all';
     // A token that names no site belongs to the original one.
@@ -85,7 +88,7 @@ export function ApiTokens() {
               <tr>
                 <th>Name</th>
                 <th>Scopes</th>
-                {several && <th>Sites</th>}
+                {choose && <th>Sites</th>}
                 <th>Created</th>
                 <th>Expires</th>
                 <th>Last used</th>
@@ -106,7 +109,7 @@ export function ApiTokens() {
                       </span>
                     ))}
                   </td>
-                  {several && <td>{siteText(t)}</td>}
+                  {choose && <td>{siteText(t)}</td>}
                   <td className="nowrap" title={t.createdBy ? `by ${t.createdBy}` : undefined}>
                     {day(t.created)}
                   </td>
@@ -136,7 +139,7 @@ export function ApiTokens() {
       </p>
       {adding && (
         <TokenForm
-          sites={several ? sites.sites : null}
+          sites={choose ? sites.sites : null}
           names={view?.tokens.map((t) => t.name.toLowerCase()) ?? []}
           onClose={() => { setAdding(false); }}
           onCreated={(c) => {
