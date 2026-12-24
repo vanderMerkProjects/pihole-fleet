@@ -6,9 +6,6 @@ import { useSiteGet } from '../instances';
 import { latestOnly } from '../latest';
 import { useConfirmChange } from '../targets';
 
-// Rendered as text, so React escapes it, also when only the HTML version exists.
-const MessageText = ({ m }: { m: DiagnosisMessage }) => <>{m.plain || m.html}</>;
-
 // Pi-hole's diagnosis messages (its Tools → Pi-hole diagnosis page) for every
 // instance. Messages are shown as Pi-hole's plain text; its HTML version is
 // never rendered as markup.
@@ -34,7 +31,7 @@ export function Messages() {
   }, [load]);
 
   const dismiss = async (m: DiagnosisMessage) => {
-    const target = await confirm({ title: `Dismiss a ${m.type} message`, hosts: [m.instance], detail: <MessageText m={m} />, action: 'Dismiss' });
+    const target = await confirm({ title: `Dismiss a ${m.type} message`, hosts: [m.instance], detail: m.plain, action: 'Dismiss' });
     if (!target) return;
     const r = await run(() => postJson<Results>('/api/messages/dismiss', { instance: m.instance, id: m.id }));
     if (!r) return;
@@ -77,7 +74,7 @@ export function Messages() {
                   <td className="nowrap">{m.timestamp ? new Date(m.timestamp * 1000).toLocaleString() : '—'}</td>
                   <td>{m.instance}</td>
                   <td className="mono">{m.type}</td>
-                  <td className="wrap-words"><MessageText m={m} /></td>
+                  <td className="wrap-words">{m.plain || m.html}</td>
                   <td>
                     <button type="button" onClick={() => void dismiss(m)} disabled={busy}>
                       Dismiss
