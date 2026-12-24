@@ -38,7 +38,8 @@ more than one site, or from one site to another, stands out in that question.
 
 What you set up while there was one site keeps covering that site only: jobs and backup selections for "all"
 instances, and existing API tokens. Choosing another default site doesn't change that. When that
-site is gone, they cover nothing until you choose a default site again.
+site is gone, they cover nothing until you choose a default site again. If the config
+file sets `default` or `original`, set `original` there to an existing site instead.
 
 A stored backup belongs to the Pi-hole it was made of: move that Pi-hole to another site, and its query log and
 backups go with it. Backups are recognized by the Pi-hole's name, so another Pi-hole added later under the same

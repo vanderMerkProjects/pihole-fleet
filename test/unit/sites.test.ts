@@ -54,7 +54,10 @@ describe('sites', () => {
     // With the original site gone, nothing falls to another site.
     const gone = resolve({ ...two, original: 'old' });
     expect(gone.sites.implied()).toEqual([]);
-    expect(gone.warnings.join()).toMatch(/"old" no longer exists/);
+    expect(gone.warnings.join()).toMatch(/"old" no longer exists.*Choose a default site/);
+    for (const set of [{ original: 'old' }, { default: 'site-a' }]) {
+      expect(resolve({ ...two, original: 'old' }, names, { ...noFile, ...set }).warnings.join()).toMatch(/Set `original` in the config file/);
+    }
     const other = resolve({ list: [{ id: 'site-b', name: 'Site B' }], original: 'site-a', assigned: {} });
     expect(other.sites.several).toBe(false);
     expect(other.sites.implied()).toEqual([]);
