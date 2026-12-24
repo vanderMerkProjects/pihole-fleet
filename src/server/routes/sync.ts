@@ -36,8 +36,9 @@ export function syncRouter(ctx: Ctx, sync: SyncModule, registry: ApiRegistry): R
   // A run shows what the job involved then, which may be more than it does now.
   const maySee = (req: Request, run: SyncRun): boolean =>
     !isLimited(ctx, req) || (run.instances !== undefined && allVisible(ctx, req, run.instances));
-  const shown = (req: Request, job: SyncJobView): SyncJobView =>
-    job.lastRun && !maySee(req, job.lastRun) ? { ...job, lastRun: null } : job;
+  const hideRun = (req: Request, job: SyncJobView): void => {
+    if (job.lastRun && !maySee(req, job.lastRun)) job.lastRun = null;
+  };
   const assertJob = (req: Request, service: SyncService, id: string) => {
     if (!mayUse(req, service, id)) throw new Error('Unknown job');
   };
@@ -50,8 +51,14 @@ export function syncRouter(ctx: Ctx, sync: SyncModule, registry: ApiRegistry): R
   api.get('/sync', { scope: 'read', summary: 'Sync jobs with their state and last runs' }, wrap(async (req, res) => {
     const service = await sync.ready;
     const all = service.overview();
+    if (!isLimited(ctx, req)) {
+      res.json(all);
+      return;
+    }
+    const jobs = all.jobs.filter((j) => mayUse(req, service, j.id));
+    for (const j of jobs) hideRun(req, j);
     // Configuration errors name jobs and instances of any site.
-    res.json(isLimited(ctx, req) ? { ...all, configErrors: [], jobs: all.jobs.filter((j) => mayUse(req, service, j.id)).map((j) => shown(req, j)) } : all);
+    res.json({ ...all, configErrors: [], jobs });
   }));
 
   api.get('/sync/runs', { scope: 'read', summary: 'Run history', query: [{ name: 'job', description: 'Only runs of this job id.' }] }, wrap(async (req, res) => {
@@ -79,7 +86,8 @@ export function syncRouter(ctx: Ctx, sync: SyncModule, registry: ApiRegistry): R
       assertInput(req);
       const job = await service.update(String(req.params.id), req.body);
       ctx.audit.record(userOf(req), 'sync.job.update', job.name, []);
-      res.json(shown(req, job));
+      hideRun(req, job);
+      res.json(job);
     } catch (err) {
       fail(res, err);
     }
