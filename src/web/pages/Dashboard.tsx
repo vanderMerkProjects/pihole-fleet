@@ -2,9 +2,10 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import type { ClientActivity, CombinedStats, CountItem, HistoryPoint, InstanceResult, InstanceStatus } from '../../shared/types.js';
 import { own } from '../../shared/safe.js';
-import { getJson, postJson, type Results } from '../api';
+import { postJson, type Results } from '../api';
 import { assignSlots } from '../chartColours';
 import { ErrorBox, fmt, InstanceErrors, ResultsPanel, timeAgo, useBusy } from '../components';
+import { useSiteGet } from '../instances';
 
 const RANGES = [
   ['24h', 'Last 24 hours'],
@@ -28,16 +29,17 @@ export function Dashboard() {
   // Each load gets a sequence number; a response from an older load (e.g. a
   // slow 90-day request after switching to 24 h) is dropped.
   const latest = useRef(0);
+  const get = useSiteGet();
   const load = useCallback(async () => {
     const seq = ++latest.current;
     const [s, st] = await Promise.all([
-      getJson<CombinedStats>(`/api/stats?range=${range}`),
-      getJson<InstanceStatus[]>('/api/status'),
+      get<CombinedStats>(`/api/stats?range=${range}`),
+      get<InstanceStatus[]>('/api/status'),
     ]);
     if (seq !== latest.current) return;
     setLoaded({ range, stats: s });
     setStatus(st);
-  }, [range]);
+  }, [get, range]);
 
   useEffect(() => {
     void run(load);

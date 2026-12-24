@@ -1,9 +1,9 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { NavLink, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
-import type { MeResponse } from '../shared/types.js';
+import type { MeResponse, SitesView } from '../shared/types.js';
 import { fetchMe, getJson, postJson } from './api';
 import { Logo } from './components';
-import { type Instance, InstancesContext } from './instances';
+import { FleetContext, type FleetView, type Instance } from './instances';
 import { latestOnly } from './latest';
 import { Activity } from './pages/Activity';
 import { ApiDocs } from './pages/ApiDocs';
@@ -30,6 +30,8 @@ import { SignIn } from './pages/SignIn';
 import { Sync } from './pages/Sync';
 import { System } from './pages/System';
 import { Tools } from './pages/Tools';
+import { sitesShown } from './siteChoice';
+import { AllSites, PerSite, SiteBar } from './sites';
 
 type Features = { companions: boolean };
 
@@ -50,11 +52,20 @@ function retryFeatures(latest: () => boolean, set: (f: Features) => void, attemp
   }, 5000 * attempt);
 }
 
+// Pages that are not about the chosen sites: a sync job or an activity can
+// involve any of them.
+const ALL_PAGES = new Set(['/sync', '/activity']);
+
+const NO_SITES: SitesView = { sites: [], unassigned: [], default: null, compareAcross: false };
+
 const NO_METHODS: MeResponse = { authenticated: false, methods: { local: false, oidc: null, cfAccess: false } };
 
 export function App() {
   const [me, setMe] = useState<MeResponse | null>(null);
   const [instances, setInstances] = useState<Instance[]>([]);
+  const [sites, setSites] = useState<SitesView>(NO_SITES);
+  // The sites to show, not kept between visits: each starts at the default site.
+  const [chosen, setChosen] = useState<string[] | null>(null);
   const [inventoryError, setInventoryError] = useState<string | null>(null);
   // Fleet pages only render once the instance list has loaded: without it,
   // an action with the default selection would mean "all instances" while
@@ -74,12 +85,14 @@ export function App() {
   const loadInventory = useCallback(async () => {
     const latest = startInventory();
     try {
-      const [list, features] = await Promise.all([
+      const [list, siteList, features] = await Promise.all([
         getJson<Instance[]>('/api/instances'),
+        getJson<SitesView>('/api/sites'),
         getJson<Features>('/api/features').catch(() => null),
       ]);
       if (!latest()) return;
       setInstances(list);
+      setSites(siteList);
       if (features) setHasCompanions(features.companions);
       else retryFeatures(latest, (f) => { setHasCompanions(f.companions); });
       setInventoryError(null);
@@ -100,6 +113,8 @@ export function App() {
       sessionRef.current = session;
       startInventory(); // invalidates requests from the previous session
       setInstances([]);
+      setSites(NO_SITES);
+      setChosen(null);
       setHasCompanions(false);
       setInventoryLoaded(false);
       setInventoryError(null);
@@ -118,6 +133,11 @@ export function App() {
     window.addEventListener('pf:unauthorized', onUnauthorized);
     return () => { window.removeEventListener('pf:unauthorized', onUnauthorized); };
   }, [refresh]);
+
+  const fleet = useMemo<FleetView>(
+    () => ({ instances, sites: sites.sites, compareAcross: sites.compareAcross, selected: sitesShown(sites, chosen) }),
+    [instances, sites, chosen]
+  );
 
   if (!me) return <div className="splash">Loading…</div>;
 
@@ -162,7 +182,7 @@ export function App() {
   };
 
   return (
-    <InstancesContext.Provider value={instances}>
+    <FleetContext.Provider value={fleet}>
       <div className="shell">
         <aside className="sidebar">
           <div className="brand">
@@ -224,6 +244,9 @@ export function App() {
               </button>
             </div>
           )}
+          {inventoryLoaded && instances.length > 0 && !adminPage && !ALL_PAGES.has(location.pathname) && (
+            <SiteBar onSelect={setChosen} managed={Boolean(me.managed)} />
+          )}
           {!inventoryLoaded && !inventoryError && <div className="muted">Loading instances…</div>}
           {inventoryLoaded && instances.length === 0 && !adminPage && (
             <div className="card">
@@ -247,32 +270,32 @@ export function App() {
           )}
           {inventoryLoaded && instances.length > 0 && !adminPage && (
           <Routes>
-            <Route path="/" element={<Dashboard />} />
-            <Route path="/queries" element={<QueryLog />} />
-            <Route path="/companions" element={<Companions />} />
+            <Route path="/" element={<PerSite><Dashboard /></PerSite>} />
+            <Route path="/queries" element={<AllSites><QueryLog /></AllSites>} />
+            <Route path="/companions" element={<AllSites><Companions /></AllSites>} />
             {/* Keyed by kind so filters and selection reset when switching pages. */}
-            <Route path="/domains" element={<EntriesPage key="domains" kind="domains" />} />
-            <Route path="/lists" element={<EntriesPage key="lists" kind="lists" />} />
-            <Route path="/groups" element={<EntriesPage key="groups" kind="groups" />} />
-            <Route path="/clients" element={<EntriesPage key="clients" kind="clients" />} />
-            <Route path="/dns" element={<DnsRecords />} />
-            <Route path="/search" element={<SearchLists />} />
-            <Route path="/settings/*" element={<Settings />} />
-            <Route path="/system" element={<System />} />
-            <Route path="/dhcp-leases" element={<DhcpLeases />} />
+            <Route path="/domains" element={<PerSite key="domains" compares><EntriesPage key="domains" kind="domains" /></PerSite>} />
+            <Route path="/lists" element={<PerSite key="lists" compares><EntriesPage key="lists" kind="lists" /></PerSite>} />
+            <Route path="/groups" element={<PerSite key="groups" compares><EntriesPage key="groups" kind="groups" /></PerSite>} />
+            <Route path="/clients" element={<PerSite key="clients" compares><EntriesPage key="clients" kind="clients" /></PerSite>} />
+            <Route path="/dns" element={<PerSite compares><DnsRecords /></PerSite>} />
+            <Route path="/search" element={<PerSite><SearchLists /></PerSite>} />
+            <Route path="/settings/*" element={<PerSite compares><Settings /></PerSite>} />
+            <Route path="/system" element={<PerSite><System /></PerSite>} />
+            <Route path="/dhcp-leases" element={<PerSite><DhcpLeases /></PerSite>} />
             <Route path="/sync" element={<Sync />} />
-            <Route path="/backups" element={<Backups managed={Boolean(me.managed)} />} />
-            <Route path="/tools" element={<Tools />} />
-            <Route path="/messages" element={<Messages />} />
-            <Route path="/logs" element={<Logs />} />
-            <Route path="/network" element={<Network />} />
-            <Route path="/interfaces" element={<Interfaces />} />
+            <Route path="/backups" element={<AllSites><Backups managed={Boolean(me.managed)} /></AllSites>} />
+            <Route path="/tools" element={<AllSites><Tools /></AllSites>} />
+            <Route path="/messages" element={<PerSite><Messages /></PerSite>} />
+            <Route path="/logs" element={<AllSites><Logs /></AllSites>} />
+            <Route path="/network" element={<PerSite><Network /></PerSite>} />
+            <Route path="/interfaces" element={<PerSite><Interfaces /></PerSite>} />
             <Route path="/activity" element={<Activity />} />
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>
           )}
         </main>
       </div>
-    </InstancesContext.Provider>
+    </FleetContext.Provider>
   );
 }

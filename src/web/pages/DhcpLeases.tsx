@@ -2,8 +2,9 @@ import { useCallback, useEffect, useState } from 'react';
 import type { DhcpLeases as DhcpLeasesData, FleetDhcpLease } from '../../shared/system.js';
 import { own } from '../../shared/safe.js';
 import type { InstanceResult } from '../../shared/types.js';
-import { getJson, postJson, type Results } from '../api';
+import { postJson, type Results } from '../api';
 import { ErrorBox, InstanceErrors, ResultsPanel, useBusy } from '../components';
+import { useSiteGet } from '../instances';
 import { latestOnly } from '../latest';
 
 // Pi-hole's "Currently active DHCP leases" (Settings → DHCP) for every
@@ -24,14 +25,15 @@ export function DhcpLeases() {
   const [failed, setFailed] = useState<InstanceResult[] | null>(null);
   const { busy, error, run } = useBusy();
   const [startLoad] = useState(latestOnly);
+  const get = useSiteGet();
   const load = useCallback(
     () =>
       run(async () => {
         const latest = startLoad();
-        const d = await getJson<DhcpLeasesData>('/api/dhcp/leases');
+        const d = await get<DhcpLeasesData>('/api/dhcp/leases');
         if (latest()) setData(d);
       }),
-    [run, startLoad]
+    [get, run, startLoad]
   );
 
   useEffect(() => {

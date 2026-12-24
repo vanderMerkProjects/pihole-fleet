@@ -31,6 +31,7 @@ function size(bytes: number): string {
 
 // `managed`: settings can be changed in the app (Backup settings page).
 export function Backups({ managed }: { managed: boolean }) {
+  const instances = useInstances();
   const [overview, setOverview] = useState<BackupsOverview | null>(null);
   const [filter, setFilter] = useState('');
   const [lastRun, setLastRun] = useState<BackupRun | null>(null);
@@ -54,10 +55,12 @@ export function Backups({ managed }: { managed: boolean }) {
 
   const shown = useMemo(() => {
     const q = filter.trim().toLowerCase();
+    // Backups of an instance that is no longer here have no site: always shown.
+    const names = new Set(instances.map((i) => i.name));
     return (overview?.backups ?? []).filter(
-      (b) => !q || [b.instance ?? b.instanceSlug, b.reason, b.destination].some((v) => v.toLowerCase().includes(q))
+      (b) => (b.instance === null || names.has(b.instance)) && (!q || [b.instance ?? b.instanceSlug, b.reason, b.destination].some((v) => v.toLowerCase().includes(q)))
     );
-  }, [overview, filter]);
+  }, [overview, instances, filter]);
 
   const backupNow = async () => {
     const r = await run(() =>

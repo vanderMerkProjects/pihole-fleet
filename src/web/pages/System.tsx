@@ -2,8 +2,9 @@ import { type ReactNode, useCallback, useEffect, useState } from 'react';
 import type { InstanceSystem, PiVersionPart, SystemOverview } from '../../shared/system.js';
 import { field, own } from '../../shared/safe.js';
 import type { InstanceResult } from '../../shared/types.js';
-import { getJson, postJson, type Results } from '../api';
+import { postJson, type Results } from '../api';
 import { ErrorBox, fmt, InstanceErrors, InstancePicker, noneSelected, requestInstances, ResultsPanel, type Selection, useBusy } from '../components';
+import { useSiteGet } from '../instances';
 import { latestOnly } from '../latest';
 
 // Pi-hole's Settings → System page for every instance, side by side.
@@ -196,14 +197,15 @@ export function System() {
   const [results, setResults] = useState<{ title: string; results: InstanceResult[] } | null>(null);
   const { busy, error, run } = useBusy();
   const [startLoad] = useState(latestOnly);
+  const get = useSiteGet();
   const load = useCallback(
     () =>
       run(async () => {
         const latest = startLoad();
-        const d = await getJson<SystemOverview>('/api/system');
+        const d = await get<SystemOverview>('/api/system');
         if (latest()) setData(d);
       }),
-    [run, startLoad]
+    [get, run, startLoad]
   );
 
   useEffect(() => {

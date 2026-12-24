@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { InstanceResult, NetworkDevice, NetworkDevices } from '../../shared/types.js';
-import { getJson, postJson, type Results } from '../api';
+import { postJson, type Results } from '../api';
 import { ErrorBox, fmt, InstanceErrors, ResultsPanel, timeAgo, useBusy } from '../components';
+import { useSiteGet } from '../instances';
 import { latestOnly } from '../latest';
 
 const DAY = 86400;
@@ -32,14 +33,15 @@ export function Network() {
   const [instance, setInstance] = useState('');
   const { busy, error, run } = useBusy();
   const [startLoad] = useState(latestOnly);
+  const get = useSiteGet();
   const load = useCallback(
     () =>
       run(async () => {
         const latest = startLoad();
-        const d = await getJson<NetworkDevices>('/api/network/devices');
+        const d = await get<NetworkDevices>('/api/network/devices');
         if (latest()) setData(d);
       }),
-    [run, startLoad]
+    [get, run, startLoad]
   );
 
   useEffect(() => {

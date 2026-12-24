@@ -1,8 +1,8 @@
 import { type FormEvent, useCallback, useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import type { InstanceListSearch, ListSearchResult } from '../../shared/types.js';
-import { getJson } from '../api';
 import { ErrorBox, fmt, InstanceErrors, useBusy } from '../components';
+import { useSiteGet } from '../instances';
 import { latestOnly } from '../latest';
 
 // Pi-hole's Tools → Search Lists for every instance: the allow/deny entries,
@@ -34,6 +34,7 @@ export function SearchLists() {
   const [data, setData] = useState<ListSearchResult | null>(null);
   const { busy, error, setError, run } = useBusy();
   const [startLoad] = useState(latestOnly);
+  const get = useSiteGet();
 
   // Back/forward and links change the URL: the form follows it.
   useEffect(() => {
@@ -52,11 +53,11 @@ export function SearchLists() {
       }
       void run(async () => {
         const qs = new URLSearchParams({ domain: d, partial: String(p), limit: String(l) });
-        const answer = await getJson<ListSearchResult>(`/api/search?${qs.toString()}`);
+        const answer = await get<ListSearchResult>(`/api/search?${qs.toString()}`);
         if (latest()) setData(answer);
       });
     },
-    [run, setError, startLoad]
+    [get, run, setError, startLoad]
   );
 
   // The URL is the search: opening a link, submitting and back/forward all

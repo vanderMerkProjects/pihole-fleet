@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { DiagnosisMessage, DiagnosisMessages, InstanceResult } from '../../shared/types.js';
-import { getJson, postJson, type Results } from '../api';
+import { postJson, type Results } from '../api';
 import { ErrorBox, InstanceErrors, ResultsPanel, useBusy } from '../components';
+import { useSiteGet } from '../instances';
 import { latestOnly } from '../latest';
 
 // Pi-hole's diagnosis messages (its Tools → Pi-hole diagnosis page) for every
@@ -12,14 +13,15 @@ export function Messages() {
   const [failed, setFailed] = useState<InstanceResult[] | null>(null);
   const { busy, error, run } = useBusy();
   const [startLoad] = useState(latestOnly);
+  const get = useSiteGet();
   const load = useCallback(
     () =>
       run(async () => {
         const latest = startLoad();
-        const d = await getJson<DiagnosisMessages>('/api/messages');
+        const d = await get<DiagnosisMessages>('/api/messages');
         if (latest()) setData(d);
       }),
-    [run, startLoad]
+    [get, run, startLoad]
   );
 
   useEffect(() => {

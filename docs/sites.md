@@ -7,6 +7,15 @@ apply to which clients.)
 With one site, nothing changes: every page and request covers all instances. All instances start in
 a site called *Home*, which you can rename.
 
+## Choosing what you see
+
+With several sites, a bar at the top of each page shows which ones you are looking at. It opens on the default
+site; tick more in its menu, or choose *Only this*. Pages contact only the Pi-holes of the chosen sites.
+
+With several chosen, a page shows each site in a section of its own, so statistics, clients and differences are never
+mixed. The query log and backups show them in one list with the Pi-hole's name. *Sync jobs* and *Activity*
+always show every site.
+
 ## What sites do
 
 - **Drift** is measured within a site. An entry that only one site has isn't missing in the others. *Also

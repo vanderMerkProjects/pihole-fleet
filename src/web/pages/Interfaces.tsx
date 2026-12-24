@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { NetworkInterfaces, PiByteCount, PiInterface, PiNetworkInfo } from '../../shared/types.js';
-import { getJson } from '../api';
 import { ErrorBox, fmt, InstanceErrors, useBusy } from '../components';
+import { useSiteGet } from '../instances';
 import { latestOnly } from '../latest';
 
 const family = (f: string) => (f === 'inet' ? 'IPv4' : f === 'inet6' ? 'IPv6' : f);
@@ -33,14 +33,15 @@ export function Interfaces() {
   const [data, setData] = useState<NetworkInterfaces | null>(null);
   const { busy, error, run } = useBusy();
   const [startLoad] = useState(latestOnly);
+  const get = useSiteGet();
   const load = useCallback(
     () =>
       run(async () => {
         const latest = startLoad();
-        const d = await getJson<NetworkInterfaces>('/api/network/interfaces');
+        const d = await get<NetworkInterfaces>('/api/network/interfaces');
         if (latest()) setData(d);
       }),
-    [run, startLoad]
+    [get, run, startLoad]
   );
 
   useEffect(() => {

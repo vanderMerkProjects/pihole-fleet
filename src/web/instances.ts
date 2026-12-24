@@ -1,4 +1,6 @@
-import { createContext, useContext } from 'react';
+import { createContext, useCallback, useContext, useMemo } from 'react';
+import type { SitesView } from '../shared/types.js';
+import { getJson } from './api';
 
 export interface Instance {
   name: string;
@@ -7,8 +9,39 @@ export interface Instance {
   site: string | null;
 }
 
-export const InstancesContext = createContext<Instance[]>([]);
-export const useInstances = () => useContext(InstancesContext);
+export type Site = SitesView['sites'][number];
+
+export interface FleetView {
+  instances: Instance[];
+  sites: Site[];
+  compareAcross: boolean;
+  // The ids of the sites chosen at the top of the page.
+  selected: string[];
+}
+
+export const FleetContext = createContext<FleetView>({ instances: [], sites: [], compareAcross: false, selected: [] });
+// The site ids a part of the page is about; null outside such a part (admin
+// pages and sync jobs), where every instance counts.
+export const ScopeContext = createContext<string[] | null>(null);
+
+export const useFleet = () => useContext(FleetContext);
+
+// The instances this part of the page is about.
+export function useInstances(): Instance[] {
+  const { instances } = useFleet();
+  const scope = useContext(ScopeContext);
+  return useMemo(() => (scope ? instances.filter((i) => i.site !== null && scope.includes(i.site)) : instances), [instances, scope]);
+}
+
+// Reads from the instances this part of the page is about, and contacts no
+// others.
+export function useSiteGet(): <T>(path: string) => Promise<T> {
+  const ids = useContext(ScopeContext)?.join(',');
+  return useCallback(
+    <T,>(path: string) => getJson<T>(ids ? `${path}${path.includes('?') ? '&' : '?'}site=${encodeURIComponent(ids)}` : path),
+    [ids]
+  );
+}
 
 // Whether the instances are spread over sites. An empty selection then means
 // one site's instances, so forms show and send the names instead.

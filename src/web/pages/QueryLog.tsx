@@ -12,7 +12,7 @@ import type {
   QueryRow,
   QuerySuggestions,
 } from '../../shared/types.js';
-import { getJson, postJson, type Results } from '../api';
+import { postJson, type Results } from '../api';
 import {
   ErrorBox,
   InstanceErrors,
@@ -23,7 +23,7 @@ import {
   type Selection,
   useBusy,
 } from '../components';
-import { useInstances } from '../instances';
+import { useInstances, useSiteGet } from '../instances';
 import { latestOnly } from '../latest';
 import {
   localInputToSeconds,
@@ -116,6 +116,7 @@ function RuleNote({ row }: { row: QueryRow }) {
 
 export function QueryLog() {
   const instances = useInstances();
+  const get = useSiteGet();
   // '' = every instance, combined into one log.
   const [view, setView] = useState('');
   const [draft, setDraft] = useState<QueryFilters>(EMPTY);
@@ -159,20 +160,20 @@ export function QueryLog() {
   }, [draft, applyFilters]);
 
   useEffect(() => {
-    getJson<QuerySuggestions>('/api/queries/suggestions').then(setSuggestions, () => undefined);
-  }, []);
+    get<QuerySuggestions>('/api/queries/suggestions').then(setSuggestions, () => undefined);
+  }, [get]);
 
   // The newest page works out the range from the current time; older pages
   // reuse it.
   const request = useCallback(
     (more?: QueryLogPage): QueryLogRequest => ({
-      instances: view ? [view] : undefined,
+      instances: view ? [view] : instances.map((i) => i.name),
       limit: length,
       filters,
       ...(more ? spanRef.current : resolveRange(range, Date.now() / 1000)),
       page: more?.next ?? undefined,
     }),
-    [view, length, filters, range]
+    [view, instances, length, filters, range]
   );
 
   // Every load (refresh, live tick, older page, new filters) goes through
@@ -303,7 +304,7 @@ export function QueryLog() {
   };
 
   const addFromRow = (row: QueryRow, type: DomainType, comment: string, targets: string[]) =>
-    addToList(row.domain, type, comment, targets).then((results) => {
+    addToList(get, row.domain, type, comment, targets).then((results) => {
       setAdded({
         title: `${type === 'allow' ? 'Allow' : 'Deny'} ${row.domain}`,
         results,
@@ -577,8 +578,8 @@ const planFor = (matrix: Matrix<DomainEntry>, type: DomainType, domain: string, 
 // other groups; it is switched on and gets Default if it lacks either. An
 // instance whose entries can't be read is left alone (and can be retried):
 // adding is an upsert, and would overwrite an entry it can't see.
-async function addToList(domain: string, type: DomainType, comment: string, targets: string[]): Promise<InstanceResult[]> {
-  const matrix = await getJson<Matrix<DomainEntry>>('/api/domains');
+async function addToList(get: ReturnType<typeof useSiteGet>, domain: string, type: DomainType, comment: string, targets: string[]): Promise<InstanceResult[]> {
+  const matrix = await get<Matrix<DomainEntry>>('/api/domains');
   const plan = planFor(matrix, type, domain, targets);
   const entry = (c: string | null, groups: string[]) => ({ domain, type, kind: 'exact', comment: c, groups, enabled: true });
   const apply = async (e: ReturnType<typeof entry>, instances: string[]) =>
@@ -607,14 +608,15 @@ function AllowDenyDialog({
   onSubmit: (comment: string, targets: string[]) => Promise<void>;
 }) {
   const instances = useInstances();
+  const get = useSiteGet();
   const [targets, setTargets] = useState<Selection>(instances.length > 1 ? [row.instance] : null);
   const [comment, setComment] = useState(COMMENT);
   const [matrix, setMatrix] = useState<Matrix<DomainEntry> | null>(null);
   const { busy, error, run } = useBusy();
 
   useEffect(() => {
-    getJson<Matrix<DomainEntry>>('/api/domains').then(setMatrix, () => undefined);
-  }, []);
+    get<Matrix<DomainEntry>>('/api/domains').then(setMatrix, () => undefined);
+  }, [get]);
 
   const names = targets ?? instances.map((i) => i.name);
   const entriesOf = (key: string) => matrix?.rows.find((r) => r.key === key)?.entries;
