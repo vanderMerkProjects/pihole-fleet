@@ -40,8 +40,12 @@ What you set up while there was one site keeps covering that site only: jobs and
 instances, and existing API tokens. Choosing another default site doesn't change that. When that
 site is gone, they cover nothing until you choose a default site again.
 
-A stored backup belongs to the Pi-hole it was made of: move that Pi-hole to another site, and its
-backups go with it.
+A stored backup belongs to the Pi-hole it was made of: move that Pi-hole to another site, and its query log and
+backups go with it. Backups are recognized by the Pi-hole's name, so another Pi-hole added later under the same
+name gets them too: delete them first if that isn't what you want.
+
+A version from before sites doesn't know these limits. Before going back to one, remove the API tokens that are
+limited to a site, and list the instances of sync jobs and automatic backups that are for "all".
 
 ## Setting them up
 

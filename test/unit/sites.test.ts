@@ -266,6 +266,17 @@ describe('changes with several sites', () => {
     expect((await req('POST', `/sync/jobs/${id}/delete`, {})).status).toBe(200);
   });
 
+  it('runs a job only as it was confirmed', async () => {
+    const input = { name: 'r', mode: 'one-way', source: 'a1' };
+    const made = (await req('POST', '/sync/jobs', input)).body as SyncJobView;
+    const run = (revision: string) => req('POST', `/sync/jobs/${made.id}/run`, { dryRun: true, revision });
+    expect((await run(made.revision)).status).toBe(200);
+    expect((await req('POST', `/sync/jobs/${made.id}`, { ...input, gravity: 'always' })).status).toBe(200);
+    const late = await run(made.revision);
+    expect([late.status, JSON.stringify(late.body)]).toEqual([400, expect.stringMatching(/has changed/)]);
+    expect((await req('POST', `/sync/jobs/${made.id}/delete`, {})).status).toBe(200);
+  });
+
   it('counts the source a two-way job copies settings from', async () => {
     const job = { name: 'y', mode: 'two-way', source: 'b1', instances: ['a1', 'a2'], settings: { enabled: true, include: ['dns.*'] } };
     expect(JSON.stringify((await req('POST', '/sync/jobs', job)).body)).toMatch(/more than one site/);
@@ -337,6 +348,13 @@ describe('changes with several sites', () => {
     expect(written.sort()).toEqual(['a1', 'a2']);
     expect((await req('PUT', '/admin/instances/b1/site', { site: 'site-b' })).status).toBe(200);
     expect((await req('GET', '/sites')).body).toMatchObject({ unassigned: [] });
+  });
+});
+
+describe('comparing across sites', () => {
+  it('leaves an unassigned instance on its own', () => {
+    const { sites } = resolve({ ...two, compareAcross: true }, [...names, 'x1']);
+    expect(sites.compareGroups([...names, 'x1'])).toEqual([names, ['x1']]);
   });
 });
 

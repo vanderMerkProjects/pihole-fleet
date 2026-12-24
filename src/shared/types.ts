@@ -591,6 +591,7 @@ export interface SiteSettingsView {
   default: string;
   // The site of jobs, backup selections and tokens that name none.
   original: string;
+  originalFixed: boolean;
   defaultFixed: boolean;
   compareAcross: boolean;
   compareFixed: boolean;
@@ -715,6 +716,10 @@ export interface SyncJobView extends SyncJob {
   managedBy: 'ui' | 'config';
   // The instances it writes to, with an empty list filled in.
   participants: string[];
+  // The instances a run can change, which may include the source.
+  changes: string[];
+  // Send it with a run to refuse one of a job that has changed since.
+  revision: string;
   running: boolean;
   // Why the job can't run (it isn't scheduled until fixed); empty when fine.
   problems: string[];

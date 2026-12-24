@@ -16,7 +16,12 @@ export function syncRouter(ctx: Ctx, sync: SyncModule, registry: ApiRegistry): R
   const api = documented(r, registry, 'Sync jobs');
 
   // No body is a real run.
-  const runSchema = z.object({ dryRun: z.boolean().optional() }).optional();
+  const runSchema = z
+    .object({
+      dryRun: z.boolean().optional(),
+      revision: z.string().optional().describe("The job's `revision` from GET /sync: refuses the run when the job or its instances changed since."),
+    })
+    .optional();
 
   const fail = (res: express.Response, err: unknown) => {
     if (err instanceof ZodError) {
@@ -84,7 +89,7 @@ export function syncRouter(ctx: Ctx, sync: SyncModule, registry: ApiRegistry): R
     try {
       assertJob(req, service, String(req.params.id));
       assertInput(req);
-      const job = await service.update(String(req.params.id), req.body);
+      const job = await service.update(String(req.params.id), req.body, () => { assertJob(req, service, String(req.params.id)); });
       ctx.audit.record(userOf(req), 'sync.job.update', job.name, []);
       hideRun(req, job);
       res.json(job);
@@ -97,7 +102,7 @@ export function syncRouter(ctx: Ctx, sync: SyncModule, registry: ApiRegistry): R
     const service = await sync.ready;
     try {
       assertJob(req, service, String(req.params.id));
-      await service.remove(String(req.params.id));
+      await service.remove(String(req.params.id), () => { assertJob(req, service, String(req.params.id)); });
       ctx.audit.record(userOf(req), 'sync.job.delete', String(req.params.id), []);
       res.json({ ok: true });
     } catch (err) {
@@ -119,7 +124,7 @@ export function syncRouter(ctx: Ctx, sync: SyncModule, registry: ApiRegistry): R
     const id = String(req.params.id);
     const parsed = runSchema.safeParse(req.body);
     if (!parsed.success) {
-      res.status(400).json({ error: 'dryRun must be true or false' });
+      res.status(400).json({ error: 'dryRun must be true or false, and revision a text' });
       return;
     }
     if (!mayUse(req, service, id)) {
@@ -128,15 +133,16 @@ export function syncRouter(ctx: Ctx, sync: SyncModule, registry: ApiRegistry): R
     }
     const dryRun = parsed.data?.dryRun === true;
     const user = userOf(req);
+    const revision = parsed.data?.revision;
     if (dryRun) {
       try {
-        res.json(await service.runJob(id, { dryRun: true, trigger: 'manual', user }));
+        res.json(await service.runJob(id, { dryRun: true, trigger: 'manual', user, revision }));
       } catch (err) {
         fail(res, err);
       }
       return;
     }
-    const started = service.runJob(id, { dryRun: false, trigger: 'manual', user });
+    const started = service.runJob(id, { dryRun: false, trigger: 'manual', user, revision });
     // Report "already running" / "unknown job" immediately; otherwise accept.
     const early = await Promise.race([
       started.then(() => null).catch((err: unknown) => err),

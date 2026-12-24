@@ -91,11 +91,15 @@ export function useTargets({ viewed = false, preset }: { viewed?: boolean; prese
   const all = useViewedInstances();
   const instances = viewed ? all : scoped;
   const view = selected.join(',');
-  const [chosen, setChosen] = useState<{ view: string; names: string[] } | null>(null);
-  // Showing other sites starts the choice over.
-  const wanted = chosen?.view === view ? chosen.names : selected.length > 1 ? [] : (preset ?? instances.map((i) => i.name));
-  const set = useCallback((names: string[]) => { setChosen({ view, names }); }, [view]);
-  return { instances, names: instances.map((i) => i.name).filter((n) => wanted.includes(n)), set };
+  const [chosen, setChosen] = useState<string[] | null>(null);
+  // Showing other sites starts the choice over, also when going back.
+  const [chosenIn, setChosenIn] = useState(view);
+  if (chosenIn !== view) {
+    setChosenIn(view);
+    setChosen(null);
+  }
+  const wanted = chosenIn === view && chosen ? chosen : selected.length > 1 ? [] : (preset ?? instances.map((i) => i.name));
+  return { instances, names: instances.map((i) => i.name).filter((n) => wanted.includes(n)), set: setChosen };
 }
 
 export function TargetPicker({ targets, label = 'Apply to', exclude }: { targets: Targets; label?: string; exclude?: string }) {

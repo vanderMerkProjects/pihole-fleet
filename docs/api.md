@@ -61,6 +61,9 @@ curl -H "Authorization: Bearer pft_…" -H "Content-Type: application/json" \
 `?site=site-a` (or `?site=site-a,site-b`), and otherwise cover every site the token may use. Drift is
 compared within each site.
 
+A sync job in `GET /sync` has `changes`, the instances a run can change, and a `revision`. Send that `revision` with
+`POST /sync/jobs/{id}/run` to have the run refused when the job or its instances have changed since.
+
 A token is limited to the sites it was made for: others look as if they don't exist. A token that
 names no site, such as one made before there were several, can use only the site that existed first.
 

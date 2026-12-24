@@ -193,9 +193,12 @@ export class Sites {
     return [...groups.values()];
   }
 
-  // As groups(), or a single one when sites are compared with each other.
+  // As groups(), but the sites together when they are compared with each
+  // other. An unassigned instance is compared with nothing either way.
   compareGroups(instances: string[]): string[][] {
-    return this.compareAcross ? [instances] : this.groups(instances);
+    if (!this.compareAcross) return this.groups(instances);
+    const assigned = instances.filter((n) => this.of(n) !== null);
+    return [...(assigned.length ? [assigned] : []), ...instances.filter((n) => this.of(n) === null).map((n) => [n])];
   }
 
   // Whether these instances belong to more than one site (an unassigned

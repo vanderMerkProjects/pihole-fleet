@@ -605,6 +605,7 @@ export class Runtime implements AdminApi {
       })),
       default: sites.defaultId,
       original: sites.originalId,
+      originalFixed: base.original !== undefined,
       defaultFixed: base.default !== undefined,
       compareAcross: sites.compareAcross,
       compareFixed: base.compareAcross !== undefined,
@@ -683,7 +684,8 @@ export class Runtime implements AdminApi {
         this.freeSiteName(name);
         // Ids of tokens too: a new site must not fall within an old limit.
         const { cfg } = this.merged;
-        const taken = [...cfg.sites.list, ...sites.list].map((s) => s.id);
+        // And names, which must not equal another site's id.
+        const taken = [...cfg.sites.list, ...sites.list].flatMap((s) => [s.id, s.name.toLowerCase()]);
         const named = cfg.apiTokens.flatMap((t) => (Array.isArray(t.sites) ? t.sites : []));
         const assigned = Object.values(sites.assigned);
         sites.list.push({ id: newSiteId(name, [...taken, ...named, ...assigned, cfg.sites.originalId]), name });
@@ -1316,8 +1318,9 @@ export class Runtime implements AdminApi {
       const running = () => Boolean(old && (old.sync.busy || old.backups.busy));
       const refuse = () => new AdminError(409, 'A sync, backup or rolling change is running. Try again when it has finished.');
       if (old && (old.fleet.busy || running())) throw refuse();
+      const service = await old?.sync.ready;
       const swap = async () => {
-        const jobs = old ? (await old.sync.ready).overview().jobs : [];
+        const jobs = service?.overview().jobs ?? [];
         const next = structuredClone(this.stored ?? emptySettings());
         change(next);
         const merged = mergeSettings(this.envCfg, next);
@@ -1343,7 +1346,9 @@ export class Runtime implements AdminApi {
         }
         this.build();
       };
-      if (old) await old.fleet.exclusive(swap);
+      // Jobs hold still too: one saved meanwhile was checked against the old
+      // instances and sites.
+      if (old && service) await old.fleet.exclusive(() => service.hold(swap));
       else await swap();
       this.audit.record(user, action, detail, []);
       if (old) void old.fleet.logoutAll();

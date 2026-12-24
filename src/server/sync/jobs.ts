@@ -2,7 +2,7 @@
 // short as `{ id, mode, source }`), and the repository that merges jobs from
 // the config file (read-only) with jobs managed in the UI (stored in DATA_DIR).
 
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { z } from 'zod';
 import {
   SYNC_RESOURCES,
@@ -112,8 +112,10 @@ const configJobSchema = z.intersection(z.object({ id: z.string().regex(JOB_ID, '
 
 const sourceOf = (job: SyncJob): string | null => (job.mode === 'two-way' ? null : job.source);
 
-// The instance a job copies settings from; null when it copies none.
-export const settingsSourceOf = (job: SyncJob): string | null => (job.settings.enabled ? (job.settings.source ?? job.source) : null);
+// The instance a job copies settings from; null when it copies none. A
+// teleporter job ignores its settings part, which the form may have left on.
+export const settingsSourceOf = (job: SyncJob): string | null =>
+  job.mode !== 'teleporter' && job.settings.enabled ? (job.settings.source ?? job.source) : null;
 
 // The instances a job writes to. With none listed: all of its source's site
 // (two-way: of the original site), or simply all while there is one site.
@@ -126,6 +128,23 @@ export function participantsOf(job: SyncJob, sites: Sites): string[] {
 export function involvedIn(job: SyncJob, sites: Sites): string[] {
   const from = [sourceOf(job), settingsSourceOf(job)].filter((n): n is string => n !== null);
   return [...new Set([...from, ...participantsOf(job, sites)])];
+}
+
+// The instances a run can change. That includes a one-way job's source when
+// gravity always runs, or when it gets its settings from another instance.
+export function changedBy(job: SyncJob, sites: Sites): string[] {
+  const participants = participantsOf(job, sites);
+  const source = sourceOf(job);
+  if (source === null) return participants;
+  const from = settingsSourceOf(job);
+  const itself = job.mode === 'one-way' && (job.gravity === 'always' || (from !== null && from !== source && participants.includes(source)));
+  return [...(itself ? [source] : []), ...participants.filter((n) => n !== source)];
+}
+
+// Changes whenever the job does, or the instances it reads or writes: a run
+// can ask for exactly the job that was confirmed.
+export function revisionOf(job: SyncJob, sites: Sites): string {
+  return createHash('sha256').update(JSON.stringify([job, involvedIn(job, sites), changedBy(job, sites)])).digest('hex').slice(0, 16);
 }
 
 // Checks what the schema can't: instance and backup destination references
@@ -247,9 +266,20 @@ export class JobRepository {
   // live one once it is stored: a failed save leaves the running jobs as
   // they were (and as they will be after a restart).
   private serial: Promise<unknown> = Promise.resolve();
+  private closed = false;
 
-  private change<T>(fn: () => Promise<T>): Promise<T> {
-    const run = this.serial.then(fn);
+  // Another repository takes over: what still waits here was checked against
+  // the old instances and sites, and would overwrite the new one's jobs.
+  close(): void {
+    this.closed = true;
+  }
+
+  // Runs something no job may change during.
+  change<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.serial.then(() => {
+      if (this.closed) throw new Error('The instances or settings have just changed. Try again.');
+      return fn();
+    });
     this.serial = run.catch(() => undefined);
     return run;
   }
@@ -270,13 +300,15 @@ export class JobRepository {
     return job;
   }
 
-  async update(id: string, input: unknown): Promise<SyncJob> {
+  // `allowed` throws when the caller may not touch the job as it is by then.
+  async update(id: string, input: unknown, allowed?: () => void): Promise<SyncJob> {
     const job = { id, ...jobInputSchema.parse(input) } as SyncJob;
     const problems = referenceProblems(job, this.instances, this.backupDestinations, this.sites);
     if (problems.length) throw new Error(problems.join('; '));
     await this.change(async () => {
       const existing = this.get(id);
       if (!existing) throw new Error('Unknown job');
+      allowed?.();
       if (existing.managedBy === 'config') throw new Error('This job is defined in the config file; change it there');
       await this.save(this.uiJobs.map((j) => (j.id === id ? job : j)));
       this.broken.delete(id);
@@ -284,10 +316,11 @@ export class JobRepository {
     return job;
   }
 
-  async remove(id: string): Promise<void> {
+  async remove(id: string, allowed?: () => void): Promise<void> {
     await this.change(async () => {
       const existing = this.get(id);
       if (!existing) return;
+      allowed?.();
       if (existing.managedBy === 'config') throw new Error('This job is defined in the config file; remove it there');
       await this.save(this.uiJobs.filter((j) => j.id !== id));
       this.broken.delete(id);

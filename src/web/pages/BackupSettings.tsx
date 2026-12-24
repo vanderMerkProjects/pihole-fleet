@@ -189,6 +189,7 @@ function PolicyForm({ view, saved, onSaved }: { view: BackupSettingsView; saved:
   const [instances, setInstances] = useState<Selection>(
     view.instances.value.length ? view.instances.value : named ? view.instances.effective : null
   );
+  const [chose, setChose] = useState(false);
   const [keepLast, setKeepLast] = useState(String(r.keepLast.value));
   const [keepDays, setKeepDays] = useState(r.keepDays.value === null ? '' : String(r.keepDays.value));
   const [keepPreSync, setKeepPreSync] = useState(String(r.keepPreSync.value));
@@ -204,7 +205,10 @@ function PolicyForm({ view, saved, onSaved }: { view: BackupSettingsView; saved:
     const body: BackupPolicyInput = {
       retention,
       ...(env(view.schedule.source) ? {} : { schedule }),
-      ...(env(view.instances.source) ? {} : { instances: instances ?? (named ? all.map((i) => i.name) : []) }),
+      // An empty selection stays one, and so follows its site, until another is made.
+      ...(env(view.instances.source) || (!chose && view.instances.value.length === 0)
+        ? {}
+        : { instances: instances ?? (named ? all.map((i) => i.name) : []) }),
     };
     if (await run(() => sendJson('PUT', '/api/admin/backups/settings', body))) onSaved();
   };
@@ -228,7 +232,7 @@ function PolicyForm({ view, saved, onSaved }: { view: BackupSettingsView; saved:
           Instances: {(named ? view.instances.effective : view.instances.value).join(', ') || (named ? 'none' : 'all')}. {ENV_NOTE}
         </p>
       ) : (
-        <InstancePicker value={instances} onChange={setInstances} label="Instances to back up" />
+        <InstancePicker value={instances} onChange={(v) => { setInstances(v); setChose(true); }} label="Instances to back up" />
       )}
       <fieldset className="group">
         <legend>Keep</legend>
@@ -260,7 +264,7 @@ function PolicyForm({ view, saved, onSaved }: { view: BackupSettingsView; saved:
       <ErrorBox error={error} />
       {saved && <p className="small">Saved.</p>}
       <div className="row gap end">
-        <button type="submit" className="primary" disabled={busy || instances?.length === 0}>
+        <button type="submit" className="primary" disabled={busy || (chose && instances?.length === 0)}>
           {busy ? 'Saving…' : 'Save'}
         </button>
       </div>
