@@ -40,7 +40,7 @@ function tokenSites(ctx: Ctx, req: Request): string[] | null {
   const token = req.apiToken;
   if (!token || token.sites === 'all') return null;
   // A named site is a limit even when it is not (or no longer) there.
-  return token.sites ?? (sites.several ? [sites.originalId] : null);
+  return token.sites ?? (sites.limited ? [sites.originalId] : null);
 }
 
 export const isLimited = (ctx: Ctx, req: Request): boolean => tokenSites(ctx, req) !== null;
@@ -157,7 +157,12 @@ export function resolveTargets(
     });
     return null;
   } else {
-    targets = ctx.fleet.names();
+    // Not simply all: a token may be limited to a site that is gone.
+    targets = visible(ctx, req);
+    if (!targets.length) {
+      res.status(400).json({ error: 'There are no instances to change' });
+      return null;
+    }
   }
   const involved = [...new Set([...sources, ...targets])];
   if (!opts.spanning && !body.crossSite && sites.spans(involved)) {

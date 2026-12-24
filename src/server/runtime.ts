@@ -12,6 +12,7 @@
 import { createHash } from 'node:crypto';
 import { isAbsolute } from 'node:path';
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { isDeepStrictEqual } from 'node:util';
 import { hash, verify } from '@node-rs/argon2';
 import type { Express } from 'express';
 import type { JWTVerifyGetKey } from 'jose';
@@ -87,6 +88,11 @@ export class StartupError extends Error {
   }
 }
 
+// Settings that only remember the original site (see start): nothing the
+// first-run setup would overwrite.
+const onlySites = (s: StoredSettings): boolean =>
+  isDeepStrictEqual({ ...s, sites: undefined }, { ...emptySettings(), sessionSecret: s.sessionSecret, sites: undefined });
+
 function oidcView(c: OidcConfig): OidcSettingsView {
   return {
     issuer: c.issuer,
@@ -152,7 +158,7 @@ export class Runtime implements AdminApi {
     const merged = mergeSettings(envCfg, stored);
     const problems = validateConfig(merged.cfg, { managed: file !== null });
     if (!hasSignIn(merged.cfg) && file) {
-      if (stored) {
+      if (stored && !onlySites(stored)) {
         problems.push(`${file.path} has no sign-in method. Set ADMIN_PASSWORD_HASH (or another method) to get back in.`);
       } else {
         // Setup stores its result here: check now that it can.
@@ -164,6 +170,19 @@ export class Runtime implements AdminApi {
       }
     }
     if (problems.length) throw new StartupError(problems);
+    // Sites from the config file: remember which one is the original, so a
+    // later change of the default there moves no jobs, backups or tokens.
+    const base = envCfg.sitesBase;
+    if (file && base.list.length && !base.original && !stored?.sites?.original) {
+      const next = structuredClone(stored ?? emptySettings());
+      next.sites = { ...(next.sites ?? { list: [], assigned: {} }), original: merged.cfg.sites.originalId };
+      try {
+        await file.write(next);
+        stored = next;
+      } catch (err) {
+        (opts.log ?? console.log)(`settings: could not save the original site: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
     return new Runtime(envCfg, file, stored, opts);
   }
 
@@ -229,7 +248,7 @@ export class Runtime implements AdminApi {
   private async completeSetup(choice: SetupChoice): Promise<void> {
     await this.queue(async () => {
       if (this.built || !this.file) throw new Error('Setup is not available');
-      const next = emptySettings();
+      const next = structuredClone(this.stored ?? emptySettings());
       if (choice.mode === 'password') {
         next.auth.local = { username: choice.username, passwordHash: await hash(choice.password) };
       } else {
@@ -704,10 +723,21 @@ export class Runtime implements AdminApi {
     );
   }
 
+  // A job that lists no instances writes to all of its source's site: moving
+  // the source would point it at another site's Pi-holes.
+  private async assertNoImpliedJob(instance: string): Promise<void> {
+    const service = await this.built?.sync.ready;
+    const job = service?.overview().jobs.find((j) => j.mode !== 'two-way' && j.source === instance && !j.instances.length);
+    if (job) {
+      throw new AdminError(409, `The sync job "${job.name}" copies from "${instance}" to all instances of its site. Choose that job's instances first`);
+    }
+  }
+
   async setInstanceSite(instance: string, site: string, session: Session): Promise<void> {
     if (this.envCfg.sitesBase.assigned.has(instance)) {
       throw new AdminError(409, `The site of "${instance}" is set in the config file; change it there`);
     }
+    if (this.merged.cfg.sites.of(instance) !== site) await this.assertNoImpliedJob(instance);
     await this.changeSites(
       (sites) => {
         if (!this.merged.sources.instances.has(instance)) throw new AdminError(404, `Unknown instance "${instance}"`);

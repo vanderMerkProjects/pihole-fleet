@@ -4,7 +4,7 @@
 
 import express, { type Request, type Router } from 'express';
 import { z, ZodError } from 'zod';
-import type { SyncJob } from '../../shared/types.js';
+import type { SyncJob, SyncJobView, SyncRun } from '../../shared/types.js';
 import type { SyncModule } from '../sync/index.js';
 import type { SyncService } from '../sync/service.js';
 import { type ApiRegistry, documented } from '../api/registry.js';
@@ -33,6 +33,11 @@ export function syncRouter(ctx: Ctx, sync: SyncModule, registry: ApiRegistry): R
     const names = service.involved(id);
     return names !== undefined && allVisible(ctx, req, names);
   };
+  // A run shows what the job involved then, which may be more than it does now.
+  const maySee = (req: Request, run: SyncRun): boolean =>
+    !isLimited(ctx, req) || (run.instances !== undefined && allVisible(ctx, req, run.instances));
+  const shown = (req: Request, job: SyncJobView): SyncJobView =>
+    job.lastRun && !maySee(req, job.lastRun) ? { ...job, lastRun: null } : job;
   const assertJob = (req: Request, service: SyncService, id: string) => {
     if (!mayUse(req, service, id)) throw new Error('Unknown job');
   };
@@ -46,13 +51,13 @@ export function syncRouter(ctx: Ctx, sync: SyncModule, registry: ApiRegistry): R
     const service = await sync.ready;
     const all = service.overview();
     // Configuration errors name jobs and instances of any site.
-    res.json(isLimited(ctx, req) ? { ...all, configErrors: [], jobs: all.jobs.filter((j) => mayUse(req, service, j.id)) } : all);
+    res.json(isLimited(ctx, req) ? { ...all, configErrors: [], jobs: all.jobs.filter((j) => mayUse(req, service, j.id)).map((j) => shown(req, j)) } : all);
   }));
 
   api.get('/sync/runs', { scope: 'read', summary: 'Run history', query: [{ name: 'job', description: 'Only runs of this job id.' }] }, wrap(async (req, res) => {
     const job = typeof req.query.job === 'string' ? req.query.job : undefined;
     const service = await sync.ready;
-    res.json(service.history(job).filter((run) => mayUse(req, service, run.jobId)));
+    res.json(service.history(job).filter((run) => mayUse(req, service, run.jobId) && maySee(req, run)));
   }));
 
   api.post('/sync/jobs', { scope: 'sync', summary: 'Create a sync job', body: jobInputSchema, status: 201 }, wrap(async (req, res) => {
@@ -74,7 +79,7 @@ export function syncRouter(ctx: Ctx, sync: SyncModule, registry: ApiRegistry): R
       assertInput(req);
       const job = await service.update(String(req.params.id), req.body);
       ctx.audit.record(userOf(req), 'sync.job.update', job.name, []);
-      res.json(job);
+      res.json(shown(req, job));
     } catch (err) {
       fail(res, err);
     }

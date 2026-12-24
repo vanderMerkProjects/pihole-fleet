@@ -14,7 +14,7 @@ export function companionsRouter(ctx: Ctx, monitor: CompanionMonitor, registry: 
   // For a limited token: endpoints that serve only its own instances. One
   // without instances serves the whole fleet.
   const mayRead = (req: Request, instances: string[]) =>
-    !isLimited(ctx, req) || (instances.length > 0 && allVisible(ctx, req, instances));
+    !isLimited(ctx, req) || allVisible(ctx, req, instances.length ? instances : ctx.fleet.names());
 
   api.get('/companions', { scope: 'read', summary: 'Unbound and dnsdist endpoints with their current stats' }, wrap(async (req, res) => {
     res.json((await monitor.list()).filter((c) => mayRead(req, c.instances)));

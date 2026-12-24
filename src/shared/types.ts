@@ -684,6 +684,9 @@ export interface SyncRun {
   id: string;
   jobId: string;
   jobName: string;
+  // Every instance the job read or wrote at the time. Missing in runs saved
+  // before sites existed.
+  instances?: string[];
   trigger: 'schedule' | 'manual';
   dryRun: boolean;
   startedAt: string;
