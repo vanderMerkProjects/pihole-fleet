@@ -102,7 +102,7 @@ export function settingsRouter(ctx: Ctx, registry: ApiRegistry): Router {
         return { status: 409, body: { error: 'The settings changed since the preview. Review the changes again.' } };
       }
       const results = await applySettingsPlanLocked(ctx.fleet, p, targets);
-      ctx.audit.record(userOf(req), 'settings.apply', body.changes.map((c) => c.path).slice(0, 5).join(', '), results);
+      ctx.audit.record(userOf(req), 'settings.apply', body.changes.map((c) => c.path).slice(0, 5).join(', '), results, sources);
       return { status: 200, body: { results } };
     });
     res.status(outcome.status).json(outcome.body);

@@ -163,9 +163,9 @@ export class Sites {
   }
 
   // Whether what names no site must be held to the original one: there are
-  // several, or the only one left is another.
+  // several, the only one left is another, or an instance is in none.
   get limited(): boolean {
-    return this.several || !this.list.some((s) => s.id === this.originalId);
+    return this.several || [...this.byInstance.values()].includes(null) || !this.list.some((s) => s.id === this.originalId);
   }
 
   // What an empty selection stands for: every instance while there is only
