@@ -209,7 +209,7 @@ describe('changes with several sites', () => {
     expect((await req('POST', '/admin/instances', { ...b1, site: 'nope' })).status).toBe(404);
     expect((await req('POST', '/admin/instances', { ...b1, site: 'site-b' })).status).toBe(200);
     expect(((await req('GET', '/admin/instances')).body as InstanceView[]).map((i) => [i.name, i.site])).toEqual([['a1', 'home'], ['a2', 'home'], ['b1', 'site-b']]);
-    expect((await req('GET', '/sites')).body as SitesView).toMatchObject({ default: 'home', unassigned: [], compareAcross: false });
+    expect((await req('GET', '/sites')).body as SitesView).toMatchObject({ default: 'home', original: 'home', unassigned: [], compareAcross: false });
   });
 
   it('refuses a change that names no target, or that spans sites unasked', async () => {
@@ -393,6 +393,7 @@ api: { tokens: [{ name: t, scopes: [read, blocking], sites: [site-a], sha256: "$
     r = await Runtime.start(loadConfig({ CONFIG_FILE: file, AUTH_DISABLED: 'true', DATA_DIR: dir }), { log: () => undefined });
     expect(r.config.sites.implied()).toEqual([]);
     const s = await listen(r.handle);
+    expect(await (await fetch(`${s.url}/api/sites`)).json()).toMatchObject({ sites: [{ id: 'site-b' }], original: null });
     const res = await fetch(`${s.url}/api/v1/blocking`, {
       method: 'POST',
       headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },

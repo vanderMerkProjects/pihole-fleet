@@ -12,7 +12,7 @@ import {
 } from '../../shared/types.js';
 import { getJson, postJson } from '../api';
 import { ErrorBox, InstancePicker, Modal, noneSelected, ScheduleEditor, type Selection, scheduleText, useBusy } from '../components';
-import { useInstances, useSeveralSites } from '../instances';
+import { useInstances, useNamedSelection } from '../instances';
 import { latestOnly } from '../latest';
 import { useConfirmChange } from '../targets';
 
@@ -151,7 +151,7 @@ const STATUS_CLASS: Record<SyncRun['status'], string> = {
 
 export function Sync() {
   const instances = useInstances();
-  const several = useSeveralSites();
+  const named = useNamedSelection();
   const confirm = useConfirmChange();
   const [overview, setOverview] = useState<SyncOverview | null>(null);
   const [editing, setEditing] = useState<{ id: string | null; draft: Draft } | null>(null);
@@ -196,6 +196,8 @@ export function Sync() {
         title: `Run the sync job "${job.name}"`,
         hosts: job.participants.filter((n) => n !== from),
         from,
+        // Then the run also changes the instance it reads from.
+        detail: from && job.gravity === 'always' && job.mode === 'one-way' ? <>It also updates gravity on <b>{from}</b>.</> : undefined,
         action: 'Run now',
       });
       if (!target) return;
@@ -266,8 +268,8 @@ export function Sync() {
               <dt>Instances</dt>
               <dd>
                 {job.source && job.mode !== 'two-way' ? `${job.source} → ` : ''}
-                {job.instances.length || several
-                  ? job.participants.filter((n) => job.mode === 'two-way' || n !== job.source).join(', ')
+                {job.instances.length || named
+                  ? job.participants.filter((n) => job.mode === 'two-way' || n !== job.source).join(', ') || 'none'
                   : job.mode === 'two-way'
                     ? 'all instances'
                     : 'all others'}
@@ -452,12 +454,12 @@ function JobEditor({
   onSaved: () => Promise<void>;
 }) {
   const instances = useInstances();
-  const several = useSeveralSites();
+  const named = useNamedSelection();
   const [d, setD] = useState<Draft>(initial);
   // In a job, `instances: []` means "all"; the picker distinguishes "all"
   // (null) from "none" ([]), and "none" can't be saved.
   const [targets, setTargets] = useState<Selection>(
-    initial.instances.length ? initial.instances : several && id ? participants : null
+    initial.instances.length ? initial.instances : named && id ? participants : null
   );
   const { busy, error, run } = useBusy();
   const uid = useId();
@@ -473,7 +475,7 @@ function JobEditor({
 
   const save = async () => {
     const everyone = instances.map((i) => i.name).filter((n) => d.mode === 'two-way' || n !== d.source);
-    const body = { ...d, instances: targets ?? (several ? everyone : []) };
+    const body = { ...d, instances: targets ?? (named ? everyone : []) };
     const saved = await run(() => postJson(id ? `/api/sync/jobs/${id}` : '/api/sync/jobs', body));
     if (saved) await onSaved();
   };
@@ -543,7 +545,7 @@ function JobEditor({
             label={d.mode === 'two-way' ? 'Participants' : 'Targets'}
             exclude={needsSource ? (d.source ?? undefined) : undefined}
           />
-          {(several || d.crossSite) && (
+          {(named || d.crossSite) && (
             <label className="inline">
               <input type="checkbox" checked={d.crossSite} onChange={(e) => { set({ crossSite: e.target.checked }); }} /> Allow
               copying between sites

@@ -57,7 +57,7 @@ function retryFeatures(latest: () => boolean, set: (f: Features) => void, attemp
 // involve any of them.
 const ALL_PAGES = new Set(['/sync', '/activity']);
 
-const NO_SITES: SitesView = { sites: [], unassigned: [], default: null, compareAcross: false };
+const NO_SITES: SitesView = { sites: [], unassigned: [], default: null, original: null, compareAcross: false };
 
 const NO_METHODS: MeResponse = { authenticated: false, methods: { local: false, oidc: null, cfAccess: false } };
 
@@ -136,7 +136,7 @@ export function App() {
   }, [refresh]);
 
   const fleet = useMemo<FleetView>(
-    () => ({ instances, sites: sites.sites, compareAcross: sites.compareAcross, selected: sitesShown(sites, chosen) }),
+    () => ({ instances, sites: sites.sites, original: sites.original, compareAcross: sites.compareAcross, selected: sitesShown(sites, chosen) }),
     [instances, sites, chosen]
   );
 

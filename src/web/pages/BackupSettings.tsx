@@ -10,7 +10,7 @@ import type {
 } from '../../shared/types.js';
 import { getJson, postJson, sendJson } from '../api';
 import { ErrorBox, InstancePicker, Modal, ScheduleEditor, type Selection, useBusy } from '../components';
-import { useInstances, useSeveralSites } from '../instances';
+import { useInstances, useNamedSelection } from '../instances';
 
 // Where backups go, when they run and how many are kept. Settings from the
 // environment or config file are read-only here; the others are stored by
@@ -185,9 +185,9 @@ function PolicyForm({ view, saved, onSaved }: { view: BackupSettingsView; saved:
   const r = view.retention;
   const [schedule, setSchedule] = useState<SyncSchedule>(view.schedule.value);
   const all = useInstances();
-  const several = useSeveralSites();
+  const named = useNamedSelection();
   const [instances, setInstances] = useState<Selection>(
-    view.instances.value.length ? view.instances.value : several ? view.instances.effective : null
+    view.instances.value.length ? view.instances.value : named ? view.instances.effective : null
   );
   const [keepLast, setKeepLast] = useState(String(r.keepLast.value));
   const [keepDays, setKeepDays] = useState(r.keepDays.value === null ? '' : String(r.keepDays.value));
@@ -204,7 +204,7 @@ function PolicyForm({ view, saved, onSaved }: { view: BackupSettingsView; saved:
     const body: BackupPolicyInput = {
       retention,
       ...(env(view.schedule.source) ? {} : { schedule }),
-      ...(env(view.instances.source) ? {} : { instances: instances ?? (several ? all.map((i) => i.name) : []) }),
+      ...(env(view.instances.source) ? {} : { instances: instances ?? (named ? all.map((i) => i.name) : []) }),
     };
     if (await run(() => sendJson('PUT', '/api/admin/backups/settings', body))) onSaved();
   };
@@ -225,7 +225,7 @@ function PolicyForm({ view, saved, onSaved }: { view: BackupSettingsView; saved:
       </fieldset>
       {env(view.instances.source) ? (
         <p className="muted small">
-          Instances: {(several ? view.instances.effective : view.instances.value).join(', ') || 'all'}. {ENV_NOTE}
+          Instances: {(named ? view.instances.effective : view.instances.value).join(', ') || (named ? 'none' : 'all')}. {ENV_NOTE}
         </p>
       ) : (
         <InstancePicker value={instances} onChange={setInstances} label="Instances to back up" />

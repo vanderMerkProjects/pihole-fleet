@@ -66,6 +66,7 @@ export function overviewRouter(ctx: Ctx, registry: ApiRegistry): Router {
       sites: list.map((s) => ({ id: s.id, name: s.name, instances: names.filter((n) => sites.of(n) === s.id) })),
       unassigned: names.filter((n) => sites.of(n) === null),
       default: list.some((s) => s.id === sites.defaultId) ? sites.defaultId : null,
+      original: list.some((s) => s.id === sites.originalId) ? sites.originalId : null,
       compareAcross: sites.compareAcross,
     };
     res.json(body);

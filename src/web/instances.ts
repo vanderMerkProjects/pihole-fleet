@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useMemo } from 'react';
 import type { SitesView } from '../shared/types.js';
 import { getJson } from './api';
+import { emptyMeansAll } from './siteChoice';
 
 export interface Instance {
   name: string;
@@ -14,12 +15,13 @@ export type Site = SitesView['sites'][number];
 export interface FleetView {
   instances: Instance[];
   sites: Site[];
+  original: string | null;
   compareAcross: boolean;
   // The ids of the sites chosen at the top of the page.
   selected: string[];
 }
 
-export const FleetContext = createContext<FleetView>({ instances: [], sites: [], compareAcross: false, selected: [] });
+export const FleetContext = createContext<FleetView>({ instances: [], sites: [], original: null, compareAcross: false, selected: [] });
 // The site ids a part of the page is about; null outside such a part (admin
 // pages and sync jobs), where every instance counts.
 export const ScopeContext = createContext<string[] | null>(null);
@@ -53,6 +55,6 @@ export function useSiteGet(): <T>(path: string) => Promise<T> {
   );
 }
 
-// Whether the instances are spread over sites. An empty selection then means
-// one site's instances, so forms show and send the names instead.
-export const useSeveralSites = () => new Set(useInstances().map((i) => i.site ?? `instance:${i.name}`)).size > 1;
+// Whether an empty selection means one site's instances instead of all of
+// them, so forms show and send the names.
+export const useNamedSelection = () => !emptyMeansAll(useFleet());

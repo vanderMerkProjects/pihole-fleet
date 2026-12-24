@@ -580,6 +580,9 @@ export interface SitesView {
   sites: { id: string; name: string; instances: string[] }[];
   unassigned: string[];
   default: string | null;
+  // The site of jobs and backup selections that name no instances; null when
+  // it no longer exists, or the token may not see it.
+  original: string | null;
   compareAcross: boolean;
 }
 
