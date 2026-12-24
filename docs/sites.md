@@ -19,7 +19,11 @@ a site called *Home*, which you can rename.
 - **Backups** of a new site are off until you select its instances under **Admin → Backup settings**.
 
 What you set up while there was one site keeps covering that site only: jobs and backup selections for "all"
-instances, and existing API tokens. Choosing another default site doesn't change that.
+instances, and existing API tokens. Choosing another default site doesn't change that. When that
+site is gone, they cover nothing until you choose a default site again.
+
+A stored backup belongs to the Pi-hole it was made of: move that Pi-hole to another site, and its
+backups go with it.
 
 ## Setting them up
 
@@ -44,6 +48,12 @@ instances:
   - { name: pihole-a, url: "http://192.0.2.10", passwordFile: /run/secrets/pihole_a, site: site-a }
   - { name: pihole-b, url: "http://192.0.2.20", passwordFile: /run/secrets/pihole_b, site: site-b }
 ```
+
+With sites in the config file, that first site is the default at the first start with them. It is
+remembered in `DATA_DIR`; set `original: site-a` under `sites` to choose it yourself, or when there is no `DATA_DIR`.
+
+Moving the source of a sync job that lists no instances is refused in the app, because the job would then write to
+the other site. In the config file, list the job's `instances` before you change its source's `site`.
 
 Ids are lowercase letters, digits and dashes. The config file wins over the app. The format of
 `PIHOLE_INSTANCES` stays `name|url|password`; an instance there keeps the `site` of the YAML entry with the same name.

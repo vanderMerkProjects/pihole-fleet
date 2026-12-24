@@ -112,6 +112,9 @@ const configJobSchema = z.intersection(z.object({ id: z.string().regex(JOB_ID, '
 
 const sourceOf = (job: SyncJob): string | null => (job.mode === 'two-way' ? null : job.source);
 
+// The instance a job copies settings from; null when it copies none.
+export const settingsSourceOf = (job: SyncJob): string | null => (job.settings.enabled ? (job.settings.source ?? job.source) : null);
+
 // The instances a job writes to. With none listed: all of its source's site
 // (two-way: of the original site), or simply all while there is one site.
 // Always a fresh array: callers may extend it without touching the job.
@@ -121,7 +124,7 @@ export function participantsOf(job: SyncJob, sites: Sites): string[] {
 
 // Every instance a job reads or writes.
 export function involvedIn(job: SyncJob, sites: Sites): string[] {
-  const from = [sourceOf(job), job.settings.enabled ? job.settings.source : null].filter((n): n is string => n !== null);
+  const from = [sourceOf(job), settingsSourceOf(job)].filter((n): n is string => n !== null);
   return [...new Set([...from, ...participantsOf(job, sites)])];
 }
 

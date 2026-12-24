@@ -38,7 +38,7 @@ import {
   planTwoWay,
   snapshotOf,
 } from './planner.js';
-import { participantsOf } from './jobs.js';
+import { involvedIn, participantsOf, settingsSourceOf } from './jobs.js';
 import { handlerFor, keyFilter, type SyncItem } from './resources.js';
 import { field, own, setOwn } from '../../shared/safe.js';
 
@@ -104,6 +104,7 @@ export class SyncEngine {
       id: `run-${Date.now().toString(36)}-${randomBytes(3).toString('hex')}`,
       jobId: job.id,
       jobName: job.name,
+      instances: involvedIn(job, this.deps.cfg.sites),
       trigger: opts.trigger,
       dryRun: opts.dryRun,
       startedAt: new Date().toISOString(),
@@ -161,7 +162,7 @@ export class SyncEngine {
     const readers = [...targets];
     if (job.mode === 'one-way' && job.source && !readers.includes(job.source)) readers.push(job.source);
     const resources = SYNC_RESOURCES.filter((r) => field(job.resources, r).enabled);
-    const settingsSource = job.settings.enabled ? (job.settings.source ?? job.source) : null;
+    const settingsSource = settingsSourceOf(job);
 
     // Read everything first — lists, records and settings — and decide about
     // unreachable instances before anything is written.

@@ -21,6 +21,7 @@ export const fileSitesSchema = z
   .object({
     list: z.array(z.object({ id: siteIdSchema, name: siteNameSchema.optional() })).min(1).max(100),
     default: siteIdSchema.optional(),
+    original: siteIdSchema.optional(),
     compareAcross: z.boolean().optional(),
   })
   .optional();
@@ -48,6 +49,7 @@ export interface SiteConfig {
 export interface SitesBase {
   list: SiteConfig[];
   default?: string;
+  original?: string;
   compareAcross?: boolean;
   // From `instances[].site`.
   assigned: Map<string, string>;
@@ -58,7 +60,7 @@ export function loadFileSites(raw: unknown, assigned: Map<string, string>): Site
   const list = (parsed?.list ?? []).map((s): SiteConfig => ({ id: s.id, name: s.name ?? s.id, source: 'env' }));
   const problem = duplicate(list);
   if (problem) throw new Error(`${problem} in the config file's sites`);
-  return { list, default: parsed?.default, compareAcross: parsed?.compareAcross, assigned };
+  return { list, default: parsed?.default, original: parsed?.original, compareAcross: parsed?.compareAcross, assigned };
 }
 
 // The first id or name (ignoring case) that two sites share.
@@ -118,10 +120,10 @@ export class Sites {
 
     // Kept even when that site is gone: nothing then belongs to it, instead
     // of old jobs and tokens silently moving to another site.
-    const originalId = only ? only.id : (stored?.original ?? defaultId);
+    const originalId = base.original ?? stored?.original ?? defaultId;
     if (!known.has(originalId)) {
       warnings.push(
-        `The site "${originalId}" no longer exists. Sync jobs, backup selections and API tokens that name no site belonged to it and now have no instances. Choose a default site to use that one instead.`
+        `The site "${originalId}" no longer exists. Sync jobs, backup selections and API tokens that name no site belonged to it and now have no instances. Choose a default site to use that one instead, or set \`original\` in the config file's sites.`
       );
     }
 
@@ -160,10 +162,16 @@ export class Sites {
     return this.list.find((s) => s.id === key) ?? this.list.find((s) => s.name.toLowerCase() === key);
   }
 
-  // What an empty selection stands for: every instance while there is one
-  // site, otherwise those of the original site or of `like`'s site.
+  // Whether what names no site must be held to the original one: there are
+  // several, or the only one left is another.
+  get limited(): boolean {
+    return this.several || !this.list.some((s) => s.id === this.originalId);
+  }
+
+  // What an empty selection stands for: every instance while there is only
+  // the original site, otherwise those of that site or of `like`'s site.
   implied(like?: string | null): string[] {
-    if (!this.several) return [...this.byInstance.keys()];
+    if (!this.limited) return [...this.byInstance.keys()];
     if (!like) return this.members(this.originalId);
     const id = this.of(like);
     return id === null ? [like] : this.members(id);
