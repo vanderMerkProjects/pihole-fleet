@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import cookieParser from 'cookie-parser';
@@ -251,11 +251,15 @@ export function securityHeaders(cfg: AppConfig) {
 export function serveSpa(app: Express): void {
   const here = dirname(fileURLToPath(import.meta.url));
   const webDir = join(here, '..', 'web');
-  if (!existsSync(webDir)) return;
+  const page = join(webDir, 'index.html');
+  if (!existsSync(page)) return;
+  // Read once: the page belongs to the running build, and serving it then
+  // needs no file access per request.
+  const html = readFileSync(page, 'utf8');
   app.use(express.static(webDir, { index: false, maxAge: '1h' }));
   app.get(/^\/(?!api\/|auth\/|setup\/).*/, (_req, res) => {
     res.set('Cache-Control', 'no-store');
-    res.sendFile('index.html', { root: webDir });
+    res.type('html').send(html);
   });
 }
 
