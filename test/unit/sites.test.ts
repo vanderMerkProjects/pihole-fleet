@@ -4,13 +4,14 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import express from 'express';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ApiScope, ApiTokenCreated, ApiTokenSettingsView } from '../../src/shared/api.js';
 import type { AuditEntry, BackupSettingsView, InstanceView, MeResponse, SiteSettingsView, SitesView, SyncJobView, SyncOverview, SyncRun } from '../../src/shared/types.js';
 import { newToken } from '../../src/server/api/tokens.js';
 import { AuditLog } from '../../src/server/audit.js';
 import { loadConfig } from '../../src/server/config.js';
 import { buildMatrix, buildSettingsRows, flattenDetailedConfig } from '../../src/server/fleet/diff.js';
+import { Fleet } from '../../src/server/fleet/fleet.js';
 import { Runtime } from '../../src/server/runtime.js';
 import { loadFileSites, newSiteId, Sites, type SitesBase, type StoredSites } from '../../src/server/sites.js';
 
@@ -297,6 +298,26 @@ describe('changes with several sites', () => {
     expect((await req('POST', `/sync/jobs/${id}/run`, { dryRun: true }, oldToken)).status).toBe(200);
     expect(await runs(oldToken)).toEqual([['a1', 'a2']]);
     expect((await req('POST', `/sync/jobs/${id}/delete`, {})).status).toBe(200);
+  });
+
+  it('sees a job saved after an earlier change replaced the sync service', async () => {
+    const exclusive = Fleet.prototype.exclusive;
+    let calls = 0;
+    let made: { status: number; body: unknown } | undefined;
+    const spy = vi.spyOn(Fleet.prototype, 'exclusive').mockImplementation(async function <T>(this: Fleet, fn: () => Promise<T>): Promise<T> {
+      // The second change: the first has replaced the service by now.
+      if (++calls === 2) made = await req('POST', '/sync/jobs', { name: 'late', mode: 'one-way', source: 'a1' });
+      return exclusive.call(this, fn) as Promise<T>;
+    });
+    try {
+      const first = req('PUT', '/admin/sites', { compareAcross: false });
+      const moved = req('PUT', '/admin/instances/a1/site', { site: 'site-b' });
+      expect((await first).status).toBe(200);
+      expect([(await moved).status, made?.status]).toEqual([409, 201]);
+    } finally {
+      spy.mockRestore();
+    }
+    expect((await req('POST', `/sync/jobs/${(made?.body as SyncJobView).id}/delete`, {})).status).toBe(200);
   });
 
   it('refuses moving the source of a job that writes to its whole site', async () => {
