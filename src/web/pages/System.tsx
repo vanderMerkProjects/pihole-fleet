@@ -3,9 +3,10 @@ import type { InstanceSystem, PiVersionPart, SystemOverview } from '../../shared
 import { field, own } from '../../shared/safe.js';
 import type { InstanceResult } from '../../shared/types.js';
 import { postJson, type Results } from '../api';
-import { ErrorBox, fmt, InstanceErrors, InstancePicker, noneSelected, requestInstances, ResultsPanel, type Selection, useBusy } from '../components';
+import { ErrorBox, fmt, InstanceErrors, ResultsPanel, useBusy } from '../components';
 import { useSiteGet } from '../instances';
 import { latestOnly } from '../latest';
+import { TargetPicker, useConfirmChange, useTargets } from '../targets';
 
 // Pi-hole's Settings → System page for every instance, side by side.
 
@@ -178,22 +179,23 @@ function Section({ title, rows, names, data }: { title: string; rows: Row[]; nam
 const ACTIONS = {
   restartdns: {
     title: 'Restart DNS',
-    confirm: 'Restart the DNS resolver on the selected instances, one at a time? The DNS cache is emptied.',
+    confirm: 'The DNS resolver restarts on one Pi-hole at a time. The DNS cache is emptied.',
   },
   flushlogs: {
     title: 'Flush logs',
-    confirm: 'Empty the DNS log (pihole.log) of the selected instances? The queries in Pi-hole\'s database and query log stay.',
+    confirm: 'Empties the DNS log (pihole.log). The queries in Pi-hole\'s database and query log stay.',
   },
   flushnetwork: {
     title: 'Flush network table',
-    confirm: 'Delete every device and address from the network table of the selected instances? Pi-hole fills it again as devices send queries.',
+    confirm: 'Deletes every device and address from the network table. Pi-hole fills it again as devices send queries.',
   },
 } as const;
 type Action = keyof typeof ACTIONS;
 
 export function System() {
   const [data, setData] = useState<SystemOverview | null>(null);
-  const [targets, setTargets] = useState<Selection>(null);
+  const targets = useTargets();
+  const confirm = useConfirmChange();
   const [results, setResults] = useState<{ title: string; results: InstanceResult[] } | null>(null);
   const { busy, error, run } = useBusy();
   const [startLoad] = useState(latestOnly);
@@ -214,8 +216,9 @@ export function System() {
 
   const act = async (action: Action) => {
     const a = field(ACTIONS, action);
-    if (!window.confirm(a.confirm)) return;
-    const r = await run(() => postJson<Results>(`/api/actions/${action}`, { instances: requestInstances(targets) }));
+    const target = await confirm({ title: a.title, hosts: targets.names, detail: a.confirm, action: a.title, danger: true });
+    if (!target) return;
+    const r = await run(() => postJson<Results>(`/api/actions/${action}`, target));
     if (!r) return;
     setResults({ title: a.title, results: r.results });
     await load();
@@ -239,9 +242,9 @@ export function System() {
       <section className="card">
         <h2>Actions</h2>
         <div className="row gap wrap">
-          <InstancePicker value={targets} onChange={setTargets} label="Instances" />
+          <TargetPicker targets={targets} label="Instances" />
           {(Object.keys(ACTIONS) as Action[]).map((a) => (
-            <button key={a} type="button" className="danger" onClick={() => void act(a)} disabled={busy || noneSelected(targets)}>
+            <button key={a} type="button" className="danger" onClick={() => void act(a)} disabled={busy || targets.names.length === 0}>
               {field(ACTIONS, a).title}…
             </button>
           ))}

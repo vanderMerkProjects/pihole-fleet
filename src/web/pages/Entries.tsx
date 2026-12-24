@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { own } from '../../shared/safe.js';
 import type { InstanceResult, Matrix, MatrixRow } from '../../shared/types.js';
@@ -6,17 +6,15 @@ import { postJson, postStream, type Results } from '../api';
 import {
   ErrorBox,
   InstanceErrors,
-  InstancePicker,
   Modal,
-  noneSelected,
-  requestInstances,
   ResultsPanel,
-  type Selection,
   StatusBadge,
   useBusy,
 } from '../components';
 import { useInstances, useSiteGet } from '../instances';
 import { latestOnly } from '../latest';
+import { useReloadOtherSites } from '../siteReload';
+import { TargetPicker, useConfirmChange, useTargets } from '../targets';
 
 type Kind = 'domains' | 'lists' | 'groups' | 'clients';
 type Entry = Record<string, unknown> & { comment: string | null; groups?: string[]; enabled?: boolean };
@@ -110,6 +108,7 @@ export function EntriesPage({ kind }: { kind: Kind }) {
   const [deleteKeys, setDeleteKeys] = useState<string[] | null>(null);
   const [offerGravity, setOfferGravity] = useState(false);
   const { busy, error, run } = useBusy();
+  const confirm = useConfirmChange();
 
   // Following another such link, back/forward, or the sidebar's link without
   // a filter replaces the filter shown.
@@ -148,10 +147,13 @@ export function EntriesPage({ kind }: { kind: Kind }) {
 
   const diffCount = matrix?.rows.filter((r) => r.status !== 'same').length ?? 0;
 
+  const reloadOtherSites = useReloadOtherSites(() => void run(load));
+
   const afterWrite = async (title: string, r: Results | undefined, retry?: (i: string[]) => void) => {
     if (!r) return;
     setResults({ title, results: r.results, retry });
     if (kind === 'lists' && r.results.some((x) => x.ok)) setOfferGravity(true);
+    reloadOtherSites();
     // A failed reload shows its error next to the write's result, which stays.
     await run(load);
   };
@@ -166,13 +168,20 @@ export function EntriesPage({ kind }: { kind: Kind }) {
 
   const setEnabled = async (keys: string[], enabled: boolean) => {
     // The server flips only `enabled` on each instance's own entry.
-    const go = async (targets?: string[]): Promise<void> => {
-      const r = await run(() => postJson<Results>(`/api/${kind}/set-enabled`, { keys, enabled, instances: targets }));
+    const go = async (hosts: string[]): Promise<void> => {
+      const target = await confirm({
+        title: `${enabled ? 'Enable' : 'Disable'} ${String(keys.length)} ${def.noun}(s)`,
+        hosts,
+        detail: <KeyList keys={keys} />,
+        action: enabled ? 'Enable' : 'Disable',
+      });
+      if (!target) return;
+      const r = await run(() => postJson<Results>(`/api/${kind}/set-enabled`, { keys, enabled, ...target }));
       await afterWrite(enabled ? 'Enable' : 'Disable', r, (retry) => {
         void go(retry);
       });
     };
-    await go();
+    await go(instances.map((i) => i.name));
   };
 
   return (
@@ -415,7 +424,8 @@ function EntryForm({
   const [comment, setComment] = useState(initial?.comment ?? '');
   const [groups, setGroups] = useState((initial?.groups ?? ['Default']).join(', '));
   const [enabled, setEnabled] = useState(initial?.enabled ?? true);
-  const [targets, setTargets] = useState<Selection>(null);
+  const targets = useTargets({ viewed: true });
+  const confirm = useConfirmChange();
   const [createGroups, setCreateGroups] = useState(true);
   const { busy, error, run } = useBusy();
   // Editing can't change what identifies the entry unless the kind allows a rename.
@@ -449,11 +459,18 @@ function EntryForm({
         enabled,
       })
     );
-    const instances = requestInstances(targets);
+    const what = values.length === 1 ? String(values[0]) : `${String(values.length)} ${def.noun}s`;
+    const target = await confirm({
+      title: `${initial ? 'Change' : 'Add'} ${what}`,
+      hosts: targets.names,
+      detail: values.length > 1 && <KeyList keys={values} />,
+      action: initial ? 'Change' : 'Add',
+    });
+    if (!target) return;
     const r = await run(() =>
       renamed && initialKey
-        ? postJson<Results>(`/api/${kind}/rename`, { from: initialKey, entry: entries[0], instances, createMissingGroups: createGroups })
-        : postJson<Results>(`/api/${kind}/apply`, { entries, instances, createMissingGroups: createGroups })
+        ? postJson<Results>(`/api/${kind}/rename`, { from: initialKey, entry: entries[0], ...target, createMissingGroups: createGroups })
+        : postJson<Results>(`/api/${kind}/apply`, { entries, ...target, createMissingGroups: createGroups })
     );
     if (r) await onDone(r);
   };
@@ -522,7 +539,7 @@ function EntryForm({
             <input type="checkbox" checked={enabled} onChange={(e) => { setEnabled(e.target.checked); }} /> Enabled
           </label>
         )}
-        <InstancePicker value={targets} onChange={setTargets} />
+        <TargetPicker targets={targets} />
         {renamed && (
           <p className="muted small">
             Replaces <span className="mono">{initialItem}</span> on the selected instances.
@@ -531,7 +548,7 @@ function EntryForm({
         <ErrorBox error={error} />
         <div className="row gap end">
           <button type="button" onClick={onClose}>Cancel</button>
-          <button type="button" className="primary" disabled={busy || !items.trim() || noneSelected(targets)} onClick={() => void submit()}>
+          <button type="button" className="primary" disabled={busy || !items.trim() || targets.names.length === 0} onClick={() => void submit()}>
             {busy ? 'Applying…' : 'Apply'}
           </button>
         </div>
@@ -556,10 +573,11 @@ function SyncDialog({
   const instances = useInstances();
   const def = defOf(kind);
   const [source, setSource] = useState(instances[0]?.name ?? '');
-  const [targets, setTargets] = useState<Selection>(null);
+  const targets = useTargets();
+  const confirm = useConfirmChange();
   const { busy, error, run } = useBusy();
   const rows = matrix.rows.filter((r) => keys.includes(r.key));
-  const targetNames = (targets ?? instances.map((i) => i.name)).filter((n) => n !== source);
+  const targetNames = targets.names.filter((n) => n !== source);
 
   // Preview computed from the matrix: what each target will get.
   const plan = targetNames.map((t) => {
@@ -576,6 +594,21 @@ function SyncDialog({
     return { t, add, update, remove };
   });
 
+  const sync = async () => {
+    const removes = plan.reduce((n, p) => n + p.remove, 0);
+    const target = await confirm({
+      title: `Sync ${String(keys.length)} ${def.noun}(s)`,
+      hosts: targetNames,
+      from: source,
+      detail: removes > 0 && <span className="warn-text">This deletes {removes} entries that {source} doesn&apos;t have.</span>,
+      action: 'Sync now',
+      danger: removes > 0,
+    });
+    if (!target) return;
+    const r = await run(() => postJson<Results>(`/api/${kind}/sync`, { keys, source, ...target, createMissingGroups: true }));
+    if (r) await onDone(r);
+  };
+
   return (
     <Modal title={`Sync ${keys.length} ${def.noun}(s)`} onClose={onClose}>
       <div className="form">
@@ -591,7 +624,7 @@ function SyncDialog({
             ))}
           </select>
         </label>
-        <InstancePicker value={targets} onChange={setTargets} label="Targets" exclude={source} />
+        <TargetPicker targets={targets} label="Targets" exclude={source} />
         <table className="compact">
           <thead>
             <tr>
@@ -618,11 +651,7 @@ function SyncDialog({
           <button type="button"
             className="primary"
             disabled={busy || targetNames.length === 0}
-            onClick={() =>
-              void run(() =>
-                postJson<Results>(`/api/${kind}/sync`, { keys, source, instances: targetNames, createMissingGroups: true })
-              ).then((r) => r && onDone(r))
-            }
+            onClick={() => void sync()}
           >
             {busy ? 'Syncing…' : 'Sync now'}
           </button>
@@ -644,27 +673,33 @@ function DeleteDialog({
   onDone: (r: Results | undefined) => Promise<void>;
 }) {
   const def = defOf(kind);
-  const [targets, setTargets] = useState<Selection>(null);
+  const targets = useTargets({ viewed: true });
+  const confirm = useConfirmChange();
   const { busy, error, run } = useBusy();
+  const remove = async () => {
+    const target = await confirm({
+      title: `Delete ${String(keys.length)} ${def.noun}(s)`,
+      hosts: targets.names,
+      detail: <KeyList keys={keys} />,
+      action: 'Delete',
+      danger: true,
+    });
+    if (!target) return;
+    const r = await run(() => postJson<Results>(`/api/${kind}/delete`, { keys, ...target }));
+    if (r) await onDone(r);
+  };
   return (
     <Modal title={`Delete ${keys.length} ${def.noun}(s)`} onClose={onClose}>
       <div className="form">
-        <ul className="keylist mono">
-          {keys.slice(0, 20).map((k) => (
-            <li key={k}>{k}</li>
-          ))}
-          {keys.length > 20 && <li className="muted">…and {keys.length - 20} more</li>}
-        </ul>
-        <InstancePicker value={targets} onChange={setTargets} label="Delete from" />
+        <KeyList keys={keys} />
+        <TargetPicker targets={targets} label="Delete from" />
         <ErrorBox error={error} />
         <div className="row gap end">
           <button type="button" onClick={onClose}>Cancel</button>
           <button type="button"
             className="danger"
-            disabled={busy || noneSelected(targets)}
-            onClick={() =>
-              void run(() => postJson<Results>(`/api/${kind}/delete`, { keys, instances: requestInstances(targets) })).then((r) => r && onDone(r))
-            }
+            disabled={busy || targets.names.length === 0}
+            onClick={() => void remove()}
           >
             {busy ? 'Deleting…' : 'Delete'}
           </button>
@@ -674,19 +709,33 @@ function DeleteDialog({
   );
 }
 
-export function GravityRunner({ onClose, autoStart = false }: { onClose: () => void; autoStart?: boolean }) {
+function KeyList({ keys }: { keys: string[] }) {
+  return (
+    <ul className="keylist mono">
+      {keys.slice(0, 20).map((k) => (
+        <li key={k}>{k}</li>
+      ))}
+      {keys.length > 20 && <li className="muted">…and {keys.length - 20} more</li>}
+    </ul>
+  );
+}
+
+export function GravityRunner({ onClose }: { onClose: () => void }) {
   const [lines, setLines] = useState<{ seq: number; instance: string; line: string; cls?: string }[]>([]);
   const [running, setRunning] = useState(false);
   const [started, setStarted] = useState(false);
-  const [targets, setTargets] = useState<Selection>(null);
+  const targets = useTargets({ viewed: true });
+  const confirm = useConfirmChange();
   const { error, run } = useBusy();
 
-  const start = useCallback(async () => {
+  const start = async () => {
+    const target = await confirm({ title: 'Update gravity', hosts: targets.names, action: 'Run gravity' });
+    if (!target) return;
     setStarted(true);
     setRunning(true);
     setLines([]);
     await run(() =>
-      postStream('/api/actions/gravity', { instances: requestInstances(targets) }, (obj) => {
+      postStream('/api/actions/gravity', { ...target }, (obj) => {
         const o = obj as { instance: string; line?: string; done?: boolean; ok?: boolean; error?: string };
         setLines((prev) => [
           ...prev,
@@ -702,15 +751,7 @@ export function GravityRunner({ onClose, autoStart = false }: { onClose: () => v
       })
     );
     setRunning(false);
-  }, [run, targets]);
-
-  const autoStarted = useRef(false);
-  useEffect(() => {
-    if (autoStart && !autoStarted.current) {
-      autoStarted.current = true;
-      void start();
-    }
-  }, [autoStart, start]);
+  };
 
   return (
     <div className="card gravity">
@@ -726,8 +767,8 @@ export function GravityRunner({ onClose, autoStart = false }: { onClose: () => v
             Adlist changes take effect after gravity is rebuilt. Instances are updated one at a time.
           </p>
           <div className="row gap">
-            <InstancePicker value={targets} onChange={setTargets} label="Instances" />
-            <button type="button" className="primary" onClick={() => void start()} disabled={noneSelected(targets)}>
+            <TargetPicker targets={targets} label="Instances" />
+            <button type="button" className="primary" onClick={() => void start()} disabled={targets.names.length === 0}>
               Run gravity
             </button>
           </div>

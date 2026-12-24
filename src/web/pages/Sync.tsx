@@ -14,6 +14,7 @@ import { getJson, postJson } from '../api';
 import { ErrorBox, InstancePicker, Modal, noneSelected, ScheduleEditor, type Selection, scheduleText, useBusy } from '../components';
 import { useInstances, useSeveralSites } from '../instances';
 import { latestOnly } from '../latest';
+import { useConfirmChange } from '../targets';
 
 type Draft = Omit<SyncJob, 'id'>;
 
@@ -151,6 +152,7 @@ const STATUS_CLASS: Record<SyncRun['status'], string> = {
 export function Sync() {
   const instances = useInstances();
   const several = useSeveralSites();
+  const confirm = useConfirmChange();
   const [overview, setOverview] = useState<SyncOverview | null>(null);
   const [editing, setEditing] = useState<{ id: string | null; draft: Draft } | null>(null);
   const [dryRun, setDryRun] = useState<SyncRun | null>(null);
@@ -189,6 +191,14 @@ export function Sync() {
       const r = await run(() => postJson<SyncRun>(`/api/sync/jobs/${job.id}/run`, { dryRun: true }));
       if (r) setDryRun(r);
     } else {
+      const from = job.mode === 'two-way' ? undefined : (job.source ?? undefined);
+      const target = await confirm({
+        title: `Run the sync job "${job.name}"`,
+        hosts: job.participants.filter((n) => n !== from),
+        from,
+        action: 'Run now',
+      });
+      if (!target) return;
       await run(() => postJson(`/api/sync/jobs/${job.id}/run`, { dryRun: false }));
       await load();
     }

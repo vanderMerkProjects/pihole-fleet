@@ -33,6 +33,16 @@ export function useInstances(): Instance[] {
   return useMemo(() => (scope ? instances.filter((i) => i.site !== null && scope.includes(i.site)) : instances), [instances, scope]);
 }
 
+// The instances of every chosen site, also in a part of the page about one.
+export function useViewedInstances(): Instance[] {
+  const { instances, selected } = useFleet();
+  const everything = useContext(ScopeContext) === null;
+  return useMemo(
+    () => (everything ? instances : instances.filter((i) => i.site !== null && selected.includes(i.site))),
+    [instances, selected, everything]
+  );
+}
+
 // Reads from the instances this part of the page is about, and contacts no
 // others.
 export function useSiteGet(): <T>(path: string) => Promise<T> {

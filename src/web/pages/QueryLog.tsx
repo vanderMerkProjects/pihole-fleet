@@ -16,14 +16,12 @@ import { postJson, type Results } from '../api';
 import {
   ErrorBox,
   InstanceErrors,
-  InstancePicker,
   Modal,
-  noneSelected,
   ResultsPanel,
-  type Selection,
   useBusy,
 } from '../components';
 import { useInstances, useSiteGet } from '../instances';
+import { type ConfirmedTargets, TargetPicker, useConfirmChange, useTargets } from '../targets';
 import { latestOnly } from '../latest';
 import {
   localInputToSeconds,
@@ -117,6 +115,7 @@ function RuleNote({ row }: { row: QueryRow }) {
 export function QueryLog() {
   const instances = useInstances();
   const get = useSiteGet();
+  const confirm = useConfirmChange();
   // '' = every instance, combined into one log.
   const [view, setView] = useState('');
   const [draft, setDraft] = useState<QueryFilters>(EMPTY);
@@ -303,14 +302,19 @@ export function QueryLog() {
     setRange({ preset: 'custom', from, until });
   };
 
-  const addFromRow = (row: QueryRow, type: DomainType, comment: string, targets: string[]) =>
-    addToList(get, row.domain, type, comment, targets).then((results) => {
-      setAdded({
-        title: `${type === 'allow' ? 'Allow' : 'Deny'} ${row.domain}`,
-        results,
-        retry: (again) => void addFromRow(row, type, comment, again).catch((e: unknown) => { setError(e); }),
-      });
+  // False when cancelled.
+  const addFromRow = async (row: QueryRow, type: DomainType, comment: string, hosts: string[]): Promise<boolean> => {
+    const verb = type === 'allow' ? 'Allow' : 'Deny';
+    const target = await confirm({ title: `${verb} ${row.domain}`, hosts, action: verb });
+    if (!target) return false;
+    const results = await addToList(get, row.domain, type, comment, target);
+    setAdded({
+      title: `${verb} ${row.domain}`,
+      results,
+      retry: (again) => void addFromRow(row, type, comment, again).catch((e: unknown) => { setError(e); }),
     });
+    return true;
+  };
 
   const combined = !view && instances.length > 1;
   const rows = page?.rows ?? [];
@@ -554,8 +558,7 @@ export function QueryLog() {
           type={adding.type}
           onClose={() => { setAdding(null); }}
           onSubmit={async (comment, targets) => {
-            await addFromRow(adding.row, adding.type, comment, targets);
-            setAdding(null);
+            if (await addFromRow(adding.row, adding.type, comment, targets)) setAdding(null);
           }}
         />
       )}
@@ -578,12 +581,13 @@ const planFor = (matrix: Matrix<DomainEntry>, type: DomainType, domain: string, 
 // other groups; it is switched on and gets Default if it lacks either. An
 // instance whose entries can't be read is left alone (and can be retried):
 // adding is an upsert, and would overwrite an entry it can't see.
-async function addToList(get: ReturnType<typeof useSiteGet>, domain: string, type: DomainType, comment: string, targets: string[]): Promise<InstanceResult[]> {
+async function addToList(get: ReturnType<typeof useSiteGet>, domain: string, type: DomainType, comment: string, target: ConfirmedTargets): Promise<InstanceResult[]> {
+  const targets = target.instances;
   const matrix = await get<Matrix<DomainEntry>>('/api/domains');
   const plan = planFor(matrix, type, domain, targets);
   const entry = (c: string | null, groups: string[]) => ({ domain, type, kind: 'exact', comment: c, groups, enabled: true });
   const apply = async (e: ReturnType<typeof entry>, instances: string[]) =>
-    (await postJson<Results>('/api/domains/apply', { entries: [e], instances })).results;
+    (await postJson<Results>('/api/domains/apply', { entries: [e], instances, crossSite: target.crossSite })).results;
   const results: InstanceResult[] = [
     ...plan.present.map((instance): InstanceResult => ({ instance, ok: true, data: { unchanged: 1 } })),
     ...plan.unreadable.map((instance): InstanceResult => ({ instance, ok: false, error: UNREADABLE })),
@@ -607,9 +611,9 @@ function AllowDenyDialog({
   onClose: () => void;
   onSubmit: (comment: string, targets: string[]) => Promise<void>;
 }) {
-  const instances = useInstances();
   const get = useSiteGet();
-  const [targets, setTargets] = useState<Selection>(instances.length > 1 ? [row.instance] : null);
+  // The Pi-hole that answered the query, unless several sites are in view.
+  const targets = useTargets({ preset: [row.instance] });
   const [comment, setComment] = useState(COMMENT);
   const [matrix, setMatrix] = useState<Matrix<DomainEntry> | null>(null);
   const { busy, error, run } = useBusy();
@@ -618,7 +622,7 @@ function AllowDenyDialog({
     get<Matrix<DomainEntry>>('/api/domains').then(setMatrix, () => undefined);
   }, [get]);
 
-  const names = targets ?? instances.map((i) => i.name);
+  const names = targets.names;
   const entriesOf = (key: string) => matrix?.rows.find((r) => r.key === key)?.entries;
   const plan = matrix ? planFor(matrix, type, row.domain, names) : null;
   // Pi-hole lets an allow entry win over a deny entry for the same domain.
@@ -636,7 +640,7 @@ function AllowDenyDialog({
           Comment
           <input value={comment} onChange={(e) => { setComment(e.target.value); }} />
         </label>
-        <InstancePicker value={targets} onChange={setTargets} label="On" />
+        <TargetPicker targets={targets} label="On" />
         {plan && plan.present.length > 0 && (
           <p className="muted small">Already there and on: {plan.present.join(', ')}.</p>
         )}
@@ -663,7 +667,7 @@ function AllowDenyDialog({
           <button
             type="button"
             className="primary"
-            disabled={busy || noneSelected(targets)}
+            disabled={busy || names.length === 0}
             onClick={() => void run(() => onSubmit(comment, names))}
           >
             {busy ? 'Adding…' : verb}

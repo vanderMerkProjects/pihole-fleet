@@ -16,6 +16,15 @@ With several chosen, a page shows each site in a section of its own, so statisti
 mixed. The query log and backups show them in one list with the Pi-hole's name. *Sync jobs* and *Activity*
 always show every site.
 
+## Making changes
+
+Every change first shows the Pi-holes it goes to, by name and grouped by site, and asks you to confirm. A change to
+more than one site, or from one site to another, stands out in that question.
+
+- With one site in view, its Pi-holes start out selected.
+- With several in view nothing is selected: you tick the sites or Pi-holes the change is for.
+- Comparing pages (syncing entries, *Pi-hole settings*) work within one site, unless comparing across sites is on.
+
 ## What sites do
 
 - **Drift** is measured within a site. An entry that only one site has isn't missing in the others. *Also

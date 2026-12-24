@@ -5,7 +5,8 @@ import { own } from '../../shared/safe.js';
 import { postJson, type Results } from '../api';
 import { assignSlots } from '../chartColours';
 import { ErrorBox, fmt, InstanceErrors, ResultsPanel, timeAgo, useBusy } from '../components';
-import { useSiteGet } from '../instances';
+import { useFleet, useInstances, useSiteGet } from '../instances';
+import { useConfirmChange } from '../targets';
 
 const RANGES = [
   ['24h', 'Last 24 hours'],
@@ -30,6 +31,10 @@ export function Dashboard() {
   // slow 90-day request after switching to 24 h) is dropped.
   const latest = useRef(0);
   const get = useSiteGet();
+  const instances = useInstances();
+  const { sites } = useFleet();
+  const site = sites.length > 1 ? sites.find((s) => s.id === instances.at(0)?.site) : undefined;
+  const confirm = useConfirmChange();
   const load = useCallback(async () => {
     const seq = ++latest.current;
     const [s, st] = await Promise.all([
@@ -55,7 +60,14 @@ export function Dashboard() {
   }, [load]);
 
   const setBlocking = async (blocking: boolean, timer: number | null) => {
-    const r = await run(() => postJson<Results>('/api/blocking', { blocking, timer }));
+    const target = await confirm({
+      title: blocking ? 'Enable blocking' : `Disable blocking${timer ? ` for ${String(timer / 60)} minutes` : ''}`,
+      hosts: instances.map((i) => i.name),
+      action: blocking ? 'Enable' : 'Disable',
+      danger: !blocking,
+    });
+    if (!target) return;
+    const r = await run(() => postJson<Results>('/api/blocking', { blocking, timer, ...target }));
     if (r) {
       setResults(r.results);
       // A failed reload shows its error; the blocking change itself is done.
@@ -123,7 +135,7 @@ export function Dashboard() {
           </div>
         ))}
         <div className="card">
-          <strong>Blocking on all</strong>
+          <strong>Blocking on all{site && ` of ${site.name}`}</strong>
           <div className="row gap wrap top-gap">
             <button type="button" onClick={() => void setBlocking(true, null)} disabled={busy}>
               Enable

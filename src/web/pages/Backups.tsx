@@ -11,17 +11,14 @@ import {
 import { getJson, postJson } from '../api';
 import {
   ErrorBox,
-  InstancePicker,
   Modal,
-  noneSelected,
-  requestInstances,
   ResultsPanel,
   scheduleText,
-  type Selection,
   useBusy,
 } from '../components';
 import { useInstances } from '../instances';
 import { latestOnly } from '../latest';
+import { TargetPicker, useConfirmChange, useTargets } from '../targets';
 
 function size(bytes: number): string {
   if (bytes < 1024) return `${String(bytes)} B`;
@@ -37,7 +34,7 @@ export function Backups({ managed }: { managed: boolean }) {
   const [lastRun, setLastRun] = useState<BackupRun | null>(null);
   const [restoring, setRestoring] = useState<BackupItem | null>(null);
   const [restoreResults, setRestoreResults] = useState<InstanceResult[] | null>(null);
-  const [targets, setTargets] = useState<Selection>(null);
+  const targets = useTargets();
   const [dests, setDests] = useState<string[] | null>(null);
   const { busy, error, run } = useBusy();
 
@@ -64,7 +61,7 @@ export function Backups({ managed }: { managed: boolean }) {
 
   const backupNow = async () => {
     const r = await run(() =>
-      postJson<BackupRun>('/api/backups/run', { instances: requestInstances(targets), destinations: dests ?? undefined })
+      postJson<BackupRun>('/api/backups/run', { instances: targets.names, destinations: dests ?? undefined })
     );
     if (r) {
       setLastRun(r);
@@ -153,7 +150,7 @@ export function Backups({ managed }: { managed: boolean }) {
           <div className="card">
             <strong>Back up now</strong>
             <div className="form top-gap">
-              <InstancePicker value={targets} onChange={setTargets} label="Instances" />
+              <TargetPicker targets={targets} label="Instances" />
               <fieldset className="picker">
                 <legend>To</legend>
                 {overview.destinations.map((d) => (
@@ -175,7 +172,7 @@ export function Backups({ managed }: { managed: boolean }) {
               <button
                 type="button"
                 className="primary"
-                disabled={busy || noneSelected(targets) || dests?.length === 0}
+                disabled={busy || targets.names.length === 0 || dests?.length === 0}
                 onClick={() => void backupNow()}
               >
                 {busy ? 'Working…' : 'Back up now'}
@@ -306,7 +303,8 @@ function RestoreDialog({
   onDone: (r: InstanceResult[]) => void;
 }) {
   const instances = useInstances();
-  const [instance, setInstance] = useState(backup.instance ?? instances.at(0)?.name ?? '');
+  const [instance, setInstance] = useState(backup.instance ?? '');
+  const confirm = useConfirmChange();
   const [config, setConfig] = useState(false);
   const [dhcp, setDhcp] = useState(false);
   const [tables, setTables] = useState<Record<string, boolean>>(
@@ -315,12 +313,26 @@ function RestoreDialog({
   const { busy, error, run } = useBusy();
 
   const restore = async () => {
-    if (!window.confirm(`Restore the selected parts of this backup into ${instance}? Its current data is replaced.`)) return;
+    const target = await confirm({
+      title: 'Restore backup',
+      hosts: [instance],
+      from: backup.instance === instance ? undefined : backup.instance,
+      detail: (
+        <>
+          The selected parts are replaced with those of the backup of {backup.instance ?? `${backup.instanceSlug}, which is no longer here`} from{' '}
+          {new Date(backup.time).toLocaleString()}.
+        </>
+      ),
+      action: 'Restore',
+      danger: true,
+    });
+    if (!target) return;
     const r = await run(() =>
       postJson<{ results: InstanceResult[] }>('/api/backups/restore', {
         destination: backup.destination,
         name: backup.name,
         instance,
+        crossSite: target.crossSite,
         parts: { config, dhcp_leases: dhcp, gravity: tables },
       })
     );
@@ -341,6 +353,7 @@ function RestoreDialog({
               setInstance(e.target.value);
             }}
           >
+            {!instance && <option value="">Choose a Pi-hole</option>}
             {instances.map((i) => (
               <option key={i.name}>{i.name}</option>
             ))}

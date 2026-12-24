@@ -2,9 +2,10 @@ import { useCallback, useEffect, useId, useMemo, useState } from 'react';
 import { Navigate, NavLink, Route, Routes, useLocation } from 'react-router-dom';
 import type { ConfigOption, ConfigRow, InstanceResult, SettingsDiff } from '../../shared/types.js';
 import { postJson, type Results } from '../api';
-import { ErrorBox, InstanceErrors, InstancePicker, Modal, noneSelected, requestInstances, ResultsPanel, type Selection, useBusy } from '../components';
+import { ErrorBox, InstanceErrors, Modal, ResultsPanel, useBusy } from '../components';
 import { useInstances, useSiteGet } from '../instances';
 import { latestOnly } from '../latest';
+import { HostList, TargetPicker, useCrossSite, useTargets } from '../targets';
 import { DhcpForm } from './settings/DhcpForm';
 import { DnsForm } from './settings/DnsForm';
 import { type Change, show } from './settings/form';
@@ -25,7 +26,7 @@ const TABS = [
 
 export function Settings() {
   const [diff, setDiff] = useState<SettingsDiff | null>(null);
-  const [pending, setPending] = useState<{ changes: Change[]; targets: Selection } | null>(null);
+  const [pending, setPending] = useState<{ changes: Change[]; targets: string[] } | null>(null);
   // A row to set, or 'pick' to choose any setting first.
   const [editing, setEditing] = useState<ConfigRow | 'pick' | null>(null);
   // The last apply's results, with its changes so failed instances can be retried.
@@ -51,7 +52,7 @@ export function Settings() {
     void run(load);
   }, [load, run]);
 
-  const apply = (changes: Change[], targets: Selection) => {
+  const apply = (changes: Change[], targets: string[]) => {
     setPending({ changes, targets });
   };
 
@@ -134,7 +135,7 @@ function AllSettings({
 }: {
   diff: SettingsDiff;
   onSet: (row: ConfigRow) => void;
-  onApply: (changes: Change[], targets: Selection) => void;
+  onApply: (changes: Change[], targets: string[]) => void;
 }) {
   const instances = useInstances();
   const [showAll, setShowAll] = useState(false);
@@ -242,7 +243,7 @@ function SetValue({
   rows: ConfigRow[];
   initial: ConfigRow | null;
   onClose: () => void;
-  onNext: (c: Change, targets: Selection) => void;
+  onNext: (c: Change, targets: string[]) => void;
 }) {
   const [path, setPath] = useState(initial?.path ?? '');
   const settable = useMemo(() => rows.filter((r) => !r.secret), [rows]);
@@ -334,7 +335,7 @@ function parseValue(kind: Kind, text: string, options: ConfigOption[] = []): { v
   }
 }
 
-function ValueEditor({ row, onCancel, onNext }: { row: ConfigRow; onCancel: () => void; onNext: (c: Change, targets: Selection) => void }) {
+function ValueEditor({ row, onCancel, onNext }: { row: ConfigRow; onCancel: () => void; onNext: (c: Change, targets: string[]) => void }) {
   const instances = useInstances();
   const current = Object.values(row.values).filter((v) => v !== undefined);
   const sample = current.at(0) ?? row.default;
@@ -343,10 +344,8 @@ function ValueEditor({ row, onCancel, onNext }: { row: ConfigRow; onCancel: () =
   const [text, setText] = useState(toText(kind, sample));
   // Instances where an environment variable sets the value can't be changed:
   // leave them out unless every instance is locked.
-  const [targets, setTargets] = useState<Selection>(() => {
-    const open = instances.map((i) => i.name).filter((n) => !row.envLocked.includes(n));
-    return row.envLocked.length === 0 || open.length === 0 ? null : open;
-  });
+  const open = instances.map((i) => i.name).filter((n) => !row.envLocked.includes(n));
+  const targets = useTargets({ preset: open.length ? open : undefined });
   const [err, setErr] = useState('');
   const next = () => {
     const parsed = parseValue(kind, text, row.options);
@@ -354,7 +353,7 @@ function ValueEditor({ row, onCancel, onNext }: { row: ConfigRow; onCancel: () =
       setErr(parsed.error);
       return;
     }
-    onNext({ path: row.path, value: parsed.value }, targets);
+    onNext({ path: row.path, value: parsed.value }, targets.names);
   };
   const chosen = row.options?.find((o) => String(o.value) === text);
   const inputId = useId();
@@ -431,10 +430,10 @@ function ValueEditor({ row, onCancel, onNext }: { row: ConfigRow; onCancel: () =
         </div>
       )}
       {err && <div className="error-box">{err}</div>}
-      <InstancePicker value={targets} onChange={setTargets} />
+      <TargetPicker targets={targets} />
       <div className="row gap end">
         <button type="button" onClick={onCancel}>Cancel</button>
-        <button type="button" className="primary" onClick={next} disabled={noneSelected(targets)}>
+        <button type="button" className="primary" onClick={next} disabled={targets.names.length === 0}>
           Preview
         </button>
       </div>
@@ -449,18 +448,21 @@ function ApplyPreview({
   onDone,
 }: {
   changes: Change[];
-  targets: Selection;
+  targets: string[];
   onClose: () => void;
   onDone: (r: Results) => Promise<void>;
 }) {
   const [plan, setPlan] = useState<Plan | null>(null);
+  // "Use this" copies one instance's value.
+  const from = changes.find((c) => c.fromInstance)?.fromInstance;
+  const crossSite = useCrossSite()(targets, from);
   const { busy, error, run } = useBusy();
 
   useEffect(() => {
     void run(async () => {
-      setPlan(await postJson<Plan>('/api/settings/preview', { changes, instances: requestInstances(targets) }));
+      setPlan(await postJson<Plan>('/api/settings/preview', { changes, instances: targets, crossSite }));
     });
-  }, [changes, targets, run]);
+  }, [changes, targets, crossSite, run]);
 
   const total = plan ? Object.values(plan.perInstance).reduce((a, c) => a + c.length, 0) : 0;
   const restarts = plan ? Object.values(plan.perInstance).some((c) => c.some((x) => x.restartsDns)) : false;
@@ -468,6 +470,8 @@ function ApplyPreview({
   return (
     <Modal title="Review setting changes" onClose={onClose}>
       <div className="form">
+        <strong>You&apos;re about to do this on {targets.length === 1 ? 'this Pi-hole' : 'these Pi-holes'}:</strong>
+        <HostList hosts={targets} from={from} />
         {!plan && !error && <p className="muted">Calculating…</p>}
         {plan && (
           <>
@@ -515,7 +519,7 @@ function ApplyPreview({
             className="primary"
             disabled={busy || !plan || total === 0 || plan.problems.length > 0}
             onClick={() =>
-              void run(() => postJson<Results>('/api/settings/apply', { changes, instances: requestInstances(targets), expected: plan?.perInstance })).then((r) => r && onDone(r))
+              void run(() => postJson<Results>('/api/settings/apply', { changes, instances: targets, crossSite, expected: plan?.perInstance })).then((r) => r && onDone(r))
             }
           >
             {busy && plan ? 'Applying…' : `Apply ${total} change(s)`}

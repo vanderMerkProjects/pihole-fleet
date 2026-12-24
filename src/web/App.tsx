@@ -32,6 +32,7 @@ import { System } from './pages/System';
 import { Tools } from './pages/Tools';
 import { sitesShown } from './siteChoice';
 import { AllSites, PerSite, SiteBar } from './sites';
+import { ConfirmProvider } from './targets';
 
 type Features = { companions: boolean };
 
@@ -182,7 +183,7 @@ export function App() {
   };
 
   return (
-    <FleetContext.Provider value={fleet}>
+    <FleetContext.Provider value={fleet}><ConfirmProvider>
       <div className="shell">
         <aside className="sidebar">
           <div className="brand">
@@ -296,6 +297,6 @@ export function App() {
           )}
         </main>
       </div>
-    </FleetContext.Provider>
+    </ConfirmProvider></FleetContext.Provider>
   );
 }
