@@ -1,5 +1,5 @@
-import { existsSync, readFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { existsSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import cookieParser from 'cookie-parser';
 import express, { type Express, type NextFunction, type Request, type Response } from 'express';
@@ -251,15 +251,19 @@ export function securityHeaders(cfg: AppConfig) {
 export function serveSpa(app: Express): void {
   const here = dirname(fileURLToPath(import.meta.url));
   const webDir = join(here, '..', 'web');
-  const page = join(webDir, 'index.html');
-  if (!existsSync(page)) return;
-  // Read once: the page belongs to the running build, and serving it then
-  // needs no file access per request.
-  const html = readFileSync(page, 'utf8');
-  app.use(express.static(webDir, { index: false, maxAge: '1h' }));
-  app.get(/^\/(?!api\/|auth\/|setup\/).*/, (_req, res) => {
-    res.set('Cache-Control', 'no-store');
-    res.type('html').send(html);
+  if (!existsSync(webDir)) return;
+  const files = express.static(webDir, {
+    index: false,
+    maxAge: '1h',
+    setHeaders: (res, path) => {
+      if (basename(path) === 'index.html') res.setHeader('Cache-Control', 'no-store');
+    },
+  });
+  app.use(files);
+  // Every other path is a page of the app.
+  app.get(/^\/(?!api\/|auth\/|setup\/).*/, (req, res, next) => {
+    req.url = '/index.html';
+    files(req, res, next);
   });
 }
 
