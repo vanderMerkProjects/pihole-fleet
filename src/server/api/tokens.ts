@@ -4,6 +4,7 @@
 
 import { createHash, randomBytes } from 'node:crypto';
 import { z } from 'zod';
+import { siteIdSchema } from '../sites.js';
 import { API_SCOPES, API_TOKEN_PREFIX, type ApiScope, type ApiTokenView } from '../../shared/api.js';
 
 export const TOKEN_NAME = /^[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}$/;
@@ -16,6 +17,8 @@ export const scopesSchema = z
   .array(z.enum(API_SCOPES))
   .min(1, 'Choose at least one scope')
   .transform((s) => API_SCOPES.filter((x) => s.includes(x)));
+// The sites a token may use: ids, or "all". Left out: the original site.
+export const tokenSitesSchema = z.union([z.literal('all'), z.array(siteIdSchema).min(1, 'Choose at least one site')]);
 const sha256Schema = z
   .string({ error: 'must be a SHA-256 hash in quotes' })
   .regex(/^[0-9a-f]{64}$/, 'must be 64 lowercase hex characters (a SHA-256 hash)');
@@ -28,6 +31,8 @@ export const storedTokenSchema = z.object({
   created: z.string(),
   createdBy: z.string(),
   expires: z.string().nullable(),
+  // Missing in tokens made before there were several sites.
+  sites: tokenSitesSchema.optional(),
 });
 export type StoredToken = z.infer<typeof storedTokenSchema>;
 
@@ -41,6 +46,7 @@ export const fileTokensSchema = z
           scopes: scopesSchema,
           sha256: sha256Schema,
           expires: z.iso.datetime({ offset: true }).optional(),
+          sites: tokenSitesSchema.optional(),
         })
       )
       .optional(),
@@ -55,6 +61,7 @@ export interface ApiTokenConfig {
   created: string | null;
   createdBy: string | null;
   expires: string | null;
+  sites?: 'all' | string[] | undefined;
 }
 
 export function loadFileTokens(raw: unknown): ApiTokenConfig[] {
@@ -79,6 +86,7 @@ export function loadFileTokens(raw: unknown): ApiTokenConfig[] {
     created: null,
     createdBy: null,
     expires: t.expires ? new Date(t.expires).toISOString() : null,
+    ...(t.sites === undefined ? {} : { sites: t.sites }),
   }));
 }
 
@@ -156,6 +164,7 @@ export class TokenStore {
       createdBy: t.createdBy,
       expires: t.expires,
       expired: Boolean(t.expires && Date.parse(t.expires) <= now.getTime()),
+      sites: t.sites ?? null,
       lastUsed: this.lastUsed.get(t.sha256) ?? null,
     }));
   }

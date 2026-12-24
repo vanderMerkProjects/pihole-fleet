@@ -37,6 +37,7 @@ import {
   planTwoWay,
   snapshotOf,
 } from './planner.js';
+import { involvedIn, participantsOf, settingsSourceOf } from './jobs.js';
 import { handlerFor, keyFilter, type SyncItem } from './resources.js';
 import { field, own, setOwn } from '../../shared/safe.js';
 
@@ -102,6 +103,7 @@ export class SyncEngine {
       id: `run-${Date.now().toString(36)}-${randomBytes(3).toString('hex')}`,
       jobId: job.id,
       jobName: job.name,
+      instances: involvedIn(job, this.deps.cfg.sites),
       trigger: opts.trigger,
       dryRun: opts.dryRun,
       startedAt: new Date().toISOString(),
@@ -124,15 +126,13 @@ export class SyncEngine {
         const errs = run.errors.filter((e) => e.instance === instance);
         return errs.length ? { instance, ok: false, error: errs.map((e) => e.error).join('; ') } : { instance, ok: true, data: null };
       });
-      this.deps.audit.record(opts.user, `sync.${job.mode}`, `${job.name}: ${run.status}${run.message ? ` — ${run.message}` : ''}`, results);
+      this.deps.audit.record(opts.user, `sync.${job.mode}`, `${job.name}: ${run.status}${run.message ? ` — ${run.message}` : ''}`, results, run.instances);
     }
     return run;
   }
 
-  // The instances the job writes to (all when none are listed). Always a
-  // fresh array: callers may extend it without touching the job.
   private participants(job: SyncJob): string[] {
-    return job.instances.length ? [...job.instances] : this.deps.fleet.names();
+    return participantsOf(job, this.deps.cfg.sites);
   }
 
   private async readState(job: SyncJob): Promise<StateDoc> {
@@ -161,7 +161,7 @@ export class SyncEngine {
     const readers = [...targets];
     if (job.mode === 'one-way' && job.source && !readers.includes(job.source)) readers.push(job.source);
     const resources = SYNC_RESOURCES.filter((r) => field(job.resources, r).enabled);
-    const settingsSource = job.settings.enabled ? (job.settings.source ?? job.source) : null;
+    const settingsSource = settingsSourceOf(job);
 
     // Read everything first — lists, records and settings — and decide about
     // unreachable instances before anything is written.

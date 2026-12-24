@@ -10,6 +10,15 @@ instances:
     password: "app-password-2"
     insecureTls: true                            # accept a self-signed certificate
 
+# Sites (optional): for Pi-holes at different locations. All options: docs/sites.md
+# Give each instance above its site with `site: <id>`.
+# sites:
+#   default: site-a
+#   compareAcross: false                       # true: also compare sites with each other
+#   list:
+#     - { id: site-a, name: Site A }
+#     - { id: site-b, name: Site B }
+
 settingsDiff:
   # Settings that are expected to differ per instance are hidden from the diff.
   # These are added to the built-in defaults (interface, host replies, webserver
@@ -49,6 +58,7 @@ sync:
 #   tokens:
 #     - name: home-assistant
 #       scopes: [read, blocking]
+#       sites: [site-a]                  # or: all; only with several sites
 #       sha256: "0000000000000000000000000000000000000000000000000000000000000000"  # quoted
 #       expires: "2027-12-31T00:00:00Z"  # optional
 

@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import cookieParser from 'cookie-parser';
 import express, { type Express, type NextFunction, type Request, type Response } from 'express';
@@ -91,7 +91,7 @@ export function createApp(cfg: AppConfig, opts: AppOptions = {}): BuiltApp {
     if (!g) guardOf.set(a, (g = a.requireAuth()));
     return g;
   };
-  const backups = new BackupService(cfg.backups, fleet, ctx.audit);
+  const backups = new BackupService(cfg.backups, fleet, ctx.audit, () => cfg.sites.implied());
   backups.start();
   const sync = new SyncModule(cfg, fleet, ctx.audit, backups);
   const companions = opts.companions ?? new CompanionMonitor(cfg.companions);
@@ -132,7 +132,7 @@ export function createApp(cfg: AppConfig, opts: AppOptions = {}): BuiltApp {
     settingsRouter(ctx, registry),
     syncRouter(ctx, sync, registry),
     backupsRouter(ctx, backups, registry),
-    companionsRouter(companions, registry),
+    companionsRouter(ctx, companions, registry),
   ];
   const openApi = buildOpenApi(registry);
   const tokens = opts.tokens ?? new TokenStore(cfg.apiTokens);
@@ -252,10 +252,18 @@ export function serveSpa(app: Express): void {
   const here = dirname(fileURLToPath(import.meta.url));
   const webDir = join(here, '..', 'web');
   if (!existsSync(webDir)) return;
-  app.use(express.static(webDir, { index: false, maxAge: '1h' }));
-  app.get(/^\/(?!api\/|auth\/|setup\/).*/, (_req, res) => {
-    res.set('Cache-Control', 'no-store');
-    res.sendFile(join(webDir, 'index.html'));
+  const files = express.static(webDir, {
+    index: false,
+    maxAge: '1h',
+    setHeaders: (res, path) => {
+      if (basename(path) === 'index.html') res.setHeader('Cache-Control', 'no-store');
+    },
+  });
+  app.use(files);
+  // Every other path is a page of the app.
+  app.get(/^\/(?!api\/|auth\/|setup\/).*/, (req, res, next) => {
+    req.url = '/index.html';
+    files(req, res, next);
   });
 }
 

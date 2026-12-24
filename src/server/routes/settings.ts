@@ -7,7 +7,7 @@ import type { SettingsDiff } from '../../shared/types.js';
 import { buildSettingsRows } from '../fleet/diff.js';
 import { applySettingsPlanLocked, planSettings, readFlatConfig } from '../fleet/settings.js';
 import { type ApiRegistry, documented } from '../api/registry.js';
-import { checkInstances, type Ctx, instancesSchema, parseBody, userOf, wrap } from './context.js';
+import { type Ctx, parseBody, readable, resolveTargets, targetFields, userOf, wrap } from './context.js';
 
 // Never let a request-supplied path walk into object internals.
 const FORBIDDEN_SEGMENTS = new Set(['__proto__', 'prototype', 'constructor']);
@@ -34,7 +34,7 @@ const changeSchema = z
 
 const previewSchema = z.object({
   changes: z.array(changeSchema).min(1).max(200),
-  instances: instancesSchema,
+  ...targetFields,
 });
 
 // Apply must carry the preview the user approved (instance → [{path, from,
@@ -55,12 +55,14 @@ export function settingsRouter(ctx: Ctx, registry: ApiRegistry): Router {
   const r = express.Router();
   const api = documented(r, registry, 'Settings');
 
-  api.get('/settings', { scope: 'read', summary: 'Pi-hole settings compared across instances (secrets redacted), with the upstream DNS providers Pi-hole suggests' }, wrap(async (_req, res) => {
-    const { flat, errors, dnsServers } = await readFlatConfig(ctx.fleet);
+  api.get('/settings', { scope: 'read', summary: 'Pi-hole settings compared within each site (secrets redacted), with the upstream DNS providers Pi-hole suggests', bySite: true }, wrap(async (req, res) => {
+    const names = readable(ctx, req, res);
+    if (!names) return;
+    const { flat, errors, dnsServers } = await readFlatConfig(ctx.fleet, names);
     const body: SettingsDiff = {
-      instances: ctx.fleet.names(),
+      instances: names,
       errors,
-      rows: buildSettingsRows(ctx.fleet.names(), flat, ctx.cfg.settingsDiff.ignore),
+      rows: buildSettingsRows(names, flat, ctx.cfg.settingsDiff.ignore, ctx.cfg.sites.compareGroups(names)),
       dnsServers,
     };
     res.json(body);
@@ -70,8 +72,8 @@ export function settingsRouter(ctx: Ctx, registry: ApiRegistry): Router {
     const body = parseBody(previewSchema, req, res);
     if (!body) return;
     const sources = body.changes.map((c) => c.fromInstance).filter((s): s is string => Boolean(s));
-    if (!checkInstances(ctx, [...(body.instances ?? []), ...sources], res)) return;
-    const targets = body.instances ?? ctx.fleet.names();
+    const targets = resolveTargets(ctx, req, body, res, { sources });
+    if (!targets) return;
     res.json(await planSettings(ctx.fleet, body.changes, targets));
   }));
 
@@ -87,8 +89,8 @@ export function settingsRouter(ctx: Ctx, registry: ApiRegistry): Router {
     const body = parseBody(applySchema, req, res);
     if (!body) return;
     const sources = body.changes.map((c) => c.fromInstance).filter((s): s is string => Boolean(s));
-    if (!checkInstances(ctx, [...(body.instances ?? []), ...sources], res)) return;
-    const targets = body.instances ?? ctx.fleet.names();
+    const targets = resolveTargets(ctx, req, body, res, { sources });
+    if (!targets) return;
     // Plan, check against the approved preview and write while holding the
     // rolling lock, so a concurrent apply can't change the values in between.
     const outcome = await ctx.fleet.exclusive(async () => {
@@ -100,7 +102,7 @@ export function settingsRouter(ctx: Ctx, registry: ApiRegistry): Router {
         return { status: 409, body: { error: 'The settings changed since the preview. Review the changes again.' } };
       }
       const results = await applySettingsPlanLocked(ctx.fleet, p, targets);
-      ctx.audit.record(userOf(req), 'settings.apply', body.changes.map((c) => c.path).slice(0, 5).join(', '), results);
+      ctx.audit.record(userOf(req), 'settings.apply', body.changes.map((c) => c.path).slice(0, 5).join(', '), results, sources);
       return { status: 200, body: { results } };
     });
     res.status(outcome.status).json(outcome.body);

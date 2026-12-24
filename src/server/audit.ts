@@ -8,7 +8,8 @@ export class AuditLog {
   private nextId = 1;
   constructor(private readonly max = 200) {}
 
-  record(user: string, action: string, detail: string, results: InstanceResult[]): void {
+  record(user: string, action: string, detail: string, results: InstanceResult[], sources: string[] = []): void {
+    const others = sources.filter((s) => !results.some((r) => r.instance === s));
     const entry: AuditEntry = {
       id: this.nextId++,
       time: new Date().toISOString(),
@@ -16,6 +17,7 @@ export class AuditLog {
       action,
       detail,
       results: results.map((r) => (r.ok ? { instance: r.instance, ok: true } : { instance: r.instance, ok: false, error: r.error })),
+      ...(others.length ? { sources: [...new Set(others)] } : {}),
     };
     this.entries.unshift(entry);
     if (this.entries.length > this.max) this.entries.length = this.max;

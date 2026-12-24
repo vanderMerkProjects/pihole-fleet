@@ -5,7 +5,7 @@ import { z } from 'zod';
 import { setOwn } from '../../shared/safe.js';
 import type { NetworkDevice, NetworkDevices, NetworkInterfaces } from '../../shared/types.js';
 import { type ApiRegistry, documented } from '../api/registry.js';
-import { checkInstances, type Ctx, parseBody, userOf, wrap } from './context.js';
+import { checkInstances, type Ctx, parseBody, readable, userOf, wrap } from './context.js';
 
 export function networkRouter(ctx: Ctx, registry: ApiRegistry): Router {
   const r = express.Router();
@@ -13,9 +13,11 @@ export function networkRouter(ctx: Ctx, registry: ApiRegistry): Router {
 
   api.get(
     '/network/devices',
-    { scope: 'read', summary: "Devices in each instance's network table, most recently active first" },
-    wrap(async (_req, res) => {
-      const results = await ctx.fleet.runAll((c) => c.getNetworkDevices());
+    { scope: 'read', summary: "Devices in each instance's network table, most recently active first", bySite: true },
+    wrap(async (req, res) => {
+      const names = readable(ctx, req, res);
+      if (!names) return;
+      const results = await ctx.fleet.runAll((c) => c.getNetworkDevices(), names);
       const devices: NetworkDevice[] = [];
       const truncated: string[] = [];
       const errors: Record<string, string> = {};
@@ -30,7 +32,7 @@ export function networkRouter(ctx: Ctx, registry: ApiRegistry): Router {
       devices.sort(
         (a, b) => b.lastQuery - a.lastQuery || b.firstSeen - a.firstSeen || a.instance.localeCompare(b.instance) || a.id - b.id
       );
-      const body: NetworkDevices = { instances: ctx.fleet.names(), devices, truncated, errors };
+      const body: NetworkDevices = { instances: names, devices, truncated, errors };
       res.json(body);
     })
   );
@@ -50,7 +52,7 @@ export function networkRouter(ctx: Ctx, registry: ApiRegistry): Router {
     },
     wrap(async (req, res) => {
       const body = parseBody(deleteSchema, req, res);
-      if (!body || !checkInstances(ctx, [body.instance], res)) return;
+      if (!body || !checkInstances(ctx, req, [body.instance], res)) return;
       const results = await ctx.fleet.runAll(
         async (c) => ({ deleted: (await c.deleteNetworkDevice(body.id)) ? 1 : 0 }),
         [body.instance]
@@ -62,10 +64,12 @@ export function networkRouter(ctx: Ctx, registry: ApiRegistry): Router {
 
   api.get(
     '/network/interfaces',
-    { scope: 'read', summary: 'Network interfaces and default gateway of each instance' },
-    wrap(async (_req, res) => {
-      const results = await ctx.fleet.runAll((c) => c.getNetworkInfo());
-      const body: NetworkInterfaces = { instances: ctx.fleet.names(), hosts: [], errors: {} };
+    { scope: 'read', summary: 'Network interfaces and default gateway of each instance', bySite: true },
+    wrap(async (req, res) => {
+      const names = readable(ctx, req, res);
+      if (!names) return;
+      const results = await ctx.fleet.runAll((c) => c.getNetworkInfo(), names);
+      const body: NetworkInterfaces = { instances: names, hosts: [], errors: {} };
       for (const x of results) {
         if (x.ok) body.hosts.push({ instance: x.instance, ...x.data });
         else setOwn(body.errors, x.instance, x.error);

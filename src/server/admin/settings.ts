@@ -18,6 +18,7 @@ import { type AppConfig, DEFAULT_ALLOWLIST_CLAIM, type InstanceConfig, type Oidc
 import { replaceFile } from '../fsutil.js';
 import { resolveBackups, storedBackupsSchema } from '../backups/config.js';
 import { type CompanionSources, resolveCompanions, storedCompanionsSchema } from '../companions/config.js';
+import { Sites, storedSitesSchema } from '../sites.js';
 import { resolveTokens, storedTokenSchema } from '../api/tokens.js';
 
 const oidcSchema = z.object({
@@ -61,6 +62,8 @@ const storedSchema = z.object({
   companions: storedCompanionsSchema.optional(),
   // Missing in settings saved before API tokens existed.
   apiTokens: z.array(storedTokenSchema).optional(),
+  // Missing in settings saved before sites existed (then there is one site).
+  sites: storedSitesSchema.optional(),
 });
 
 export type StoredSettings = z.infer<typeof storedSchema>;
@@ -153,6 +156,8 @@ export interface Merged {
   companionWarnings: string[];
   // The part of `warnings` about API tokens.
   tokenWarnings: string[];
+  // The part of `warnings` about sites.
+  siteWarnings: string[];
 }
 
 // Combines the environment/YAML configuration with the stored settings.
@@ -183,6 +188,9 @@ export function mergeSettings(envCfg: AppConfig, stored: StoredSettings | null):
     instanceSources.set(i.name, 'app');
   }
 
+  const sites = Sites.resolve(envCfg.sitesBase, stored?.sites, instances.map((i) => i.name));
+  warnings.push(...sites.warnings);
+
   const backups = resolveBackups(envCfg.backupsBase, stored?.backups);
   warnings.push(...backups.warnings);
 
@@ -197,6 +205,11 @@ export function mergeSettings(envCfg: AppConfig, stored: StoredSettings | null):
   warnings.push(...companionWarnings);
 
   const tokens = resolveTokens(envCfg.apiTokens, stored?.apiTokens);
+  const siteIds = new Set(sites.sites.list.map((x) => x.id));
+  for (const t of tokens.tokens) {
+    const gone = Array.isArray(t.sites) ? t.sites.filter((x) => !siteIds.has(x)) : [];
+    if (gone.length) tokens.warnings.push(`API token "${t.name}" names site(s) that don't exist: ${gone.join(', ')}.`);
+  }
   warnings.push(...tokens.warnings);
 
   if (oidc && oidc.allowedEmails.length === 0 && oidc.allowedGroups.length === 0) {
@@ -216,6 +229,7 @@ export function mergeSettings(envCfg: AppConfig, stored: StoredSettings | null):
     cfg: {
       ...envCfg,
       instances,
+      sites: sites.sites,
       backups: backups.config,
       companions: companions.config,
       apiTokens: tokens.tokens,
@@ -234,6 +248,7 @@ export function mergeSettings(envCfg: AppConfig, stored: StoredSettings | null):
     backupWarnings: backups.warnings,
     companionWarnings,
     tokenWarnings: tokens.warnings,
+    siteWarnings: sites.warnings,
   };
 }
 

@@ -7,7 +7,7 @@ import { z } from 'zod';
 import { setOwn } from '../../shared/safe.js';
 import type { DhcpLeases, FleetDhcpLease, InstanceSystem, SystemOverview } from '../../shared/system.js';
 import { type ApiRegistry, documented } from '../api/registry.js';
-import { checkInstances, type Ctx, instancesSchema, parseBody, userOf, wrap } from './context.js';
+import { checkInstances, type Ctx, parseBody, readable, resolveTargets, targetFields, userOf, wrap } from './context.js';
 
 export function systemRouter(ctx: Ctx, registry: ApiRegistry): Router {
   const r = express.Router();
@@ -15,29 +15,33 @@ export function systemRouter(ctx: Ctx, registry: ApiRegistry): Router {
 
   api.get(
     '/system',
-    { scope: 'read', summary: 'Host, versions, FTL, DNS cache, DNS reply and DHCP metrics of each instance' },
-    wrap(async (_req, res) => {
-      const results = await ctx.fleet.runAll((c) => c.getSystemInfo());
+    { scope: 'read', summary: 'Host, versions, FTL, DNS cache, DNS reply and DHCP metrics of each instance', bySite: true },
+    wrap(async (req, res) => {
+      const names = readable(ctx, req, res);
+      if (!names) return;
+      const results = await ctx.fleet.runAll((c) => c.getSystemInfo(), names);
       const systems: Record<string, InstanceSystem> = {};
       const errors: Record<string, string> = {};
       for (const x of results) {
         if (x.ok) setOwn(systems, x.instance, x.data);
         else setOwn(errors, x.instance, x.error);
       }
-      const body: SystemOverview = { instances: ctx.fleet.names(), systems, errors };
+      const body: SystemOverview = { instances: names, systems, errors };
       res.json(body);
     })
   );
 
-  const targetSchema = z.object({ instances: instancesSchema });
+  const targetSchema = z.object(targetFields);
 
   api.post(
     '/actions/flushlogs',
     { scope: 'maintenance', summary: 'Flush the DNS log (pihole.log) of the selected instances', body: targetSchema },
     wrap(async (req, res) => {
       const body = parseBody(targetSchema, req, res);
-      if (!body || !checkInstances(ctx, body.instances, res)) return;
-      const results = await ctx.fleet.runAll(async (c) => { await c.flushLogs(); return null; }, body.instances);
+      if (!body) return;
+      const targets = resolveTargets(ctx, req, body, res);
+      if (!targets) return;
+      const results = await ctx.fleet.runAll(async (c) => { await c.flushLogs(); return null; }, targets);
       ctx.audit.record(userOf(req), 'flush.logs', '', results);
       res.json({ results });
     })
@@ -48,8 +52,10 @@ export function systemRouter(ctx: Ctx, registry: ApiRegistry): Router {
     { scope: 'maintenance', summary: 'Flush the network table of the selected instances', body: targetSchema },
     wrap(async (req, res) => {
       const body = parseBody(targetSchema, req, res);
-      if (!body || !checkInstances(ctx, body.instances, res)) return;
-      const results = await ctx.fleet.runAll(async (c) => { await c.flushNetwork(); return null; }, body.instances);
+      if (!body) return;
+      const targets = resolveTargets(ctx, req, body, res);
+      if (!targets) return;
+      const results = await ctx.fleet.runAll(async (c) => { await c.flushNetwork(); return null; }, targets);
       ctx.audit.record(userOf(req), 'flush.network', '', results);
       res.json({ results });
     })
@@ -57,12 +63,14 @@ export function systemRouter(ctx: Ctx, registry: ApiRegistry): Router {
 
   api.get(
     '/dhcp/leases',
-    { scope: 'read', summary: 'Active DHCP leases of each instance, and whether its DHCP server is on' },
-    wrap(async (_req, res) => {
+    { scope: 'read', summary: 'Active DHCP leases of each instance, and whether its DHCP server is on', bySite: true },
+    wrap(async (req, res) => {
+      const names = readable(ctx, req, res);
+      if (!names) return;
       const results = await ctx.fleet.runAll(async (c) => {
         const [leases, active] = await Promise.all([c.getDhcpLeases(), c.getDhcpActive()]);
         return { leases, active };
-      });
+      }, names);
       const leases: FleetDhcpLease[] = [];
       const dhcpActive: Record<string, boolean> = {};
       const errors: Record<string, string> = {};
@@ -75,7 +83,7 @@ export function systemRouter(ctx: Ctx, registry: ApiRegistry): Router {
         }
       }
       leases.sort((a, b) => a.instance.localeCompare(b.instance) || a.ip.localeCompare(b.ip, undefined, { numeric: true }));
-      const body: DhcpLeases = { instances: ctx.fleet.names(), leases, dhcpActive, errors };
+      const body: DhcpLeases = { instances: names, leases, dhcpActive, errors };
       res.json(body);
     })
   );
@@ -95,7 +103,7 @@ export function systemRouter(ctx: Ctx, registry: ApiRegistry): Router {
     },
     wrap(async (req, res) => {
       const body = parseBody(deleteLeaseSchema, req, res);
-      if (!body || !checkInstances(ctx, [body.instance], res)) return;
+      if (!body || !checkInstances(ctx, req, [body.instance], res)) return;
       const results = await ctx.fleet.runAll(
         async (c) => ({ deleted: (await c.deleteDhcpLease(body.ip)) ? 1 : 0 }),
         [body.instance]

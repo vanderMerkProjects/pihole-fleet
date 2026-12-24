@@ -40,12 +40,36 @@ why downloading them needs `backups`, not `read`.
 No token can reach the admin pages: Pi-hole instances, Sign-in, backup and companion settings,
 and the API tokens themselves. Those need a signed-in session.
 
+## Sites
+
+With one [site](sites.md), a change without a target applies to every instance. Once there are
+several, each change must say where it goes:
+
+- `instances`: a list of instance names, or
+- `site`: a site's id or name, or a list of them. All instances of those sites.
+
+A request with neither is refused with `400`; the answer lists the sites. A change that touches more
+than one site, or copies from one site to another, is refused too, unless it has `crossSite: true`.
+Sync jobs have the same `crossSite` field. Backups may cover several sites without it, because they change nothing.
+
+```bash
+curl -H "Authorization: Bearer pft_…" -H "Content-Type: application/json" \
+  -d '{"blocking": false, "timer": 300, "site": "site-a"}' https://fleet.example.com/api/v1/blocking
+```
+
+`GET /sites` lists the sites with their instances. Reads that cover several instances take
+`?site=site-a` (or `?site=site-a,site-b`), and otherwise cover every site the token may use. Drift is
+compared within each site.
+
+A token is limited to the sites it was made for: others look as if they don't exist. A token that
+names no site, such as one made before there were several, can use only the site that existed first.
+
 ## Making tokens
 
 ### In the app
 
 When the app stores its settings (`DATA_DIR` is set), make tokens on the **API tokens** page.
-Pick a name, the scopes, and when the token expires (30 days, 90 days, a year or never). The
+Pick a name, the scopes, the sites (once there are several), and when the token expires (30 days, 90 days, a year or never). The
 token appears once, when it is made: copy it then. The app keeps only a SHA-256 hash of it.
 
 Removing a token stops it at once. The page also shows when each token was last used since the
@@ -60,6 +84,7 @@ api:
   tokens:
     - name: home-assistant
       scopes: [read, blocking]
+      sites: [site-a]          # site ids, or `all`; only needed with several sites
       sha256: "3f1c…"          # 64 hex characters, in quotes
       expires: "2027-12-31T00:00:00Z"   # optional
 ```
@@ -80,6 +105,7 @@ ignoring case). The app lists it as set by the config file and can't remove it.
 
 | Status | Meaning |
 | --- | --- |
+| `400` | An invalid request, such as an unknown instance or site, or no target while there are several sites. |
 | `401` | No token, a token the app doesn't know, or an expired one. |
 | `403` | The token lacks the scope the route needs. |
 | `404` | No such route (also for the admin routes, which aren't part of the API). |

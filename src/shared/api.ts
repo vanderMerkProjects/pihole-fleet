@@ -45,6 +45,9 @@ export interface ApiTokenView {
   createdBy: string | null;
   expires: string | null;
   expired: boolean;
+  // Site ids it may use; null when made before there were several sites (it
+  // then has the original site).
+  sites: 'all' | string[] | null;
   // Since the app started.
   lastUsed: string | null;
 }
@@ -59,6 +62,8 @@ export interface ApiTokenInput {
   scopes: ApiScope[];
   // Days until it stops working; null = never.
   expiresInDays: number | null;
+  // Required once there are several sites.
+  sites?: 'all' | string[] | undefined;
 }
 
 // The token itself, shown once.

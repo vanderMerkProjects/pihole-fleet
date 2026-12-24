@@ -38,6 +38,9 @@ needs to be installed on the Pi-holes.
     (SLAAC + RA) and static leases; the privacy level, query logging and how long history is kept.
     A form starts from one instance's values, marks where the instances differ, and applies only
     what you change, through the same preview as above.
+- **Sites.** Pi-holes at different locations, or of different owners, can be grouped into sites.
+  Drift is then measured within each site, and a change never reaches another site by accident.
+  See [docs/sites.md](docs/sites.md).
 - **Dashboard.** Combined statistics, with ranges of 24 h (live) or 7, 30 or 90 days
   (long-term database):
   - queries, blocked and percentage;
@@ -178,7 +181,7 @@ also accept a `_FILE` variant, for example `SESSION_SECRET_FILE` or
 | Variable | Purpose |
 | --- | --- |
 | `PIHOLE_INSTANCES` | `name\|url\|password,…` (the same format as other homelab tools). Passwords containing a comma go in the YAML file instead. |
-| `CONFIG_FILE` | Optional YAML file with `instances`, `settingsDiff.ignore`, sync jobs, backups, Unbound/dnsdist endpoints (`companions`) and API tokens (`api.tokens`, see [docs/api.md](docs/api.md)). |
+| `CONFIG_FILE` | Optional YAML file with `instances`, `sites` (see [docs/sites.md](docs/sites.md)), `settingsDiff.ignore`, sync jobs, backups, Unbound/dnsdist endpoints (`companions`) and API tokens (`api.tokens`, see [docs/api.md](docs/api.md)). |
 | `BASE_URL` | The public URL. Used for the OIDC redirect; an `https://` URL also turns on `Secure` cookies. |
 | `PORT` | The listen port (default `8080`). |
 | `SESSION_SECRET` | Required for local and OIDC login set in the environment; at least 32 characters. With `DATA_DIR`, the app otherwise generates one and stores it. |

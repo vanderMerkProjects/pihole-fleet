@@ -139,7 +139,7 @@ describe('local login', () => {
     expect(me.user).toBe('admin');
 
     const list = await c.req('/api/instances');
-    expect(await list.json()).toEqual([{ name: 'one', url: fakeUrl }]);
+    expect(await list.json()).toEqual([{ name: 'one', url: fakeUrl, site: 'home' }]);
 
     const noCsrf = await c.post('/api/blocking', { blocking: false, timer: 60 });
     expect(noCsrf.status).toBe(403);

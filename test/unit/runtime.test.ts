@@ -935,7 +935,7 @@ describe('Backup settings page', () => {
     ).toBe(200);
     let v = await view();
     expect(v.schedule).toEqual({ source: 'app', value: { type: 'cron', expression: '0 3 * * *' } });
-    expect(v.instances).toEqual({ source: 'app', value: ['envpi'] });
+    expect(v.instances).toEqual({ source: 'app', value: ['envpi'], effective: ['envpi'] });
     expect(v.retention.keepDays).toEqual({ source: 'app', value: 14 });
     const overview = (await (await c.req('/api/backups')).json()) as BackupsOverview;
     expect(overview.nextRun).not.toBeNull();
@@ -944,7 +944,7 @@ describe('Backup settings page', () => {
     expect((await save({ instances: [], retention: { keepDays: null } })).status).toBe(200);
     v = await view();
     expect(v.retention.keepDays).toEqual({ source: 'default', value: null });
-    expect(v.instances).toEqual({ source: 'default', value: [] });
+    expect(v.instances).toEqual({ source: 'default', value: [], effective: ['envpi'] });
   });
 
   it('tests and stores S3 credentials, keeps them on edits, and never shows them', async () => {

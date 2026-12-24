@@ -1,0 +1,429 @@
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { createServer, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import express from 'express';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import type { ApiScope, ApiTokenCreated, ApiTokenSettingsView } from '../../src/shared/api.js';
+import type { AuditEntry, BackupSettingsView, InstanceView, MeResponse, SiteSettingsView, SitesView, SyncJobView, SyncOverview, SyncRun } from '../../src/shared/types.js';
+import { newToken } from '../../src/server/api/tokens.js';
+import { AuditLog } from '../../src/server/audit.js';
+import { loadConfig } from '../../src/server/config.js';
+import { buildMatrix, buildSettingsRows, flattenDetailedConfig } from '../../src/server/fleet/diff.js';
+import { Runtime } from '../../src/server/runtime.js';
+import { loadFileSites, newSiteId, Sites, type SitesBase, type StoredSites } from '../../src/server/sites.js';
+
+const noFile: SitesBase = { list: [], assigned: new Map<string, string>() };
+const two: StoredSites = {
+  list: [{ id: 'site-a', name: 'Site A' }, { id: 'site-b', name: 'Site B' }],
+  original: 'site-a',
+  assigned: { a1: 'site-a', a2: 'site-a', b1: 'site-b' },
+};
+const names = ['a1', 'a2', 'b1'];
+const resolve = (stored?: StoredSites, instances = names, base = noFile) => Sites.resolve(base, stored, instances);
+
+describe('sites', () => {
+  it('puts every instance in one site while none are set up', () => {
+    const { sites, warnings } = resolve();
+    expect(warnings).toEqual([]);
+    expect(sites.several).toBe(false);
+    expect(sites.groups()).toEqual([names]);
+    expect(sites.of('b1')).toBe(sites.defaultId);
+    expect(sites.implied()).toEqual(names);
+  });
+
+  it('groups by site, and tells when instances span sites', () => {
+    const { sites } = resolve(two);
+    expect(sites.several).toBe(true);
+    expect(sites.groups()).toEqual([['a1', 'a2'], ['b1']]);
+    expect(sites.compareGroups(names)).toEqual([['a1', 'a2'], ['b1']]);
+    expect(resolve({ ...two, compareAcross: true }).sites.compareGroups(names)).toEqual([names]);
+    expect(sites.spans(['a1', 'a2'])).toBe(false);
+    expect(sites.spans(['a1', 'b1'])).toBe(true);
+    expect(sites.describe(['a1', 'b1'])).toBe('Site A (a1); Site B (b1)');
+    expect(sites.find('SITE B')?.id).toBe('site-b');
+    expect(sites.find('nope')).toBeUndefined();
+  });
+
+  it('keeps what names no site with the original site, also when the default changes', () => {
+    const { sites } = resolve({ ...two, default: 'site-b' });
+    expect(sites.defaultId).toBe('site-b');
+    expect(sites.implied()).toEqual(['a1', 'a2']);
+    expect(sites.implied('b1')).toEqual(['b1']);
+    // With the original site gone, nothing falls to another site.
+    const gone = resolve({ ...two, original: 'old' });
+    expect(gone.sites.implied()).toEqual([]);
+    expect(gone.warnings.join()).toMatch(/"old" no longer exists/);
+    const other = resolve({ list: [{ id: 'site-b', name: 'Site B' }], original: 'site-a', assigned: {} });
+    expect(other.sites.several).toBe(false);
+    expect(other.sites.implied()).toEqual([]);
+  });
+
+  it('leaves an instance without a site unassigned once there are several', () => {
+    const { sites, warnings } = resolve(two, [...names, 'new', 'other']);
+    expect(sites.of('new')).toBeNull();
+    expect(warnings).toHaveLength(2);
+    expect(sites.spans(['new', 'other'])).toBe(true);
+    expect(sites.implied()).not.toContain('new');
+    // A site that is named but missing never falls back to the only one.
+    const lone = resolve({ list: [], assigned: { a1: 'gone' } }, ['a1']).sites;
+    expect(lone.of('a1')).toBeNull();
+    expect([lone.several, lone.limited]).toEqual([true, true]);
+    expect(lone.implied()).toEqual([]);
+  });
+
+  it('lets the config file win, and refuses duplicates in it', () => {
+    const base = loadFileSites({ list: [{ id: 'site-a', name: 'From file' }, { id: 'site-c' }] }, new Map([['a1', 'site-c']]));
+    const { sites, warnings } = resolve(two, names, base);
+    expect(sites.list.map((s) => [s.id, s.name, s.source])).toEqual([['site-a', 'From file', 'env'], ['site-c', 'site-c', 'env'], ['site-b', 'Site B', 'app']]);
+    expect(sites.of('a1')).toBe('site-c');
+    expect(warnings).toHaveLength(1);
+    expect(() => loadFileSites({ list: [{ id: 'x' }, { id: 'x' }] }, new Map())).toThrow(/used twice/);
+    expect(() => loadFileSites({ list: [{ id: 'x' }, { id: 'y', name: 'X' }] }, new Map())).toThrow(/same id or name/);
+  });
+
+  it('makes ids from names', () => {
+    expect(newSiteId('Café du Nord!', [])).toBe('cafe-du-nord');
+    expect(newSiteId('Site B', ['site-b'])).toBe('site-b-2');
+    expect(newSiteId('日本', [])).toBe('site');
+  });
+});
+
+describe('activity', () => {
+  it('names the source of a copy, unless it was changed too', () => {
+    const log = new AuditLog();
+    log.record('u', 'sync', '', [{ instance: 'b1', ok: true, data: null }], ['a1', 'b1']);
+    log.record('u', 'sync', '', [{ instance: 'b1', ok: true, data: null }], ['b1']);
+    expect(log.list().map((e) => e.sources)).toEqual([undefined, ['a1']]);
+  });
+});
+
+describe('drift per site', () => {
+  const groups = [['a1', 'a2'], ['b1']];
+  const key = (e: { k: string }) => e.k;
+  const row = (data: Record<string, { k: string; v: number }[]>, by?: string[][]) => buildMatrix(names, data, {}, key, ['v'], by).rows[0]?.status;
+  it('does not count another site as missing or different', () => {
+    const e = (v: number) => [{ k: 'x', v }];
+    expect(row({ a1: e(1), a2: e(1), b1: [] })).toBe('missing');
+    expect(row({ a1: e(1), a2: e(1), b1: [] }, groups)).toBe('same');
+    expect(row({ a1: e(1), a2: e(1), b1: e(2) }, groups)).toBe('same');
+    expect(row({ a1: e(1), a2: e(2), b1: e(1) }, groups)).toBe('differs');
+    expect(row({ a1: e(1), a2: [], b1: e(1) }, groups)).toBe('missing');
+  });
+  it('compares settings within a site', () => {
+    const flat = (v: string) => flattenDetailedConfig({ dns: { x: { value: v, type: 'string', default: '', flags: {} } } });
+    const data = { a1: flat('1'), a2: flat('1'), b1: flat('2') };
+    expect(buildSettingsRows(names, data, [])[0]?.differs).toBe(true);
+    expect(buildSettingsRows(names, data, [], groups)[0]?.differs).toBe(false);
+  });
+});
+
+const listen = (handler: Parameters<typeof createServer>[1]): Promise<{ server: Server; url: string }> =>
+  new Promise((done) => {
+    const server = createServer(handler).listen(0, '127.0.0.1', () => {
+      done({ server, url: `http://127.0.0.1:${String((server.address() as AddressInfo).port)}` });
+    });
+  });
+
+describe('changes with several sites', () => {
+  // Names of the instances whose blocking state was written.
+  let written: string[] = [];
+  const servers: Server[] = [];
+  let base = '';
+  let runtime: Runtime;
+  let env: Record<string, string>;
+  const urls = new Map<string, string>();
+  let csrf = '';
+  let cookie = '';
+
+  const boot = async () => {
+    runtime = await Runtime.start(loadConfig(env), { log: () => undefined });
+    const s = await listen(runtime.handle);
+    servers.push(s.server);
+    base = s.url;
+    const me = await fetch(`${base}/auth/me`);
+    cookie = me.headers.getSetCookie().map((x) => x.split(';')[0]).join('; ');
+    csrf = ((await me.json()) as MeResponse).csrfToken ?? '';
+  };
+  const req = async (method: string, path: string, json?: unknown, token?: string) => {
+    const headers: Record<string, string> = token ? { authorization: `Bearer ${token}` } : { cookie, 'x-csrf-token': csrf };
+    if (json !== undefined) headers['content-type'] = 'application/json';
+    const res = await fetch(`${base}${token ? '/api/v1' : '/api'}${path}`, { method, headers, body: json === undefined ? undefined : JSON.stringify(json) });
+    return { status: res.status, body: (await res.json()) as unknown };
+  };
+  const block = (target: object, token?: string) => req('POST', '/blocking', { blocking: true, ...target }, token);
+  const makeToken = async (name: string, scopes: ApiScope[], sites?: string[] | 'all') =>
+    req('POST', '/admin/tokens', { name, scopes, expiresInDays: null, ...(sites ? { sites } : {}) });
+  const siteView = async () => (await req('GET', '/admin/sites')).body as SiteSettingsView;
+  let oldToken = '';
+
+  beforeAll(async () => {
+    for (const name of names) {
+      const app = express();
+      app.use(express.json());
+      app.post('/api/auth', (_q, r) => { r.json({ session: { valid: true, sid: 's', validity: 300 } }); });
+      app.delete('/api/auth', (_q, r) => { r.status(204).end(); });
+      app.get('/api/dns/blocking', (_q, r) => { r.json({ blocking: 'enabled', timer: null }); });
+      app.post('/api/dns/blocking', (_q, r) => {
+        written.push(name);
+        r.json({ blocking: 'enabled', timer: null });
+      });
+      const s = await listen(app);
+      servers.push(s.server);
+      urls.set(name, s.url);
+    }
+    env = {
+      PORT: '0',
+      AUTH_DISABLED: 'true',
+      DATA_DIR: mkdtempSync(join(tmpdir(), 'pf-sites-')),
+      PIHOLE_INSTANCES: `a1|${urls.get('a1') ?? ''}|x,a2|${urls.get('a2') ?? ''}|x`,
+    };
+    await boot();
+  });
+  beforeEach(() => {
+    written = [];
+  });
+  afterAll(async () => {
+    for (const s of servers) s.close();
+    await runtime.stop();
+  });
+
+  it('works as before with one site', async () => {
+    expect((await block({})).status).toBe(200);
+    expect(written.sort()).toEqual(['a1', 'a2']);
+    const made = await makeToken('old', ['read', 'blocking', 'sync']);
+    expect(made.status).toBe(201);
+    oldToken = (made.body as ApiTokenCreated).token;
+    // Saved without instances: all of them, then and later.
+    expect((await req('POST', '/sync/jobs', { name: 'both', mode: 'two-way' })).status).toBe(201);
+    expect((await siteView()).sites).toMatchObject([{ id: 'home', instances: ['a1', 'a2'], removable: false }]);
+  });
+
+  it('adds a site and an instance in it, which must name its site', async () => {
+    expect((await req('POST', '/admin/sites', { name: 'Site B' })).status).toBe(200);
+    expect((await req('POST', '/admin/sites', { name: 'site b' })).status).toBe(409);
+    expect((await req('PUT', '/admin/sites/home', { name: 'Site A' })).status).toBe(200);
+    const b1 = { name: 'b1', url: urls.get('b1'), password: 'x', insecureTls: false };
+    expect((await req('POST', '/admin/instances', b1)).status).toBe(400);
+    expect((await req('POST', '/admin/instances', { ...b1, site: 'nope' })).status).toBe(404);
+    expect((await req('POST', '/admin/instances', { ...b1, site: 'site-b' })).status).toBe(200);
+    expect(((await req('GET', '/admin/instances')).body as InstanceView[]).map((i) => [i.name, i.site])).toEqual([['a1', 'home'], ['a2', 'home'], ['b1', 'site-b']]);
+    expect((await req('GET', '/sites')).body as SitesView).toMatchObject({ default: 'home', unassigned: [], compareAcross: false });
+  });
+
+  it('refuses a change that names no target, or that spans sites unasked', async () => {
+    const none = await block({});
+    expect(none.status).toBe(400);
+    expect(none.body).toMatchObject({ sites: [{ id: 'home', instances: ['a1', 'a2'] }, { id: 'site-b', instances: ['b1'] }] });
+    expect((await block({ instances: ['a1', 'b1'] })).status).toBe(400);
+    expect((await block({ site: ['home', 'site-b'] })).status).toBe(400);
+    expect((await block({ site: 'nope' })).status).toBe(400);
+    expect((await block({ site: 'home', instances: ['a1'] })).status).toBe(400);
+    expect(written).toEqual([]);
+    expect((await block({ site: 'Site B' })).status).toBe(200);
+    expect(written).toEqual(['b1']);
+    expect((await block({ site: ['home', 'site-b'], crossSite: true })).status).toBe(200);
+    expect(written.sort()).toEqual(['a1', 'a2', 'b1', 'b1']);
+  });
+
+  it('refuses copying from another site unasked', async () => {
+    const copy = { keys: ['k'], source: 'a1', instances: ['b1'] };
+    for (const path of ['/domains/sync', '/dns/hosts/sync']) {
+      const r = await req('POST', path, copy);
+      expect([path, r.status, JSON.stringify(r.body)]).toEqual([path, 400, expect.stringMatching(/crossSite/)]);
+    }
+    const setting = { changes: [{ path: 'dns.port', fromInstance: 'a1' }], instances: ['b1'], expected: {} };
+    for (const path of ['/settings/preview', '/settings/apply']) {
+      expect(JSON.stringify((await req('POST', path, setting)).body)).toMatch(/crossSite/);
+    }
+  });
+
+  it('keeps jobs, backups and old tokens with the original site', async () => {
+    const jobs = async () => ((await req('GET', '/sync')).body as SyncOverview).jobs;
+    expect((await jobs()).map((j) => j.participants)).toEqual([['a1', 'a2']]);
+    expect(((await req('GET', '/admin/backups')).body as BackupSettingsView).instances).toMatchObject({ value: [], effective: ['a1', 'a2'] });
+    expect((await req('PUT', '/admin/sites', { default: 'site-b' })).status).toBe(200);
+    expect((await jobs()).map((j) => j.participants)).toEqual([['a1', 'a2']]);
+    expect((await block({ site: 'site-b' }, oldToken)).status).toBe(400);
+    expect((await block({ instances: ['b1'] }, oldToken)).status).toBe(400);
+    expect(written).toEqual([]);
+    expect(((await req('GET', '/instances', undefined, oldToken)).body as { name: string }[]).map((i) => i.name)).toEqual(['a1', 'a2']);
+    expect((await req('PUT', '/admin/sites', { default: 'home' })).status).toBe(200);
+  });
+
+  it('saves a job across sites only when it says so', async () => {
+    const job = { name: 'x', mode: 'one-way', source: 'a1', instances: ['b1'] };
+    expect((await req('POST', '/sync/jobs', job)).status).toBe(400);
+    const made = await req('POST', '/sync/jobs', { ...job, crossSite: true });
+    expect(made.status).toBe(201);
+    // Out of sight for a token of one site.
+    const id = (made.body as SyncJobView).id;
+    expect(((await req('GET', '/sync', undefined, oldToken)).body as SyncOverview).jobs.map((j) => j.name)).toEqual(['both']);
+    expect((await req('POST', `/sync/jobs/${id}/run`, { dryRun: true }, oldToken)).status).toBe(400);
+    expect((await req('POST', `/sync/jobs/${id}/delete`, {}, oldToken)).status).toBe(400);
+    expect((await req('POST', '/sync/jobs', { ...job, crossSite: true }, oldToken)).status).toBe(400);
+    expect((await req('POST', `/sync/jobs/${id}/delete`, {})).status).toBe(200);
+  });
+
+  it('counts the source a two-way job copies settings from', async () => {
+    const job = { name: 'y', mode: 'two-way', source: 'b1', instances: ['a1', 'a2'], settings: { enabled: true, include: ['dns.*'] } };
+    expect(JSON.stringify((await req('POST', '/sync/jobs', job)).body)).toMatch(/more than one site/);
+    expect((await req('POST', '/sync/jobs', { ...job, crossSite: true }, oldToken)).status).toBe(400);
+  });
+
+  it('hides runs that involved another site from a limited token', async () => {
+    const made = await req('POST', '/sync/jobs', { name: 'z', mode: 'one-way', source: 'a1', instances: ['b1'], crossSite: true });
+    const id = (made.body as SyncJobView).id;
+    expect((await req('POST', `/sync/jobs/${id}/run`, { dryRun: true })).status).toBe(200);
+    expect((await req('POST', `/sync/jobs/${id}`, { name: 'z', mode: 'one-way', source: 'a1', instances: ['a2'] })).status).toBe(200);
+    const runs = async (token?: string) => ((await req('GET', `/sync/runs?job=${id}`, undefined, token)).body as SyncRun[]).map((r) => r.instances);
+    expect(await runs()).toEqual([['a1', 'b1']]);
+    expect(await runs(oldToken)).toEqual([]);
+    expect((await req('POST', `/sync/jobs/${id}/run`, { dryRun: true }, oldToken)).status).toBe(200);
+    expect(await runs(oldToken)).toEqual([['a1', 'a2']]);
+    expect((await req('POST', `/sync/jobs/${id}/delete`, {})).status).toBe(200);
+  });
+
+  it('refuses moving the source of a job that writes to its whole site', async () => {
+    const made = await req('POST', '/sync/jobs', { name: 'w', mode: 'one-way', source: 'a1' });
+    const moved = await req('PUT', '/admin/instances/a1/site', { site: 'site-b' });
+    expect([moved.status, JSON.stringify(moved.body)]).toEqual([409, expect.stringMatching(/copies from/)]);
+    expect((await req('POST', `/sync/jobs/${(made.body as SyncJobView).id}/delete`, {})).status).toBe(200);
+  });
+
+  it('limits tokens to their sites', async () => {
+    expect((await makeToken('none', ['read'])).status).toBe(400);
+    expect((await makeToken('unknown', ['read'], ['nope'])).status).toBe(404);
+    const b = ((await makeToken('b', ['read', 'blocking'], ['site-b'])).body as ApiTokenCreated).token;
+    expect((await block({ instances: ['b1'] }, b)).status).toBe(200);
+    expect((await block({ instances: ['a1'] }, b)).status).toBe(400);
+    expect(written).toEqual(['b1']);
+    expect(((await req('GET', '/status', undefined, b)).body as { name: string }[]).map((s) => s.name)).toEqual(['b1']);
+    expect((await req('GET', '/status?site=home', undefined, b)).status).toBe(400);
+    expect((await req('GET', '/sites', undefined, b)).body as SitesView).toMatchObject({ sites: [{ id: 'site-b' }], default: null });
+    // Only what stayed within its site: no app changes, no cross-site ones.
+    const seen = (await req('GET', '/audit', undefined, b)).body as AuditEntry[];
+    expect(seen.length).toBeGreaterThan(0);
+    expect(seen.every((e) => e.results.length > 0 && e.results.every((x) => x.instance === 'b1'))).toBe(true);
+    const all = ((await makeToken('all', ['read'], 'all')).body as ApiTokenCreated).token;
+    expect(((await req('GET', '/instances', undefined, all)).body as unknown[]).length).toBe(3);
+    expect(((await req('GET', '/admin/tokens')).body as ApiTokenSettingsView).tokens.map((t) => [t.name, t.sites])).toEqual([['old', null], ['b', ['site-b']], ['all', 'all']]);
+  });
+
+  it('moves instances, and removes only sites nothing refers to', async () => {
+    expect((await req('PUT', '/admin/instances/a2/site', { site: 'site-b' })).status).toBe(200);
+    // The two-way job now has one instance left, still of the original site.
+    expect(((await req('GET', '/sync')).body as SyncOverview).jobs[0]?.participants).toEqual(['a1']);
+    expect((await req('PUT', '/admin/instances/a2/site', { site: 'home' })).status).toBe(200);
+    expect((await req('DELETE', '/admin/sites/home')).status).toBe(409);
+    expect((await req('DELETE', '/admin/sites/site-b')).status).toBe(409);
+    expect((await req('DELETE', '/admin/instances/b1')).status).toBe(200);
+    // A token still names it.
+    expect((await req('DELETE', '/admin/sites/site-b')).status).toBe(409);
+    expect((await req('DELETE', '/admin/tokens/b')).status).toBe(200);
+    expect((await req('DELETE', '/admin/sites/site-b')).status).toBe(200);
+    expect((await block({})).status).toBe(200);
+  });
+
+  it('leaves a new instance from the environment out until it has a site', async () => {
+    expect((await req('POST', '/admin/sites', { name: 'Site B' })).status).toBe(200);
+    await runtime.stop();
+    env.PIHOLE_INSTANCES = `${env.PIHOLE_INSTANCES ?? ''},b1|${urls.get('b1') ?? ''}|x`;
+    await boot();
+    expect((await siteView()).warnings.join()).toMatch(/"b1" has no site/);
+    expect((await req('GET', '/sites')).body).toMatchObject({ unassigned: ['b1'] });
+    expect((await block({ site: ['home', 'site-b'], crossSite: true })).status).toBe(200);
+    expect(written.sort()).toEqual(['a1', 'a2']);
+    expect((await req('PUT', '/admin/instances/b1/site', { site: 'site-b' })).status).toBe(200);
+    expect((await req('GET', '/sites')).body).toMatchObject({ unassigned: [] });
+  });
+});
+
+describe('sites in the config file', () => {
+  it('reads sites, instance sites and token sites', () => {
+    const file = join(mkdtempSync(join(tmpdir(), 'pf-sites-cfg-')), 'config.yml');
+    writeFileSync(
+      file,
+      `sites: { default: site-b, compareAcross: true, list: [{ id: site-a, name: Site A }, { id: site-b }] }
+instances:
+  - { name: a1, url: "http://192.0.2.1", password: x, site: site-a }
+  - { name: b1, url: "http://192.0.2.2", password: x, site: site-b }
+api: { tokens: [{ name: t, scopes: [read], sites: [site-a], sha256: "${'a'.repeat(64)}" }] }
+`
+    );
+    // PIHOLE_INSTANCES overrides the address and keeps the site.
+    const cfg = loadConfig({ CONFIG_FILE: file, AUTH_DISABLED: 'true', PIHOLE_INSTANCES: 'a1|http://192.0.2.9|y' });
+    expect(cfg.sites.defaultId).toBe('site-b');
+    expect(cfg.sites.compareAcross).toBe(true);
+    expect([cfg.sites.of('a1'), cfg.sites.of('b1')]).toEqual(['site-a', 'site-b']);
+    expect(cfg.apiTokens[0]?.sites).toEqual(['site-a']);
+  });
+
+  it('remembers the original site, and holds tokens to a site that is gone', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'pf-sites-start-'));
+    const file = join(dir, 'config.yml');
+    const { token, sha256 } = newToken();
+    const start = (sites: string) => {
+      writeFileSync(
+        file,
+        `sites: ${sites}
+instances:
+  - { name: a1, url: "http://127.0.0.1:1", password: x, site: site-a }
+  - { name: b1, url: "http://127.0.0.1:1", password: x, site: site-b }
+api: { tokens: [{ name: t, scopes: [read, blocking], sites: [site-a], sha256: "${sha256}" }] }
+`
+      );
+      return Runtime.start(loadConfig({ CONFIG_FILE: file, AUTH_DISABLED: 'true', DATA_DIR: dir }), { log: () => undefined });
+    };
+    const list = 'list: [{ id: site-a }, { id: site-b }]';
+    let r = await start(`{ default: site-a, ${list} }`);
+    await r.stop();
+    r = await start(`{ default: site-b, ${list} }`);
+    expect([r.config.sites.defaultId, r.config.sites.originalId]).toEqual(['site-b', 'site-a']);
+    await r.stop();
+    r = await start(`{ original: site-b, ${list} }`);
+    expect(r.config.sites.originalId).toBe('site-b');
+    await r.stop();
+
+    writeFileSync(file, `sites: { list: [{ id: site-b }] }
+instances: [{ name: b1, url: "http://127.0.0.1:1", password: x }]
+api: { tokens: [{ name: t, scopes: [read, blocking], sites: [site-a], sha256: "${sha256}" }] }
+`);
+    r = await Runtime.start(loadConfig({ CONFIG_FILE: file, AUTH_DISABLED: 'true', DATA_DIR: dir }), { log: () => undefined });
+    expect(r.config.sites.implied()).toEqual([]);
+    const s = await listen(r.handle);
+    const res = await fetch(`${s.url}/api/v1/blocking`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      body: '{"blocking":false}',
+    });
+    expect([res.status, await res.text()]).toEqual([400, expect.stringMatching(/no instances/)]);
+    s.server.close();
+    await r.stop();
+  });
+
+  it('changes a lone instance without a site only when it is named', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'pf-sites-lone-'));
+    const file = join(dir, 'config.yml');
+    const { token, sha256 } = newToken();
+    writeFileSync(file, `sites: { list: [{ id: site-a }] }
+instances: [{ name: b1, url: "http://127.0.0.1:1", password: x, site: site-b }]
+api: { tokens: [{ name: t, scopes: [blocking], sites: all, sha256: "${sha256}" }] }
+`);
+    const r = await Runtime.start(loadConfig({ CONFIG_FILE: file, AUTH_DISABLED: 'true', DATA_DIR: dir }), { log: () => undefined });
+    const s = await listen(r.handle);
+    const block = async (target: object) =>
+      (
+        await fetch(`${s.url}/api/v1/blocking`, {
+          method: 'POST',
+          headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+          body: JSON.stringify({ blocking: false, ...target }),
+        })
+      ).status;
+    expect(await block({})).toBe(400);
+    expect(await block({ instances: ['b1'] })).toBe(200);
+    s.server.close();
+    await r.stop();
+  });
+});

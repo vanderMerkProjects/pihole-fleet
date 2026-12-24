@@ -19,6 +19,7 @@ import { field, own } from '../shared/safe.js';
 import { type BackupsBase, type BackupsConfig, loadBackupsBase, resolveBackups } from './backups/config.js';
 import { type CompanionsConfig, loadCompanions } from './companions/config.js';
 import { type ApiTokenConfig, loadFileTokens } from './api/tokens.js';
+import { loadFileSites, Sites, type SitesBase } from './sites.js';
 import { readOperatorFile, secretEnv } from './secrets.js';
 
 export interface InstanceConfig {
@@ -108,6 +109,10 @@ export interface AppConfig {
   // API tokens (by their hash) from the config file, and after merging,
   // those created in the app.
   apiTokens: ApiTokenConfig[];
+  // Which site each instance belongs to, and the config file part of it,
+  // which stored settings are applied to.
+  sites: Sites;
+  sitesBase: SitesBase;
 }
 
 // Keys that are expected to differ between instances (network identity, paths,
@@ -134,9 +139,11 @@ const yamlSchema = z
           passwordFile: z.string().optional(),
           insecureTls: z.boolean().optional(),
           dnsAddress: z.string().optional(),
+          site: z.string().min(1).optional(),
         })
       )
       .optional(),
+    sites: z.unknown().optional(),
     settingsDiff: z
       .object({
         ignore: z.array(z.string()).optional(),
@@ -332,12 +339,19 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   };
 
   const backupsBase = loadBackupsBase(fileCfg.backups, env, (env.DATA_DIR ?? fileCfg.dataDir ?? '').trim() || null);
+  const instances = [...byName.values()];
+  const sitesBase = loadFileSites(
+    fileCfg.sites,
+    new Map((fileCfg.instances ?? []).flatMap((i) => (i.site === undefined ? [] : [[i.name, i.site] as const])))
+  );
   return {
     port,
     baseUrl,
     cookieSecure: env.COOKIE_SECURE ? env.COOKIE_SECURE === 'true' : baseUrl.startsWith('https://'),
     trustProxy: parseTrustProxy(env.TRUST_PROXY),
-    instances: [...byName.values()],
+    instances,
+    sites: Sites.resolve(sitesBase, undefined, instances.map((i) => i.name)).sites,
+    sitesBase,
     settingsDiff: { ignore },
     requestTimeoutMs: envInt(env, 'PIHOLE_TIMEOUT_MS', 1000, 600_000) ?? 15000,
     auth,

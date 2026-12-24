@@ -50,7 +50,9 @@ export class BackupService {
   constructor(
     private readonly cfg: BackupsConfig,
     private readonly fleet: Fleet,
-    private readonly audit: AuditLog
+    private readonly audit: AuditLog,
+    // The instances an empty selection stands for.
+    private readonly implied: () => string[] = () => fleet.names()
   ) {
     this.destinations = cfg.destinations.map(createDestination);
   }
@@ -62,7 +64,7 @@ export class BackupService {
   start(): void {
     const s = this.cfg.schedule;
     const run = () => {
-      const names = this.cfg.instances.length ? this.cfg.instances : this.fleet.names();
+      const names = this.cfg.instances.length ? this.cfg.instances : this.implied();
       void this.backup(names, 'scheduled', undefined, 'scheduler').catch((err: unknown) => {
         console.error(`backups: scheduled run failed: ${err instanceof Error ? err.message : String(err)}`);
       });
@@ -258,6 +260,13 @@ export class BackupService {
     };
   }
 
+  // The configured instance a backup was made of; null when it is unknown.
+  instanceOf(rawName: string): string | null {
+    const name = canonicalName(rawName);
+    const slug = name ? parseName(name)?.instanceSlug : undefined;
+    return this.fleet.names().find((n) => instanceSlug(n) === slug) ?? null;
+  }
+
   // Returns the plain Teleporter zip (decrypted when needed).
   async fetchArchive(destinationId: string, rawName: string): Promise<{ name: string; zip: Buffer }> {
     const name = canonicalName(rawName);
@@ -292,7 +301,8 @@ export class BackupService {
         })
       );
     });
-    this.audit.record(user, 'backup.restore', `${destinationId}:${name} → ${instance}`, results);
+    const from = this.instanceOf(name);
+    this.audit.record(user, 'backup.restore', `${destinationId}:${name} → ${instance}`, results, from === null ? [] : [from]);
     return results;
   }
 

@@ -51,7 +51,7 @@ export function logsRouter(ctx: Ctx, registry: ApiRegistry): Router {
         return;
       }
       const { instance, nextID, pid } = query.data;
-      if (!checkInstances(ctx, [instance], res)) return;
+      if (!checkInstances(ctx, req, [instance], res)) return;
       const cursor = nextID === undefined ? null : { nextID, pid: pid ?? null };
       // Failures come back per instance, so none reaches the app's error log.
       const results = await ctx.fleet.runAll((c) => tailLog((n) => c.getLog(file.data, n), cursor), [instance]);

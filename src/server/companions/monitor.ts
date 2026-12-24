@@ -168,6 +168,11 @@ export class CompanionMonitor {
     await Promise.all([...this.states.values()].map((s) => this.scrape(s)));
   }
 
+  // The Pi-holes an endpoint serves; undefined when there is no such endpoint.
+  instancesOf(name: string): string[] | undefined {
+    return this.cfg.endpoints.find((e) => e.name === name)?.instances;
+  }
+
   async list(): Promise<CompanionView[]> {
     return Promise.all(this.cfg.endpoints.map((e) => this.view(e)));
   }

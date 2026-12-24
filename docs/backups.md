@@ -74,7 +74,7 @@ backups:
       username: me
       passwordFile: /run/secrets/nextcloud-app-password
   schedule: { type: cron, expression: "0 3 * * *", timezone: Europe/Amsterdam }   # or { type: interval, minutes: 1440 } (max 35791)
-  instances: []            # default: all
+  instances: []            # default: all (with several sites: those of the site that existed first)
   retention: { keepLast: 30, keepDays: 90, keepPreSync: 10 }
   encryption: { passphraseFile: /run/secrets/backup-passphrase }
 ```

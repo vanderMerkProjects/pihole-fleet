@@ -3,7 +3,7 @@
 
 import { z } from 'zod';
 import { API_SCOPE_INFO } from '../../shared/api.js';
-import type { ApiRegistry, ApiRoute, ApiSuccess } from './registry.js';
+import type { ApiQueryParam, ApiRegistry, ApiRoute, ApiSuccess } from './registry.js';
 
 type Json = Record<string, unknown>;
 
@@ -32,12 +32,18 @@ const SUCCESS = new Map<ApiSuccess, string>([
   [202, 'Accepted'],
 ]);
 
+const SITE_PARAM: ApiQueryParam = {
+  name: 'site',
+  description: 'Only the instances of this site (id or name; several separated by commas). Default: every site the token may use.',
+};
+
 function operation(route: ApiRoute): Json {
   const params: Json[] = [];
   for (const seg of route.path.split('/')) {
     if (seg.startsWith(':')) params.push({ name: seg.slice(1), in: 'path', required: true, schema: { type: 'string' } });
   }
-  for (const q of route.query ?? []) {
+  const query = [...(route.query ?? []), ...(route.bySite ? [SITE_PARAM] : [])];
+  for (const q of query) {
     params.push({ name: q.name, in: 'query', required: q.required ?? false, description: q.description, schema: { type: 'string' } });
   }
   const scope = API_SCOPE_INFO.find((s) => s.scope === route.scope);

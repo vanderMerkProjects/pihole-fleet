@@ -8,7 +8,8 @@ import { destinationIdSchema, scheduleSchema } from '../backups/config.js';
 import { HEADER_NAME, labelPairsSchema } from '../companions/config.js';
 import { DEFAULT_ALLOWLIST_CLAIM } from '../config.js';
 import { parseBody } from '../routes/context.js';
-import { scopesSchema, tokenNameSchema } from '../api/tokens.js';
+import { scopesSchema, tokenNameSchema, tokenSitesSchema } from '../api/tokens.js';
+import { siteIdSchema, siteNameSchema } from '../sites.js';
 import { AdminError, type AdminApi } from './api.js';
 
 const CF_HEADER = 'cf-access-jwt-assertion';
@@ -51,6 +52,7 @@ const instanceSchema = z.object({
   password: z.string().max(1000).optional(),
   insecureTls: z.boolean(),
   dnsAddress: z.string().trim().max(300).optional(),
+  site: siteIdSchema.optional(),
 });
 
 // An empty secret field means "keep the stored one".
@@ -150,6 +152,7 @@ const tokenSchema = z.object({
   name: tokenNameSchema,
   scopes: scopesSchema,
   expiresInDays: z.number().int().min(1).max(3650).nullable(),
+  sites: tokenSitesSchema.optional(),
 });
 
 type Handler = (req: Request, res: Response, session: Session) => Promise<void>;
@@ -249,6 +252,39 @@ export function adminRouter(admin: AdminApi): Router {
   }));
   r.delete('/admin/instances/:name', handle(async (req, res, s) => {
     await admin.removeInstance(String(req.params.name), s);
+    ok(res);
+  }));
+
+  r.put('/admin/instances/:name/site', handle(async (req, res, s) => {
+    const body = parseBody(z.object({ site: siteIdSchema }), req, res);
+    if (!body) return;
+    await admin.setInstanceSite(String(req.params.name), body.site, s);
+    ok(res);
+  }));
+
+  r.get('/admin/sites', handle(async (_req, res) => {
+    res.json(admin.siteSettings());
+  }));
+  r.put('/admin/sites', handle(async (req, res, s) => {
+    const body = parseBody(z.object({ default: siteIdSchema.optional(), compareAcross: z.boolean().optional() }), req, res);
+    if (!body) return;
+    await admin.saveSiteSettings(body, s);
+    ok(res);
+  }));
+  r.post('/admin/sites', handle(async (req, res, s) => {
+    const body = parseBody(z.object({ name: siteNameSchema }), req, res);
+    if (!body) return;
+    await admin.addSite(body.name, s);
+    ok(res);
+  }));
+  r.put('/admin/sites/:id', handle(async (req, res, s) => {
+    const body = parseBody(z.object({ name: siteNameSchema }), req, res);
+    if (!body) return;
+    await admin.renameSite(String(req.params.id), body.name, s);
+    ok(res);
+  }));
+  r.delete('/admin/sites/:id', handle(async (req, res, s) => {
+    await admin.removeSite(String(req.params.id), s);
     ok(res);
   }));
 

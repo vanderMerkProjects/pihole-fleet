@@ -12,6 +12,7 @@ import {
   type TeleporterGravityTable,
 } from '../../shared/types.js';
 import { validateCron } from '../schedule.js';
+import type { Sites } from '../sites.js';
 import type { Store } from '../store.js';
 
 const globs = z.array(z.string().min(1).max(500)).max(200).default([]);
@@ -62,6 +63,8 @@ export const jobInputSchema = z
     mode: z.enum(['one-way', 'two-way', 'teleporter']),
     source: z.string().min(1).nullable().default(null),
     instances: z.array(z.string().min(1)).max(100).default([]),
+    // Lets the job copy between sites. Without it, a job that would is refused.
+    crossSite: z.boolean().default(false),
     schedule: scheduleSchema,
     resources: resourcesSchema,
     deletions: z.enum(['propagate', 'never']).default('propagate'),
@@ -107,9 +110,27 @@ export type JobInput = z.input<typeof jobInputSchema>;
 
 const configJobSchema = z.intersection(z.object({ id: z.string().regex(JOB_ID, 'id: lowercase letters, digits and dashes') }), jobInputSchema);
 
+const sourceOf = (job: SyncJob): string | null => (job.mode === 'two-way' ? null : job.source);
+
+// The instance a job copies settings from; null when it copies none.
+export const settingsSourceOf = (job: SyncJob): string | null => (job.settings.enabled ? (job.settings.source ?? job.source) : null);
+
+// The instances a job writes to. With none listed: all of its source's site
+// (two-way: of the original site), or simply all while there is one site.
+// Always a fresh array: callers may extend it without touching the job.
+export function participantsOf(job: SyncJob, sites: Sites): string[] {
+  return job.instances.length ? [...job.instances] : sites.implied(sourceOf(job));
+}
+
+// Every instance a job reads or writes.
+export function involvedIn(job: SyncJob, sites: Sites): string[] {
+  const from = [sourceOf(job), settingsSourceOf(job)].filter((n): n is string => n !== null);
+  return [...new Set([...from, ...participantsOf(job, sites)])];
+}
+
 // Checks what the schema can't: instance and backup destination references
 // against the running configuration, and that a cron schedule can run.
-export function referenceProblems(job: SyncJob, instances: string[], backupDestinations: string[] = []): string[] {
+export function referenceProblems(job: SyncJob, instances: string[], backupDestinations: string[] = [], sites?: Sites): string[] {
   const known = new Set(instances);
   const refs = [job.source, job.settings.source, ...job.instances, ...job.preference].filter(
     (n): n is string => typeof n === 'string'
@@ -117,6 +138,13 @@ export function referenceProblems(job: SyncJob, instances: string[], backupDesti
   const problems = [...new Set(refs.filter((n) => !known.has(n)))].map((n) => `unknown instance "${n}"`);
   for (const d of job.backup.destinations) {
     if (!backupDestinations.includes(d)) problems.push(`unknown backup destination "${d}"`);
+  }
+  if (sites && !problems.length) {
+    const involved = involvedIn(job, sites);
+    if (!job.crossSite && sites.spans(involved)) {
+      problems.push(`involves more than one site: ${sites.describe(involved)}. Allow copying between sites (crossSite) if that is intended`);
+    }
+    if (!participantsOf(job, sites).length) problems.push('has no instances: list them');
   }
   if (job.schedule.type === 'cron') {
     const problem = validateCron(job.schedule.expression, job.schedule.timezone);
@@ -142,7 +170,8 @@ export class JobRepository {
     rawConfigJobs: unknown[],
     private readonly instances: string[],
     private readonly store: Store | null,
-    private readonly backupDestinations: string[] = []
+    private readonly backupDestinations: string[] = [],
+    private readonly sites?: Sites
   ) {
     const seen = new Set<string>();
     rawConfigJobs.forEach((raw, idx) => {
@@ -152,7 +181,7 @@ export class JobRepository {
         return;
       }
       const job = r.data as SyncJob;
-      const problems = referenceProblems(job, instances, backupDestinations);
+      const problems = referenceProblems(job, instances, backupDestinations, sites);
       if (seen.has(job.id)) problems.push(`duplicate id "${job.id}"`);
       if (problems.length) {
         this.configErrors.push(`sync.jobs[${idx}] (${job.id}): ${problems.join('; ')}`);
@@ -187,7 +216,7 @@ export class JobRepository {
         return;
       }
       seen.add(job.id);
-      const problems = referenceProblems(job, this.instances, this.backupDestinations);
+      const problems = referenceProblems(job, this.instances, this.backupDestinations, this.sites);
       if (problems.length) this.broken.set(job.id, problems);
       this.uiJobs.push(job);
     });
@@ -235,7 +264,7 @@ export class JobRepository {
     if (!this.store) throw new Error('Saving jobs needs persistence: set DATA_DIR to a writable directory');
     const parsed = jobInputSchema.parse(input);
     const job = { id: `job-${randomBytes(5).toString('hex')}`, ...parsed } as SyncJob;
-    const problems = referenceProblems(job, this.instances, this.backupDestinations);
+    const problems = referenceProblems(job, this.instances, this.backupDestinations, this.sites);
     if (problems.length) throw new Error(problems.join('; '));
     await this.change(() => this.save([...this.uiJobs, job]));
     return job;
@@ -243,7 +272,7 @@ export class JobRepository {
 
   async update(id: string, input: unknown): Promise<SyncJob> {
     const job = { id, ...jobInputSchema.parse(input) } as SyncJob;
-    const problems = referenceProblems(job, this.instances, this.backupDestinations);
+    const problems = referenceProblems(job, this.instances, this.backupDestinations, this.sites);
     if (problems.length) throw new Error(problems.join('; '));
     await this.change(async () => {
       const existing = this.get(id);
