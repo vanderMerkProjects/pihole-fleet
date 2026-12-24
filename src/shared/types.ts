@@ -557,6 +557,10 @@ export interface InstanceView {
   dnsAddress: string | null;
   source: 'env' | 'app';
   passwordSet: boolean;
+  // null: not in any site yet.
+  site: string | null;
+  // The config file sets its site.
+  siteFixed: boolean;
 }
 
 export interface InstanceInput {
@@ -566,6 +570,31 @@ export interface InstanceInput {
   password?: string;
   insecureTls: boolean;
   dnsAddress?: string;
+  // Only for a new instance; required once there are several sites.
+  site?: string | undefined;
+}
+
+export interface SitesView {
+  sites: { id: string; name: string; instances: string[] }[];
+  unassigned: string[];
+  default: string | null;
+  compareAcross: boolean;
+}
+
+export interface SiteSettingsView {
+  sites: { id: string; name: string; source: 'env' | 'app'; instances: string[]; removable: boolean }[];
+  default: string;
+  // The site of jobs, backup selections and tokens that name none.
+  original: string;
+  defaultFixed: boolean;
+  compareAcross: boolean;
+  compareFixed: boolean;
+  warnings: string[];
+}
+
+export interface SiteSettingsInput {
+  default?: string | undefined;
+  compareAcross?: boolean | undefined;
 }
 
 export interface SetupInput {
@@ -612,8 +641,11 @@ export interface SyncJob {
   // teleporter: full archive copy from source to targets.
   mode: 'one-way' | 'two-way' | 'teleporter';
   source: string | null;
-  // Participants (two-way) or targets (one-way, teleporter); empty = all.
+  // Participants (two-way) or targets (one-way, teleporter); empty = all of
+  // the source's site.
   instances: string[];
+  // The job may copy between sites.
+  crossSite: boolean;
   schedule: SyncSchedule;
   resources: Record<SyncResource, ResourceFilter>;
   deletions: 'propagate' | 'never';
@@ -667,6 +699,8 @@ export interface SyncRun {
 
 export interface SyncJobView extends SyncJob {
   managedBy: 'ui' | 'config';
+  // The instances it writes to, with an empty list filled in.
+  participants: string[];
   running: boolean;
   // Why the job can't run (it isn't scheduled until fixed); empty when fine.
   problems: string[];
@@ -756,7 +790,9 @@ export interface BackupSetting<T> {
 export interface BackupSettingsView {
   destinations: BackupDestinationSettingsView[];
   schedule: BackupSetting<SyncSchedule>;
-  instances: BackupSetting<string[]>; // empty: all instances
+  // Empty: all instances of the site jobs and backups belong to by default;
+  // `effective` has them filled in.
+  instances: BackupSetting<string[]> & { effective: string[] };
   retention: {
     keepLast: BackupSetting<number>;
     keepDays: BackupSetting<number | null>; // null: no age limit

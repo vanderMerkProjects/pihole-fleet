@@ -18,7 +18,7 @@ import {
 } from '../fleet/queries.js';
 import type { PiholeClient } from '../pihole/client.js';
 import { type ApiRegistry, documented } from '../api/registry.js';
-import { checkInstances, type Ctx, instancesSchema, parseBody, wrap } from './context.js';
+import { checkInstances, type Ctx, instancesSchema, parseBody, readable, visible, wrap } from './context.js';
 
 const filter = z.string().trim().max(255).optional();
 // Unix seconds, from 2000 on.
@@ -111,13 +111,13 @@ export function queriesRouter(ctx: Ctx, registry: ApiRegistry): Router {
     },
     wrap(async (req, res) => {
     const body = parseBody(bodySchema, req, res);
-    if (!body || !checkInstances(ctx, body.instances, res)) return;
+    if (!body || !checkInstances(ctx, req, body.instances, res)) return;
     const positions = body.page ? new Map(body.page.map((p) => [p.instance, p])) : null;
-    if (positions && !checkInstances(ctx, [...positions.keys()], res)) return;
+    if (positions && !checkInstances(ctx, req, [...positions.keys()], res)) return;
 
     // Fleet order, so ties between instances always fall the same way. An
     // older page only reads the instances that still have queries left.
-    const wanted = new Set(body.instances ?? ctx.fleet.names());
+    const wanted = new Set(body.instances ?? visible(ctx, req));
     const names = ctx.fleet.names().filter((n) => wanted.has(n) && (!positions || positions.has(n)));
     const params = filterParams(body.filters);
     const range: Range = { from: body.from, until: body.until };
@@ -150,8 +150,10 @@ export function queriesRouter(ctx: Ctx, registry: ApiRegistry): Router {
     res.json(page);
   }));
 
-  api.get('/queries/suggestions', { scope: 'read', summary: 'Values for the query log filters' }, wrap(async (_req, res) => {
-    const results = await ctx.fleet.runAll((c) => c.getQuerySuggestions());
+  api.get('/queries/suggestions', { scope: 'read', summary: 'Values for the query log filters', bySite: true }, wrap(async (req, res) => {
+    const names = readable(ctx, req, res);
+    if (!names) return;
+    const results = await ctx.fleet.runAll((c) => c.getQuerySuggestions(), names);
     res.json(mergeSuggestions(results.flatMap((x) => (x.ok ? [x.data] : []))));
   }));
 

@@ -5,7 +5,8 @@ import { Cron } from 'croner';
 import type { SyncJob, SyncJobView, SyncOverview, SyncRun } from '../../shared/types.js';
 import type { Store } from '../store.js';
 import type { SyncEngine } from './engine.js';
-import type { JobRepository } from './jobs.js';
+import type { Sites } from '../sites.js';
+import { involvedIn, type JobRepository, participantsOf } from './jobs.js';
 
 interface Timer {
   stop(): void;
@@ -24,6 +25,7 @@ export class SyncService {
     private readonly engine: SyncEngine,
     private readonly store: Store | null,
     private readonly historySize: number,
+    private readonly sites: Sites,
     private readonly persistenceError?: string
   ) {}
 
@@ -135,11 +137,18 @@ export class SyncService {
     return {
       ...job,
       managedBy,
+      participants: participantsOf(job, this.sites),
       running: this.running.has(job.id),
       nextRun: this.timers.get(job.id)?.next()?.toISOString() ?? null,
       problems: this.repo.problems(job.id),
       lastRun: this.runs.find((r) => r.jobId === job.id && !r.dryRun) ?? null,
     };
+  }
+
+  // Every instance a job reads or writes; undefined for an unknown job.
+  involved(id: string): string[] | undefined {
+    const entry = this.repo.get(id);
+    return entry && involvedIn(entry.job, this.sites);
   }
 
   overview(): SyncOverview {

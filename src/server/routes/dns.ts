@@ -9,7 +9,7 @@ import type { DnsRecordEntry } from '../../shared/types.js';
 import { buildMatrix, nestPath, parseCnameRecord, parseHostRecord } from '../fleet/diff.js';
 import type { PiholeClient } from '../pihole/client.js';
 import { type ApiRegistry, documented } from '../api/registry.js';
-import { checkInstances, type Ctx, instancesSchema, parseBody, userOf, wrap } from './context.js';
+import { type Ctx, parseBody, readable, resolveTargets, targetFields, userOf, wrap } from './context.js';
 
 const LABEL = /^[A-Za-z0-9_][A-Za-z0-9_-]{0,62}$/;
 
@@ -162,15 +162,17 @@ export function dnsRouter(ctx: Ctx, registry: ApiRegistry): Router {
   for (const kind of Object.keys(KINDS) as Kind[]) {
     const k = kindDef(kind);
 
-    api.get(`/dns/${kind}`, { scope: 'read', summary: `Local DNS ${kindLabel(kind)}: every record, compared across instances` }, wrap(async (_req, res) => {
+    api.get(`/dns/${kind}`, { scope: 'read', summary: `Local DNS ${kindLabel(kind)}: every record, compared within each site`, bySite: true }, wrap(async (req, res) => {
+      const names = readable(ctx, req, res);
+      if (!names) return;
       const data: Record<string, DnsRecordEntry[]> = {};
       const errors: Record<string, string> = {};
-      for (const result of await ctx.fleet.runAll((c) => readRecords(c, kind))) {
+      for (const result of await ctx.fleet.runAll((c) => readRecords(c, kind), names)) {
         if (result.ok) data[result.instance] = result.data;
         else errors[result.instance] = result.error;
       }
       const grouped = Object.fromEntries(Object.entries(data).map(([i, recs]) => [i, groupRecords(recs)]));
-      res.json(buildMatrix(ctx.fleet.names(), grouped, errors, (e) => e.key, ['value']));
+      res.json(buildMatrix(names, grouped, errors, (e) => e.key, ['value'], ctx.cfg.sites.compareGroups(names)));
     }));
 
     const applySchema = z.object({
@@ -184,23 +186,27 @@ export function dnsRouter(ctx: Ctx, registry: ApiRegistry): Router {
         )
         .min(1)
         .max(2000),
-      instances: instancesSchema,
+      ...targetFields,
     });
     api.post(`/dns/${kind}/apply`, { scope: 'entries', summary: `Local DNS ${kindLabel(kind)}: add or change records`, body: applySchema }, wrap(async (req, res) => {
       const body = parseBody(applySchema, req, res);
-      if (!body || !checkInstances(ctx, body.instances, res)) return;
+      if (!body) return;
+      const targets = resolveTargets(ctx, req, body, res);
+      if (!targets) return;
       const records = body.records.map((raw) => k.parse(k.normalize(raw)));
-      const results = await ctx.fleet.runSequential((c) => applyRecords(c, kind, records), body.instances, ROLLING);
+      const results = await ctx.fleet.runSequential((c) => applyRecords(c, kind, records), targets, ROLLING);
       ctx.audit.record(userOf(req), `dns.${kind}.apply`, body.records.slice(0, 3).join('; '), results);
       res.json({ results });
     }));
 
-    const deleteSchema = z.object({ keys: z.array(z.string().min(1)).min(1), instances: instancesSchema });
+    const deleteSchema = z.object({ keys: z.array(z.string().min(1)).min(1), ...targetFields });
     api.post(`/dns/${kind}/delete`, { scope: 'entries', summary: `Local DNS ${kindLabel(kind)}: delete records by key`, body: deleteSchema }, wrap(async (req, res) => {
       const body = parseBody(deleteSchema, req, res);
-      if (!body || !checkInstances(ctx, body.instances, res)) return;
+      if (!body) return;
+      const targets = resolveTargets(ctx, req, body, res);
+      if (!targets) return;
       const keys = new Set(body.keys);
-      const results = await ctx.fleet.runSequential((c) => deleteKeys(c, kind, keys), body.instances, ROLLING);
+      const results = await ctx.fleet.runSequential((c) => deleteKeys(c, kind, keys), targets, ROLLING);
       ctx.audit.record(userOf(req), `dns.${kind}.delete`, body.keys.slice(0, 3).join(', '), results);
       res.json({ results });
     }));
@@ -208,11 +214,13 @@ export function dnsRouter(ctx: Ctx, registry: ApiRegistry): Router {
     const syncSchema = z.object({
       keys: z.array(z.string().min(1)).min(1),
       source: z.string().min(1),
-      instances: instancesSchema,
+      ...targetFields,
     });
     api.post(`/dns/${kind}/sync`, { scope: 'entries', summary: `Local DNS ${kindLabel(kind)}: copy records from one instance to others`, body: syncSchema }, wrap(async (req, res) => {
       const body = parseBody(syncSchema, req, res);
-      if (!body || !checkInstances(ctx, [body.source, ...(body.instances ?? [])], res)) return;
+      if (!body) return;
+      const all = resolveTargets(ctx, req, body, res, { sources: [body.source] });
+      if (!all) return;
       const keys = new Set(body.keys);
       let source: DnsRecordEntry[];
       try {
@@ -223,7 +231,7 @@ export function dnsRouter(ctx: Ctx, registry: ApiRegistry): Router {
       }
       const sourceKeys = new Set(source.map((e) => e.key));
       const missingKeys = new Set([...keys].filter((key) => !sourceKeys.has(key)));
-      const targets = (body.instances ?? ctx.fleet.names()).filter((n) => n !== body.source);
+      const targets = all.filter((n) => n !== body.source);
       if (targets.length === 0) {
         res.status(400).json({ error: 'No target instances besides the source' });
         return;

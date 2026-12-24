@@ -7,7 +7,7 @@ import { setOwn } from '../../shared/safe.js';
 import type { InstanceListSearch, ListSearchResult } from '../../shared/types.js';
 import { type ApiRegistry, documented } from '../api/registry.js';
 import { instanceSearch } from '../fleet/search.js';
-import { type Ctx, wrap } from './context.js';
+import { type Ctx, readable, wrap } from './context.js';
 
 // Pi-hole's own upper limit for N.
 const MAX_LIMIT = 10_000;
@@ -44,6 +44,7 @@ export function searchRouter(ctx: Ctx, registry: ApiRegistry): Router {
         { name: 'partial', description: 'true to also find entries that contain the domain. Default false.' },
         { name: 'limit', description: `Matches of each kind per instance, 1 to ${MAX_LIMIT}. Default 20.` },
       ],
+      bySite: true,
     },
     wrap(async (req, res) => {
       const parsed = querySchema.safeParse(req.query);
@@ -55,11 +56,13 @@ export function searchRouter(ctx: Ctx, registry: ApiRegistry): Router {
         return;
       }
       const { domain, partial, limit } = parsed.data;
+      const names = readable(ctx, req, res);
+      if (!names) return;
 
       const results = await ctx.fleet.runAll(async (c) => {
         const [search, groups] = await Promise.all([c.searchLists(domain, { partial, limit }), c.getGroups()]);
         return instanceSearch(c.name, search, groups);
-      });
+      }, names);
 
       const instances: InstanceListSearch[] = [];
       const errors: Record<string, string> = {};

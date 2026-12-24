@@ -8,6 +8,7 @@ import {
   type ApiTokenSettingsView,
   type ApiTokenView,
 } from '../../shared/api.js';
+import type { SiteSettingsView } from '../../shared/types.js';
 import { getJson, postJson, sendJson } from '../api';
 import { ErrorBox, Modal, useBusy } from '../components';
 
@@ -30,13 +31,18 @@ function scopeLabel(scope: ApiScope): string {
 // file are listed read-only; the others are stored by the app, as a hash.
 export function ApiTokens() {
   const [view, setView] = useState<ApiTokenSettingsView | null>(null);
+  const [sites, setSites] = useState<SiteSettingsView | null>(null);
   const [adding, setAdding] = useState(false);
   const [created, setCreated] = useState<ApiTokenCreated | null>(null);
   const { busy, error, run } = useBusy();
 
   const load = useCallback(async () => {
-    const v = await run(() => getJson<ApiTokenSettingsView>('/api/admin/tokens'));
-    if (v) setView(v);
+    const loaded = await run(() =>
+      Promise.all([getJson<ApiTokenSettingsView>('/api/admin/tokens'), getJson<SiteSettingsView>('/api/admin/sites')])
+    );
+    if (!loaded) return;
+    setView(loaded[0]);
+    setSites(loaded[1]);
   }, [run]);
   useEffect(() => {
     void load();
@@ -45,6 +51,14 @@ export function ApiTokens() {
   const remove = async (t: ApiTokenView) => {
     if (!window.confirm(`Remove the token "${t.name}"? Anything using it stops working at once.`)) return;
     if (await run(() => sendJson('DELETE', `/api/admin/tokens/${encodeURIComponent(t.name)}`))) await load();
+  };
+
+  const several = sites !== null && sites.sites.length > 1;
+  const siteText = (t: ApiTokenView) => {
+    if (t.sites === 'all') return 'all';
+    // A token that names no site belongs to the original one.
+    const ids = t.sites ?? (sites ? [sites.original] : []);
+    return ids.map((id) => sites?.sites.find((s) => s.id === id)?.name ?? id).join(', ');
   };
 
   return (
@@ -71,6 +85,7 @@ export function ApiTokens() {
               <tr>
                 <th>Name</th>
                 <th>Scopes</th>
+                {several && <th>Sites</th>}
                 <th>Created</th>
                 <th>Expires</th>
                 <th>Last used</th>
@@ -91,6 +106,7 @@ export function ApiTokens() {
                       </span>
                     ))}
                   </td>
+                  {several && <td>{siteText(t)}</td>}
                   <td className="nowrap" title={t.createdBy ? `by ${t.createdBy}` : undefined}>
                     {day(t.created)}
                   </td>
@@ -120,6 +136,7 @@ export function ApiTokens() {
       </p>
       {adding && (
         <TokenForm
+          sites={several ? sites.sites : null}
           names={view?.tokens.map((t) => t.name.toLowerCase()) ?? []}
           onClose={() => { setAdding(false); }}
           onCreated={(c) => {
@@ -134,7 +151,19 @@ export function ApiTokens() {
   );
 }
 
-function TokenForm({ names, onClose, onCreated }: { names: string[]; onClose: () => void; onCreated: (c: ApiTokenCreated) => void }) {
+function TokenForm({
+  names,
+  sites,
+  onClose,
+  onCreated,
+}: {
+  names: string[];
+  // To choose from; null while there is one site.
+  sites: SiteSettingsView['sites'] | null;
+  onClose: () => void;
+  onCreated: (c: ApiTokenCreated) => void;
+}) {
+  const [chosen, setChosen] = useState<string[]>([]);
   const [name, setName] = useState('');
   const [scopes, setScopes] = useState<ApiScope[]>(['read']);
   const [days, setDays] = useState<number | null>(90);
@@ -150,7 +179,7 @@ function TokenForm({ names, onClose, onCreated }: { names: string[]; onClose: ()
   };
   const save = async (e: FormEvent) => {
     e.preventDefault();
-    const input: ApiTokenInput = { name: name.trim(), scopes, expiresInDays: days };
+    const input: ApiTokenInput = { name: name.trim(), scopes, expiresInDays: days, ...(sites ? { sites: chosen } : {}) };
     const c = await run(() => postJson<ApiTokenCreated>('/api/admin/tokens', input));
     if (c) onCreated(c);
   };
@@ -182,6 +211,24 @@ function TokenForm({ names, onClose, onCreated }: { names: string[]; onClose: ()
             </label>
           ))}
         </fieldset>
+        {sites && (
+          <fieldset className="group">
+            <legend>Sites</legend>
+            {sites.map((s) => (
+              <label key={s.id} className="inline">
+                <input
+                  type="checkbox"
+                  checked={chosen.includes(s.id)}
+                  onChange={(e) => {
+                    const on = e.target.checked;
+                    setChosen((cur) => (on ? [...cur, s.id] : cur.filter((x) => x !== s.id)));
+                  }}
+                />{' '}
+                {s.name} <span className="muted small">{s.instances.join(', ')}</span>
+              </label>
+            ))}
+          </fieldset>
+        )}
         <label>
           Expires after
           <select
@@ -200,7 +247,7 @@ function TokenForm({ names, onClose, onCreated }: { names: string[]; onClose: ()
           <button type="button" onClick={close} disabled={busy}>
             Cancel
           </button>
-          <button type="submit" className="primary" disabled={busy || scopes.length === 0 || taken}>
+          <button type="submit" className="primary" disabled={busy || scopes.length === 0 || taken || (sites !== null && chosen.length === 0)}>
             Create token
           </button>
         </div>

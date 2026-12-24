@@ -91,7 +91,7 @@ export function createApp(cfg: AppConfig, opts: AppOptions = {}): BuiltApp {
     if (!g) guardOf.set(a, (g = a.requireAuth()));
     return g;
   };
-  const backups = new BackupService(cfg.backups, fleet, ctx.audit);
+  const backups = new BackupService(cfg.backups, fleet, ctx.audit, () => cfg.sites.implied());
   backups.start();
   const sync = new SyncModule(cfg, fleet, ctx.audit, backups);
   const companions = opts.companions ?? new CompanionMonitor(cfg.companions);
@@ -132,7 +132,7 @@ export function createApp(cfg: AppConfig, opts: AppOptions = {}): BuiltApp {
     settingsRouter(ctx, registry),
     syncRouter(ctx, sync, registry),
     backupsRouter(ctx, backups, registry),
-    companionsRouter(companions, registry),
+    companionsRouter(ctx, companions, registry),
   ];
   const openApi = buildOpenApi(registry);
   const tokens = opts.tokens ?? new TokenStore(cfg.apiTokens);
@@ -255,7 +255,7 @@ export function serveSpa(app: Express): void {
   app.use(express.static(webDir, { index: false, maxAge: '1h' }));
   app.get(/^\/(?!api\/|auth\/|setup\/).*/, (_req, res) => {
     res.set('Cache-Control', 'no-store');
-    res.sendFile(join(webDir, 'index.html'));
+    res.sendFile('index.html', { root: webDir });
   });
 }
 

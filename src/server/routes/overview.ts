@@ -3,7 +3,7 @@
 import express, { type Router } from 'express';
 import { z } from 'zod';
 import { own, setOwn } from '../../shared/safe.js';
-import type { CombinedStats, DiagnosisMessage, DiagnosisMessages, InstanceStatus } from '../../shared/types.js';
+import type { CombinedStats, DiagnosisMessage, DiagnosisMessages, InstanceStatus, SitesView } from '../../shared/types.js';
 import { TtlCache } from '../fleet/cache.js';
 import { errorResult } from '../fleet/fleet.js';
 import { readGravityOutput } from '../pihole/gravity.js';
@@ -27,7 +27,7 @@ import {
   type ParsedClientHistory,
 } from '../fleet/stats.js';
 import { type ApiRegistry, documented } from '../api/registry.js';
-import { checkInstances, type Ctx, instancesSchema, parseBody, userOf, wrap } from './context.js';
+import { allVisible, checkInstances, type Ctx, isLimited, parseBody, readable, resolveTargets, targetFields, userOf, visible, visibleSites, wrap } from './context.js';
 
 type Raw = Record<string, unknown>;
 
@@ -53,11 +53,27 @@ export function overviewRouter(ctx: Ctx, registry: ApiRegistry): Router {
   // Lives as long as this fleet: a change to the instances builds a new one.
   const clientHistoryCache = new TtlCache<ParsedClientHistory>(CLIENT_HISTORY_TTL_MS);
 
-  api.get('/instances', { scope: 'read', summary: 'List the Pi-hole instances' }, (_req, res) => {
-    res.json(ctx.fleet.list());
+  api.get('/instances', { scope: 'read', summary: 'List the Pi-hole instances' }, (req, res) => {
+    const names = new Set(visible(ctx, req));
+    res.json(ctx.fleet.list().filter((i) => names.has(i.name)).map((i) => ({ ...i, site: ctx.cfg.sites.of(i.name) })));
   });
 
-  api.get('/status', { scope: 'read', summary: 'Status of each instance: reachable, blocking, versions, gravity' }, wrap(async (_req, res) => {
+  api.get('/sites', { scope: 'read', summary: 'The sites, their instances, the default site, and whether sites are compared with each other' }, (req, res) => {
+    const { sites } = ctx.cfg;
+    const names = visible(ctx, req);
+    const list = visibleSites(ctx, req);
+    const body: SitesView = {
+      sites: list.map((s) => ({ id: s.id, name: s.name, instances: names.filter((n) => sites.of(n) === s.id) })),
+      unassigned: names.filter((n) => sites.of(n) === null),
+      default: list.some((s) => s.id === sites.defaultId) ? sites.defaultId : null,
+      compareAcross: sites.compareAcross,
+    };
+    res.json(body);
+  });
+
+  api.get('/status', { scope: 'read', summary: 'Status of each instance: reachable, blocking, versions, gravity', bySite: true }, wrap(async (req, res) => {
+    const names = readable(ctx, req, res);
+    if (!names) return;
     const results = await ctx.fleet.runAll(async (c) => {
       const [blocking, summary, version, messages] = await Promise.all([
         c.getBlocking(),
@@ -77,7 +93,7 @@ export function overviewRouter(ctx: Ctx, registry: ApiRegistry): Router {
         domainsBlocked: typeof gravity.domains_being_blocked === 'number' ? gravity.domains_being_blocked : null,
         messages: messages?.count ?? null,
       };
-    });
+    }, names);
     const urls = new Map(ctx.fleet.list().map((i) => [i.name, i.url]));
     const status: InstanceStatus[] = results.map((res) =>
       res.ok
@@ -96,8 +112,11 @@ export function overviewRouter(ctx: Ctx, registry: ApiRegistry): Router {
         { name: 'range', description: 'Time range, as on the dashboard (for example 24h). Default 24h.' },
         { name: 'count', description: 'Entries per top list, 1 to 50. Default 10.' },
       ],
+      bySite: true,
     },
     wrap(async (req, res) => {
+    const names = readable(ctx, req, res);
+    if (!names) return;
     const requested = typeof req.query.range === 'string' ? req.query.range : '24h';
     const range = Object.hasOwn(RANGES, requested) ? requested : '24h';
     const count = Math.min(Math.max(Number(req.query.count ?? 10) || 10, 1), 50);
@@ -137,7 +156,7 @@ export function overviewRouter(ctx: Ctx, registry: ApiRegistry): Router {
         clientHistory,
         queryTypes,
       };
-    });
+    }, names);
 
     type Data = {
       summary: Raw;
@@ -177,7 +196,7 @@ export function overviewRouter(ctx: Ctx, registry: ApiRegistry): Router {
     const body: CombinedStats = {
       range,
       topDepth: depth,
-      instances: ctx.fleet.names(),
+      instances: names,
       errors,
       totals: mergeTotals(summaries),
       topDomains: mergeCounts(pick((d) => d.topDomains), 'domains', domainKeyOf, domainKeyOf, count),
@@ -194,8 +213,10 @@ export function overviewRouter(ctx: Ctx, registry: ApiRegistry): Router {
     res.json(body);
   }));
 
-  api.get('/messages', { scope: 'read', summary: 'Diagnosis messages of each instance, newest first' }, wrap(async (_req, res) => {
-    const results = await ctx.fleet.runAll((c) => c.getMessages());
+  api.get('/messages', { scope: 'read', summary: 'Diagnosis messages of each instance, newest first', bySite: true }, wrap(async (req, res) => {
+    const names = readable(ctx, req, res);
+    if (!names) return;
+    const results = await ctx.fleet.runAll((c) => c.getMessages(), names);
     const messages: DiagnosisMessage[] = [];
     const errors: Record<string, string> = {};
     for (const x of results) {
@@ -203,7 +224,7 @@ export function overviewRouter(ctx: Ctx, registry: ApiRegistry): Router {
       else setOwn(errors, x.instance, x.error);
     }
     messages.sort((a, b) => b.timestamp - a.timestamp || a.instance.localeCompare(b.instance) || b.id - a.id);
-    const body: DiagnosisMessages = { instances: ctx.fleet.names(), messages, errors };
+    const body: DiagnosisMessages = { instances: names, messages, errors };
     res.json(body);
   }));
 
@@ -214,7 +235,7 @@ export function overviewRouter(ctx: Ctx, registry: ApiRegistry): Router {
   });
   api.post('/messages/dismiss', { scope: 'maintenance', summary: 'Dismiss a diagnosis message on one instance', body: dismissSchema }, wrap(async (req, res) => {
     const body = parseBody(dismissSchema, req, res);
-    if (!body || !checkInstances(ctx, [body.instance], res)) return;
+    if (!body || !checkInstances(ctx, req, [body.instance], res)) return;
     const results = await ctx.fleet.runAll(
       async (c) => ({ dismissed: (await c.deleteMessage(body.id)) ? 1 : 0 }),
       [body.instance]
@@ -226,12 +247,14 @@ export function overviewRouter(ctx: Ctx, registry: ApiRegistry): Router {
   const blockingSchema = z.object({
     blocking: z.boolean(),
     timer: z.number().int().positive().max(7 * 86400).nullable().default(null),
-    instances: instancesSchema,
+    ...targetFields,
   });
   api.post('/blocking', { scope: 'blocking', summary: 'Turn blocking on or off, optionally for a number of seconds', body: blockingSchema }, wrap(async (req, res) => {
     const body = parseBody(blockingSchema, req, res);
-    if (!body || !checkInstances(ctx, body.instances, res)) return;
-    const results = await ctx.fleet.runAll((c) => c.setBlocking(body.blocking, body.timer), body.instances);
+    if (!body) return;
+    const targets = resolveTargets(ctx, req, body, res);
+    if (!targets) return;
+    const results = await ctx.fleet.runAll((c) => c.setBlocking(body.blocking, body.timer), targets);
     ctx.audit.record(
       userOf(req),
       'blocking',
@@ -241,12 +264,14 @@ export function overviewRouter(ctx: Ctx, registry: ApiRegistry): Router {
     res.json({ results });
   }));
 
-  const targetSchema = z.object({ instances: instancesSchema });
+  const targetSchema = z.object(targetFields);
 
   api.post('/actions/restartdns', { scope: 'maintenance', summary: 'Restart DNS, one instance at a time with a health check in between', body: targetSchema }, wrap(async (req, res) => {
     const body = parseBody(targetSchema, req, res);
-    if (!body || !checkInstances(ctx, body.instances, res)) return;
-    const results = await ctx.fleet.runSequential((c) => c.restartDns(), body.instances, { healthCheck: true });
+    if (!body) return;
+    const targets = resolveTargets(ctx, req, body, res);
+    if (!targets) return;
+    const results = await ctx.fleet.runSequential((c) => c.restartDns(), targets, { healthCheck: true });
     ctx.audit.record(userOf(req), 'restartdns', '', results);
     res.json({ results });
   }));
@@ -264,14 +289,16 @@ export function overviewRouter(ctx: Ctx, registry: ApiRegistry): Router {
     },
     wrap(async (req, res) => {
     const body = parseBody(targetSchema, req, res);
-    if (!body || !checkInstances(ctx, body.instances, res)) return;
+    if (!body) return;
+    const targets = resolveTargets(ctx, req, body, res);
+    if (!targets) return;
     res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('X-Accel-Buffering', 'no');
     const write = (obj: unknown) => res.write(`${JSON.stringify(obj)}\n`);
     const summary: { instance: string; ok: boolean; error?: string }[] = [];
 
-    for (const c of ctx.fleet.targets(body.instances)) {
+    for (const c of ctx.fleet.targets(targets)) {
       write({ instance: c.name, line: `── Updating gravity on ${c.name} ──` });
       try {
         await readGravityOutput(await c.runGravity(), (line) => write({ instance: c.name, line }));
@@ -295,7 +322,7 @@ export function overviewRouter(ctx: Ctx, registry: ApiRegistry): Router {
 
   api.get('/teleporter/:instance', { scope: 'backups', summary: 'Download a Teleporter export of one instance (holds its secrets)', response: 'zip' }, wrap(async (req, res) => {
     const name = String(req.params.instance);
-    if (!checkInstances(ctx, [name], res)) return;
+    if (!checkInstances(ctx, req, [name], res)) return;
     const c = ctx.fleet.get(name);
     try {
       const resp = await c.getTeleporter();
@@ -311,8 +338,11 @@ export function overviewRouter(ctx: Ctx, registry: ApiRegistry): Router {
     }
   }));
 
-  api.get('/audit', { scope: 'read', summary: 'Recent activity (the Activity page)' }, (_req, res) => {
-    res.json(ctx.audit.list());
+  api.get('/audit', { scope: 'read', summary: 'Recent activity (the Activity page)' }, (req, res) => {
+    // A limited token sees what happened on its own instances only; changes
+    // to the app itself, and those that also reached another site, stay out.
+    const all = ctx.audit.list();
+    res.json(isLimited(ctx, req) ? all.filter((e) => e.results.length > 0 && allVisible(ctx, req, e.results.map((x) => x.instance))) : all);
   });
 
   return r;

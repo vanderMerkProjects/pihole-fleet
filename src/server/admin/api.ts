@@ -11,6 +11,8 @@ import type {
   InstanceView,
   LocalLoginInput,
   OidcInput,
+  SiteSettingsInput,
+  SiteSettingsView,
 } from '../../shared/types.js';
 import type { ApiTokenCreated, ApiTokenInput, ApiTokenSettingsView } from '../../shared/api.js';
 import type { Session } from '../auth/session.js';
@@ -47,6 +49,15 @@ export interface AdminApi {
   addInstance(input: InstanceInput, session: Session): Promise<void>;
   updateInstance(name: string, input: InstanceInput, session: Session): Promise<void>;
   removeInstance(name: string, session: Session): Promise<void>;
+
+  siteSettings(): SiteSettingsView;
+  saveSiteSettings(input: SiteSettingsInput, session: Session): Promise<void>;
+  addSite(name: string, session: Session): Promise<void>;
+  renameSite(id: string, name: string, session: Session): Promise<void>;
+  // Only an empty site that nothing else refers to.
+  removeSite(id: string, session: Session): Promise<void>;
+  // Also for instances from the environment.
+  setInstanceSite(instance: string, site: string, session: Session): Promise<void>;
 
   backupSettings(): BackupSettingsView;
   // Writes, lists and deletes a marker file with these settings. `id` names

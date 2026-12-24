@@ -57,6 +57,7 @@ vi.mock('../../src/server/sync/resources.js', async (importOriginal) => {
 const { Fleet } = await import('../../src/server/fleet/fleet.js');
 const { SyncEngine } = await import('../../src/server/sync/engine.js');
 const { jobInputSchema } = await import('../../src/server/sync/jobs.js');
+const { Sites } = await import('../../src/server/sites.js');
 const { AuditLog } = await import('../../src/server/audit.js');
 const { Store } = await import('../../src/server/store.js');
 
@@ -132,7 +133,7 @@ function makeJob(input: Record<string, unknown>, only: SyncResource[] = ALL): Sy
 function engine(names: string[], store: Awaited<ReturnType<typeof Store.open>> | null = null) {
   const fleet = new Fleet(names.map((n) => client(n)) as never, { timeoutMs: 50, initialDelayMs: 0 });
   return new SyncEngine({
-    cfg: { settingsDiff: { ignore: [] } } as never,
+    cfg: { settingsDiff: { ignore: [] }, sites: Sites.resolve({ list: [], assigned: new Map() }, undefined, names).sites } as never,
     fleet,
     store,
     audit: new AuditLog(),

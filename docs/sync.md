@@ -60,6 +60,8 @@ problem with settings or gravity doesn't hold the lists back).
 - **Gravity**: when adlists changed but the gravity update failed, it is retried on the next run.
 - **Broken jobs**: a job saved in the UI that no longer fits the configuration (for example an instance
   was renamed) is kept and marked, but not scheduled or run until you fix or delete it.
+- **Sites**: a job that would copy between [sites](sites.md) can't be saved or run without `crossSite: true`.
+  Moving an instance to another site stops the jobs that would then cross sites, until you change them.
 - **Settings are opt-in per key**: settings sync copies only the settings matching its `include`
   patterns (none if empty). Password hashes and other secrets, settings locked by `FTLCONF_*` environment
   variables, the instance-specific keys of the settings-diff ignore list, and the local DNS / CNAME record
@@ -74,7 +76,8 @@ problem with settings or gravity doesn't hold the lists back).
 | `enabled` | `true` | Disabled jobs don't run on their schedule (Run now still works). |
 | `mode` | — | `one-way`, `two-way` or `teleporter`. |
 | `source` | — | Source instance (one-way, teleporter). |
-| `instances` | all | Targets (one-way, teleporter) or participants (two-way). |
+| `instances` | all | Targets (one-way, teleporter) or participants (two-way). With several [sites](sites.md), empty means all of the source's site (two-way: of the site that existed first). |
+| `crossSite` | `false` | Allow the job to copy between sites. |
 | `schedule` | manual | `{type: manual}`, `{type: interval, minutes: 15}` or `{type: cron, expression: "*/15 * * * *", timezone: Europe/Amsterdam}`. |
 | `resources.<kind>` | all on | `groups`, `domains`, `lists`, `clients`, `dnsHosts`, `dnsCnames`: `true`/`false` or `{include: [...], exclude: [...]}`. |
 | `deletions` | `propagate` | `never` only adds and updates. |

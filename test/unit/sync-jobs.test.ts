@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { parse } from 'yaml';
+import { Sites } from '../../src/server/sites.js';
 import { Store } from '../../src/server/store.js';
 import { JobRepository, jobInputSchema } from '../../src/server/sync/jobs.js';
 import { SyncService } from '../../src/server/sync/service.js';
@@ -117,7 +118,7 @@ describe('scheduler', () => {
     try {
       const store = await Store.open(mkdtempSync(join(tmpdir(), 'sched-')));
       const repo = new JobRepository([], ['a', 'b'], store);
-      const svc = new SyncService(repo, { run: () => Promise.reject(new Error('not in this test')) } as never, store, 10);
+      const svc = new SyncService(repo, { run: () => Promise.reject(new Error('not in this test')) } as never, store, 10, Sites.resolve({ list: [], assigned: new Map() }, undefined, ['a', 'b']).sites);
       await svc.start();
       const hourly = await svc.create({ name: 'hourly', mode: 'two-way', schedule: { type: 'interval', minutes: 60 } });
       const next = hourly.nextRun;

@@ -25,6 +25,8 @@ export interface ApiRouteDoc {
   description?: string;
   body?: z.ZodType;
   query?: ApiQueryParam[];
+  // A read that takes `?site=`.
+  bySite?: boolean;
   // What a successful answer is; JSON when not given.
   response?: 'json' | 'zip' | 'ndjson' | 'binary';
   // Its status, or each status it can answer with; 200 when not given.

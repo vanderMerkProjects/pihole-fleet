@@ -11,7 +11,7 @@ import {
 } from '../../shared/types.js';
 import { getJson, postJson } from '../api';
 import { ErrorBox, InstancePicker, Modal, noneSelected, ScheduleEditor, type Selection, scheduleText, useBusy } from '../components';
-import { useInstances } from '../instances';
+import { useInstances, useSeveralSites } from '../instances';
 import { latestOnly } from '../latest';
 
 type Draft = Omit<SyncJob, 'id'>;
@@ -49,6 +49,7 @@ function newDraft(firstInstance: string | undefined): Draft {
     mode: 'one-way',
     source: firstInstance ?? null,
     instances: [],
+    crossSite: false,
     schedule: { type: 'interval', minutes: 15 },
     resources: Object.fromEntries(
       SYNC_RESOURCES.map((r) => [r, { enabled: true, include: [], exclude: [] }])
@@ -148,6 +149,7 @@ const STATUS_CLASS: Record<SyncRun['status'], string> = {
 
 export function Sync() {
   const instances = useInstances();
+  const several = useSeveralSites();
   const [overview, setOverview] = useState<SyncOverview | null>(null);
   const [editing, setEditing] = useState<{ id: string | null; draft: Draft } | null>(null);
   const [dryRun, setDryRun] = useState<SyncRun | null>(null);
@@ -253,8 +255,8 @@ export function Sync() {
               <dt>Instances</dt>
               <dd>
                 {job.source && job.mode !== 'two-way' ? `${job.source} → ` : ''}
-                {job.instances.length
-                  ? job.instances.join(', ')
+                {job.instances.length || several
+                  ? job.participants.filter((n) => job.mode === 'two-way' || n !== job.source).join(', ')
                   : job.mode === 'two-way'
                     ? 'all instances'
                     : 'all others'}
@@ -324,6 +326,7 @@ export function Sync() {
       {editing && (
         <JobEditor
           initial={editing.draft}
+          participants={overview?.jobs.find((j) => j.id === editing.id)?.participants ?? []}
           id={editing.id}
           onClose={() => {
             setEditing(null);
@@ -425,20 +428,26 @@ function RunDetails({ run }: { run: SyncRun }) {
 
 function JobEditor({
   initial,
+  participants,
   id,
   onClose,
   onSaved,
 }: {
   initial: Draft;
+  // What an empty instance list of the stored job stands for now.
+  participants: string[];
   id: string | null;
   onClose: () => void;
   onSaved: () => Promise<void>;
 }) {
   const instances = useInstances();
+  const several = useSeveralSites();
   const [d, setD] = useState<Draft>(initial);
   // In a job, `instances: []` means "all"; the picker distinguishes "all"
   // (null) from "none" ([]), and "none" can't be saved.
-  const [targets, setTargets] = useState<Selection>(initial.instances.length ? initial.instances : null);
+  const [targets, setTargets] = useState<Selection>(
+    initial.instances.length ? initial.instances : several && id ? participants : null
+  );
   const { busy, error, run } = useBusy();
   const uid = useId();
   const set = (patch: Partial<Draft>) => {
@@ -452,7 +461,8 @@ function JobEditor({
   };
 
   const save = async () => {
-    const body = { ...d, instances: targets ?? [] };
+    const everyone = instances.map((i) => i.name).filter((n) => d.mode === 'two-way' || n !== d.source);
+    const body = { ...d, instances: targets ?? (several ? everyone : []) };
     const saved = await run(() => postJson(id ? `/api/sync/jobs/${id}` : '/api/sync/jobs', body));
     if (saved) await onSaved();
   };
@@ -519,6 +529,12 @@ function JobEditor({
             label={d.mode === 'two-way' ? 'Participants' : 'Targets'}
             exclude={needsSource ? (d.source ?? undefined) : undefined}
           />
+          {(several || d.crossSite) && (
+            <label className="inline">
+              <input type="checkbox" checked={d.crossSite} onChange={(e) => { set({ crossSite: e.target.checked }); }} /> Allow
+              copying between sites
+            </label>
+          )}
         </fieldset>
 
         <fieldset className="group">

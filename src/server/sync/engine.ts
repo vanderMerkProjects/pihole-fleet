@@ -37,6 +37,7 @@ import {
   planTwoWay,
   snapshotOf,
 } from './planner.js';
+import { participantsOf } from './jobs.js';
 import { handlerFor, keyFilter, type SyncItem } from './resources.js';
 import { field, own, setOwn } from '../../shared/safe.js';
 
@@ -129,10 +130,8 @@ export class SyncEngine {
     return run;
   }
 
-  // The instances the job writes to (all when none are listed). Always a
-  // fresh array: callers may extend it without touching the job.
   private participants(job: SyncJob): string[] {
-    return job.instances.length ? [...job.instances] : this.deps.fleet.names();
+    return participantsOf(job, this.deps.cfg.sites);
   }
 
   private async readState(job: SyncJob): Promise<StateDoc> {

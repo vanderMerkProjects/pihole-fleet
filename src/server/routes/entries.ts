@@ -27,7 +27,7 @@ import { errorResult } from '../fleet/fleet.js';
 import { field } from '../../shared/safe.js';
 import { PiholeApiError, type PiholeClient } from '../pihole/client.js';
 import { type ApiRegistry, documented } from '../api/registry.js';
-import { checkInstances, type Ctx, instancesSchema, mapLimit, parseBody, userOf, wrap } from './context.js';
+import { type Ctx, mapLimit, parseBody, readable, resolveTargets, targetFields, userOf, wrap } from './context.js';
 
 export interface Adapter<E extends object> {
   path: string;
@@ -278,32 +278,35 @@ export function entriesRouter(ctx: Ctx, registry: ApiRegistry): Router {
   const api = documented(r, registry, 'Lists');
 
   for (const a of adapters) {
-    const readAll = async () => {
+    const readAll = async (names: string[]) => {
       const data: Record<string, object[]> = {};
       const errors: Record<string, string> = {};
-      const results = await ctx.fleet.runAll(async (c) => a.read(c, await c.getGroups()));
+      const results = await ctx.fleet.runAll(async (c) => a.read(c, await c.getGroups()), names);
       for (const res of results) {
         if (res.ok) data[res.instance] = res.data;
         else errors[res.instance] = res.error;
       }
-      return buildMatrix(ctx.fleet.names(), data, errors, a.keyOf, a.compareFields);
+      return buildMatrix(names, data, errors, a.keyOf, a.compareFields, ctx.cfg.sites.compareGroups(names));
     };
 
-    api.get(`/${a.path}`, { scope: 'read', summary: `${a.path}: every entry, compared across instances` }, wrap(async (_req, res) => {
-      res.json(await readAll());
+    api.get(`/${a.path}`, { scope: 'read', summary: `${a.path}: every entry, compared within each site`, bySite: true }, wrap(async (req, res) => {
+      const names = readable(ctx, req, res);
+      if (names) res.json(await readAll(names));
     }));
 
     const applySchema = z.object({
       entries: z.array(a.schema).min(1).max(5000),
-      instances: instancesSchema,
+      ...targetFields,
       createMissingGroups: z.boolean().default(false),
     });
     api.post(`/${a.path}/apply`, { scope: 'entries', summary: `${a.path}: add or change entries`, body: applySchema }, wrap(async (req, res) => {
       const body = parseBody(applySchema, req, res);
-      if (!body || !checkInstances(ctx, body.instances, res)) return;
+      if (!body) return;
+      const targets = resolveTargets(ctx, req, body, res);
+      if (!targets) return;
       const results = await ctx.fleet.runAll(
         (c) => applyOnInstance(a, c, body.entries as object[], body.createMissingGroups),
-        body.instances
+        targets
       );
       ctx.audit.record(userOf(req), `${a.path}.apply`, summarize(body.entries.map(a.keyOf)), results);
       res.json({ results });
@@ -313,7 +316,7 @@ export function entriesRouter(ctx: Ctx, registry: ApiRegistry): Router {
       const renameSchema = z.object({
         from: z.string().min(1).max(3000),
         entry: a.schema,
-        instances: instancesSchema,
+        ...targetFields,
         createMissingGroups: z.boolean().default(false),
       });
       api.post(
@@ -326,11 +329,13 @@ export function entriesRouter(ctx: Ctx, registry: ApiRegistry): Router {
         },
         wrap(async (req, res) => {
           const body = parseBody(renameSchema, req, res);
-          if (!body || !checkInstances(ctx, body.instances, res)) return;
+          if (!body) return;
+          const targets = resolveTargets(ctx, req, body, res);
+          if (!targets) return;
           const entry = body.entry as object;
           const results = await ctx.fleet.runAll(
             (c) => renameOnInstance(a, c, body.from, entry, body.createMissingGroups),
-            body.instances
+            targets
           );
           ctx.audit.record(userOf(req), `${a.path}.rename`, `${body.from} → ${a.keyOf(entry)}`, results);
           res.json({ results });
@@ -340,17 +345,19 @@ export function entriesRouter(ctx: Ctx, registry: ApiRegistry): Router {
 
     const deleteSchema = z.object({
       keys: z.array(z.string().min(1)).min(1).max(5000),
-      instances: instancesSchema,
+      ...targetFields,
     });
     api.post(`/${a.path}/delete`, { scope: 'entries', summary: `${a.path}: delete entries by key`, body: deleteSchema }, wrap(async (req, res) => {
       const body = parseBody(deleteSchema, req, res);
-      if (!body || !checkInstances(ctx, body.instances, res)) return;
+      if (!body) return;
+      const targets = resolveTargets(ctx, req, body, res);
+      if (!targets) return;
       const keys = new Set(body.keys);
       const results = await ctx.fleet.runAll(async (c) => {
         const present = (await a.read(c, await c.getGroups())).filter((e) => keys.has(a.keyOf(e)));
         await a.remove(c, present);
         return { deleted: present.length };
-      }, body.instances);
+      }, targets);
       ctx.audit.record(userOf(req), `${a.path}.delete`, summarize(body.keys), results);
       res.json({ results });
     }));
@@ -361,11 +368,13 @@ export function entriesRouter(ctx: Ctx, registry: ApiRegistry): Router {
     const enabledSchema = z.object({
       keys: z.array(z.string().min(1)).min(1).max(5000),
       enabled: z.boolean(),
-      instances: instancesSchema,
+      ...targetFields,
     });
     api.post(`/${a.path}/set-enabled`, { scope: 'entries', summary: `${a.path}: enable or disable entries`, body: enabledSchema }, wrap(async (req, res) => {
       const body = parseBody(enabledSchema, req, res);
-      if (!body || !checkInstances(ctx, body.instances, res)) return;
+      if (!body) return;
+      const targets = resolveTargets(ctx, req, body, res);
+      if (!targets) return;
       if (!a.compareFields.includes('enabled' as keyof object)) {
         res.status(400).json({ error: `${a.label}s have no enabled state` });
         return;
@@ -377,7 +386,7 @@ export function entriesRouter(ctx: Ctx, registry: ApiRegistry): Router {
           .filter((e) => (e as { enabled?: boolean }).enabled !== body.enabled)
           .map((e) => ({ ...e, enabled: body.enabled }));
         return applyOnInstance(a, c, changed, false);
-      }, body.instances);
+      }, targets);
       ctx.audit.record(userOf(req), `${a.path}.${body.enabled ? 'enable' : 'disable'}`, summarize(body.keys), results);
       res.json({ results });
     }));
@@ -387,12 +396,14 @@ export function entriesRouter(ctx: Ctx, registry: ApiRegistry): Router {
     const syncSchema = z.object({
       keys: z.array(z.string().min(1)).min(1).max(5000),
       source: z.string().min(1),
-      instances: instancesSchema,
+      ...targetFields,
       createMissingGroups: z.boolean().default(true),
     });
     api.post(`/${a.path}/sync`, { scope: 'entries', summary: `${a.path}: copy entries from one instance to others`, body: syncSchema }, wrap(async (req, res) => {
       const body = parseBody(syncSchema, req, res);
-      if (!body || !checkInstances(ctx, [body.source, ...(body.instances ?? [])], res)) return;
+      if (!body) return;
+      const all = resolveTargets(ctx, req, body, res, { sources: [body.source] });
+      if (!all) return;
       const keys = new Set(body.keys);
       let sourceEntries: object[];
       try {
@@ -404,7 +415,7 @@ export function entriesRouter(ctx: Ctx, registry: ApiRegistry): Router {
         return;
       }
       const sourceKeys = new Set(sourceEntries.map(a.keyOf));
-      const targets = (body.instances ?? ctx.fleet.names()).filter((n) => n !== body.source);
+      const targets = all.filter((n) => n !== body.source);
       if (targets.length === 0) {
         res.status(400).json({ error: 'No target instances besides the source' });
         return;

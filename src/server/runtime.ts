@@ -32,6 +32,8 @@ import type {
   LocalLoginInput,
   OidcInput,
   OidcSettingsView,
+  SiteSettingsInput,
+  SiteSettingsView,
   SyncJobView,
 } from '../shared/types.js';
 import { AdminError, type AdminApi } from './admin/api.js';
@@ -67,6 +69,8 @@ import {
 } from './config.js';
 import { PiholeClient } from './pihole/client.js';
 import { validateCron } from './schedule.js';
+import { duplicate, newSiteId, type StoredSites } from './sites.js';
+import { own, setOwn } from '../shared/safe.js';
 import { Store } from './store.js';
 
 export interface RuntimeOptions {
@@ -458,6 +462,8 @@ export class Runtime implements AdminApi {
       dnsAddress: i.dnsAddress ?? null,
       source: this.merged.sources.instances.get(i.name) ?? 'env',
       passwordSet: Boolean(i.password),
+      site: this.merged.cfg.sites.of(i.name),
+      siteFixed: this.envCfg.sitesBase.assigned.has(i.name),
     }));
   }
 
@@ -496,9 +502,15 @@ export class Runtime implements AdminApi {
   async addInstance(input: InstanceInput, session: Session): Promise<void> {
     const cfg = this.instanceConfig(input);
     if (this.merged.sources.instances.has(cfg.name)) throw new AdminError(409, `There already is an instance named "${cfg.name}"`);
+    this.siteForNew(input.site);
     await this.probe(cfg);
     await this.changeFleet(
       (next) => {
+        const site = this.siteForNew(input.site);
+        if (site !== null) {
+          const sites = this.withSites(next);
+          setOwn(sites.assigned, cfg.name, site);
+        }
         // Checked again here: another add may have finished while this one was testing.
         if (this.merged.sources.instances.has(cfg.name)) throw new AdminError(409, `There already is an instance named "${cfg.name}"`);
         next.instances = [...next.instances, cfg];
@@ -517,6 +529,9 @@ export class Runtime implements AdminApi {
     if (!existing) throw new AdminError(404, `Unknown instance "${name}"`);
     if (input.name.trim() !== name) {
       throw new AdminError(400, 'An instance keeps its name (sync jobs and backups refer to it). Add a new one instead.');
+    }
+    if (input.site !== undefined && input.site !== this.merged.cfg.sites.of(name)) {
+      throw new AdminError(400, 'Move the instance to another site separately.');
     }
     const cfg = this.instanceConfig(input, existing);
     await this.probe(cfg);
@@ -546,10 +561,184 @@ export class Runtime implements AdminApi {
           if (rest.length) next.backups.instances = rest;
           else delete next.backups.instances;
         }
+        // Another instance of this name must not end up in its site unasked.
+        if (next.sites) next.sites.assigned = Object.fromEntries(Object.entries(next.sites.assigned).filter(([n]) => n !== name));
       },
       session.u,
       'instances.remove',
       name
+    );
+  }
+
+  // ── Sites ─────────────────────────────────────────────────────────────────
+
+  siteSettings(): SiteSettingsView {
+    const { sites } = this.merged.cfg;
+    const base = this.envCfg.sitesBase;
+    return {
+      sites: sites.list.map((s) => ({
+        id: s.id,
+        name: s.name,
+        source: s.source,
+        instances: sites.members(s.id),
+        removable: this.siteInUse(s.id) === null,
+      })),
+      default: sites.defaultId,
+      original: sites.originalId,
+      defaultFixed: base.default !== undefined,
+      compareAcross: sites.compareAcross,
+      compareFixed: base.compareAcross !== undefined,
+      warnings: [...this.merged.siteWarnings],
+    };
+  }
+
+  // Why a site can't be removed; null when it can.
+  private siteInUse(id: string): string | null {
+    const { sites, apiTokens } = this.merged.cfg;
+    const site = sites.list.find((s) => s.id === id);
+    if (site?.source === 'env') return 'This site is set in the config file; remove it there';
+    if (sites.members(id).length) return 'Move or remove its instances first';
+    if (id === sites.defaultId) return 'This is the default site: choose another one first';
+    if (id === sites.originalId) return 'Sync jobs, backup selections and API tokens that name no site belong to this one. Rename it instead';
+    const token = apiTokens.find((t) => Array.isArray(t.sites) && t.sites.includes(id));
+    return token ? `API token "${token.name}" is for this site: remove the token first` : null;
+  }
+
+  // The stored sites to change, with what was implied until now written down:
+  // the single site, its instances, and what belongs to it. Otherwise a second
+  // site would leave them without one.
+  private withSites(next: StoredSettings): StoredSites {
+    const { sites } = this.merged.cfg;
+    const stored: StoredSites = next.sites ?? { list: [], assigned: {} };
+    for (const s of sites.list) {
+      if (s.source === 'app' && !stored.list.some((x) => x.id === s.id)) stored.list.push({ id: s.id, name: s.name });
+    }
+    for (const i of this.merged.cfg.instances) {
+      const site = sites.of(i.name);
+      if (site !== null && !this.envCfg.sitesBase.assigned.has(i.name) && own(stored.assigned, i.name) === undefined) {
+        setOwn(stored.assigned, i.name, site);
+      }
+    }
+    stored.default ??= sites.defaultId;
+    stored.original ??= sites.originalId;
+    next.sites = stored;
+    return stored;
+  }
+
+  // The site for a new instance: must be chosen once there are several. Null
+  // while there is only one, which needs no choice.
+  private siteForNew(site: string | undefined): string | null {
+    const { sites } = this.merged.cfg;
+    if (site !== undefined) return this.knownSite(site);
+    if (sites.several) throw new AdminError(400, 'Choose the site this instance belongs to');
+    return null;
+  }
+
+  private knownSite(id: string): string {
+    if (!this.merged.cfg.sites.list.some((s) => s.id === id)) throw new AdminError(404, `Unknown site "${id}"`);
+    return id;
+  }
+
+  private changeSites(change: (sites: StoredSites) => void, session: Session, action: string, detail: string): Promise<void> {
+    return this.changeFleet(
+      (next) => {
+        change(this.withSites(next));
+      },
+      session.u,
+      action,
+      detail
+    );
+  }
+
+  private freeSiteName(name: string, except?: string): void {
+    const others = this.merged.cfg.sites.list.filter((s) => s.id !== except);
+    if (duplicate([...others, { id: except ?? newSiteId(name, others.map((s) => s.id)), name }])) {
+      throw new AdminError(409, `There already is a site named "${name}"`);
+    }
+  }
+
+  async addSite(name: string, session: Session): Promise<void> {
+    await this.changeSites(
+      (sites) => {
+        this.freeSiteName(name);
+        // Ids of tokens too: a new site must not fall within an old limit.
+        const { cfg } = this.merged;
+        const taken = [...cfg.sites.list, ...sites.list].map((s) => s.id);
+        const named = cfg.apiTokens.flatMap((t) => (Array.isArray(t.sites) ? t.sites : []));
+        const assigned = Object.values(sites.assigned);
+        sites.list.push({ id: newSiteId(name, [...taken, ...named, ...assigned, cfg.sites.originalId]), name });
+      },
+      session,
+      'sites.add',
+      name
+    );
+  }
+
+  async renameSite(id: string, name: string, session: Session): Promise<void> {
+    this.knownSite(id);
+    if (this.envCfg.sitesBase.list.some((s) => s.id === id)) throw new AdminError(409, 'This site is set in the config file; change it there');
+    await this.changeSites(
+      (sites) => {
+        this.freeSiteName(name, id);
+        const site = sites.list.find((s) => s.id === id);
+        if (!site) throw new AdminError(404, `Unknown site "${id}"`);
+        site.name = name;
+      },
+      session,
+      'sites.rename',
+      `${id}: ${name}`
+    );
+  }
+
+  async removeSite(id: string, session: Session): Promise<void> {
+    await this.changeSites(
+      (sites) => {
+        this.knownSite(id);
+        const problem = this.siteInUse(id);
+        if (problem) throw new AdminError(409, problem);
+        sites.list = sites.list.filter((s) => s.id !== id);
+      },
+      session,
+      'sites.remove',
+      id
+    );
+  }
+
+  async setInstanceSite(instance: string, site: string, session: Session): Promise<void> {
+    if (this.envCfg.sitesBase.assigned.has(instance)) {
+      throw new AdminError(409, `The site of "${instance}" is set in the config file; change it there`);
+    }
+    await this.changeSites(
+      (sites) => {
+        if (!this.merged.sources.instances.has(instance)) throw new AdminError(404, `Unknown instance "${instance}"`);
+        setOwn(sites.assigned, instance, this.knownSite(site));
+      },
+      session,
+      'sites.assign',
+      `${instance} → ${site}`
+    );
+  }
+
+  async saveSiteSettings(input: SiteSettingsInput, session: Session): Promise<void> {
+    const base = this.envCfg.sitesBase;
+    if (input.default !== undefined && base.default !== undefined) {
+      throw new AdminError(409, 'The default site is set in the config file; change it there');
+    }
+    if (input.compareAcross !== undefined && base.compareAcross !== undefined) {
+      throw new AdminError(409, 'Comparing sites with each other is set in the config file; change it there');
+    }
+    await this.changeSites(
+      (sites) => {
+        const { list, originalId } = this.merged.cfg.sites;
+        if (input.default !== undefined) {
+          sites.default = this.knownSite(input.default);
+          if (!list.some((s) => s.id === originalId)) sites.original = input.default;
+        }
+        if (input.compareAcross !== undefined) sites.compareAcross = input.compareAcross;
+      },
+      session,
+      'sites.settings',
+      'default site and comparison'
     );
   }
 
@@ -571,7 +760,7 @@ export class Runtime implements AdminApi {
         };
       }),
       schedule: { source: src.schedule, value: b.schedule },
-      instances: { source: src.instances, value: [...b.instances] },
+      instances: { source: src.instances, value: [...b.instances], effective: b.instances.length ? [...b.instances] : this.merged.cfg.sites.implied() },
       retention: {
         keepLast: { source: src.retention.keepLast, value: b.retention.keepLast },
         keepDays: { source: src.retention.keepDays, value: b.retention.keepDays ?? null },
@@ -997,9 +1186,15 @@ export class Runtime implements AdminApi {
       created: now.toISOString(),
       createdBy: session.u,
       expires: input.expiresInDays === null ? null : new Date(now.getTime() + input.expiresInDays * 86_400_000).toISOString(),
+      ...(input.sites === undefined ? {} : { sites: input.sites === 'all' ? 'all' : [...new Set(input.sites)] }),
     };
     await this.changeTokens(
       (list) => {
+        if (input.sites === undefined) {
+          if (this.merged.cfg.sites.several) throw new AdminError(400, 'Choose the sites this token may use');
+        } else if (input.sites !== 'all') {
+          for (const id of input.sites) this.knownSite(id);
+        }
         const key = input.name.toLowerCase();
         if (this.merged.cfg.apiTokens.some((t) => t.name.toLowerCase() === key) || list.some((t) => t.name.toLowerCase() === key)) {
           throw new AdminError(409, `There already is an API token named "${input.name}".`);

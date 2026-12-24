@@ -93,10 +93,14 @@ export function buildMatrix<T extends object>(
   data: Record<string, T[]>,
   errors: Record<string, string>,
   keyOf: (e: T) => string,
-  compareFields: (keyof T)[]
+  compareFields: (keyof T)[],
+  // Instances compared with each other (one group per site). An entry that
+  // no instance of a group has is not missing there.
+  groups: string[][] = [instances]
 ): Matrix<T> {
   const byInstance = new Map(Object.entries(data));
   const readable = instances.filter((i) => byInstance.has(i));
+  const readableGroups = groups.map((g) => g.filter((i) => byInstance.has(i)));
   const byKey = new Map<string, Map<string, T>>();
   for (const inst of readable) {
     for (const entry of byInstance.get(inst) ?? []) {
@@ -112,13 +116,19 @@ export function buildMatrix<T extends object>(
 
   const rows: MatrixRow<T>[] = [];
   for (const [key, row] of byKey) {
-    const present = readable.map((i) => row.get(i)).filter((e): e is T => e !== undefined);
-    const first = present.at(0);
-    const differingFields = compareFields
-      .filter((f) => first !== undefined && present.some((e) => !same(field(e, f), field(first, f))))
-      .map(String);
-    const status =
-      present.length < readable.length ? 'missing' : differingFields.length ? 'differs' : 'same';
+    let missing = false;
+    const differing = new Set<keyof T>();
+    for (const group of readableGroups) {
+      const present = group.map((i) => row.get(i)).filter((e): e is T => e !== undefined);
+      const first = present.at(0);
+      if (first === undefined) continue;
+      if (present.length < group.length) missing = true;
+      for (const f of compareFields) {
+        if (present.some((e) => !same(field(e, f), field(first, f)))) differing.add(f);
+      }
+    }
+    const differingFields = compareFields.filter((f) => differing.has(f)).map(String);
+    const status = missing ? 'missing' : differingFields.length ? 'differs' : 'same';
     const entries = Object.fromEntries(instances.map((i): [string, T | null] => [i, row.get(i) ?? null]));
     rows.push({ key, entries, status, differingFields });
   }
@@ -260,7 +270,9 @@ export function isIgnored(path: string, patterns: string[]): boolean {
 export function buildSettingsRows(
   instances: string[],
   flat: Record<string, Map<string, FlatConfigItem>>,
-  ignorePatterns: string[]
+  ignorePatterns: string[],
+  // As for buildMatrix.
+  groups: string[][] = [instances]
 ): ConfigRow[] {
   const byInstance = new Map(Object.entries(flat));
   const readable = instances.filter((i) => byInstance.has(i));
@@ -271,10 +283,12 @@ export function buildSettingsRows(
   for (const path of [...paths].sort()) {
     const items = readable.map((i) => [i, byInstance.get(i)?.get(path)] as const);
     const secret = isSecretPath(path) || items.some(([, it]) => isSecretItem(path, it));
-    const raw = items.map(([, it]) => (it ? JSON.stringify(it.value) : undefined));
-    const differs = secret
-      ? items.some(([, it]) => secretIsSet(it) !== secretIsSet(items.at(0)?.[1]))
-      : raw.some((r) => r !== raw.at(0));
+    const byName = new Map(items);
+    const comparable = (i: string) => {
+      const it = byName.get(i);
+      return secret ? secretIsSet(it) : it ? JSON.stringify(it.value) : undefined;
+    };
+    const differs = groups.some((g) => new Set(g.filter((i) => byName.has(i)).map(comparable)).size > 1);
     const values = Object.fromEntries(
       items.map(([i, it]): [string, unknown] => {
         if (!it) return [i, undefined];

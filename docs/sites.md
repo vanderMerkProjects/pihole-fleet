@@ -1,0 +1,49 @@
+# Sites
+
+A site is a group of Pi-holes that belong together, such as those at one location or of one owner.
+Every instance is in one site. (Pi-hole's own *groups* are something else: they decide which lists
+apply to which clients.)
+
+With one site, nothing changes: every page and request covers all instances. All instances start in
+a site called *Home*, which you can rename.
+
+## What sites do
+
+- **Drift** is measured within a site. An entry that only one site has isn't missing in the others. *Also
+  compare sites with each other* turns that around; it is off by default.
+- **Changes** must say where they go. A request that names no site or instance is refused, and so
+  is one that touches several sites or copies between them without saying so. See
+  [the API docs](api.md#sites) for the fields.
+- **Sync jobs** stay within one site unless *Allow copying between sites* is on.
+- **API tokens** are limited to the sites you choose.
+- **Backups** of a new site are off until you select its instances under **Admin → Backup settings**.
+
+What you set up while there was one site keeps covering that site only: jobs and backup selections for "all"
+instances, and existing API tokens. Choosing another default site doesn't change that.
+
+## Setting them up
+
+With `DATA_DIR` set, add, rename and remove sites on the **Pi-hole instances** page. A new instance needs a site
+once there are several. Existing ones, also those from the environment, can be moved there.
+
+A site can be removed when it has no instances, isn't the default or first one, and no API token names it.
+
+An instance that appears in the environment while there are several sites is **unassigned** until you
+choose its site: it is no target unless named, and it is compared with nothing.
+
+### In the config file
+
+```yaml
+sites:
+  default: site-a
+  compareAcross: false
+  list:
+    - { id: site-a, name: Site A }
+    - { id: site-b, name: Site B }
+instances:
+  - { name: pihole-a, url: "http://192.0.2.10", passwordFile: /run/secrets/pihole_a, site: site-a }
+  - { name: pihole-b, url: "http://192.0.2.20", passwordFile: /run/secrets/pihole_b, site: site-b }
+```
+
+Ids are lowercase letters, digits and dashes. The config file wins over the app. The format of
+`PIHOLE_INSTANCES` stays `name|url|password`; an instance there keeps the `site` of the YAML entry with the same name.
