@@ -166,7 +166,7 @@ export function useCrossSite(): (hosts: string[], from?: string | null) => boole
   const fleet = useFleet();
   return useCallback(
     // The site of an instance that is gone is unknown.
-    (hosts, from) => (from === null ? fleet.sites.length > 1 : spansSites(fleet, from === undefined ? hosts : [...hosts, from])),
+    (hosts, from) => (from === null ? fleet.sites.length > 1 || fleet.instances.some((i) => i.site === null) : spansSites(fleet, from === undefined ? hosts : [...hosts, from])),
     [fleet]
   );
 }
