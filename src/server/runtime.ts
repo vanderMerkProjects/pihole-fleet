@@ -1223,7 +1223,7 @@ export class Runtime implements AdminApi {
     await this.changeTokens(
       (list) => {
         if (input.sites === undefined) {
-          if (this.merged.cfg.sites.several) throw new AdminError(400, 'Choose the sites this token may use');
+          if (this.merged.cfg.sites.list.length > 1) throw new AdminError(400, 'Choose the sites this token may use');
         } else if (input.sites !== 'all') {
           for (const id of input.sites) this.knownSite(id);
         }
