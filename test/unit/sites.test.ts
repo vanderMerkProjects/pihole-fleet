@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -6,8 +5,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import express from 'express';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { API_TOKEN_PREFIX, type ApiScope, type ApiTokenCreated, type ApiTokenSettingsView } from '../../src/shared/api.js';
+import type { ApiScope, ApiTokenCreated, ApiTokenSettingsView } from '../../src/shared/api.js';
 import type { AuditEntry, BackupSettingsView, InstanceView, MeResponse, SiteSettingsView, SitesView, SyncJobView, SyncOverview, SyncRun } from '../../src/shared/types.js';
+import { newToken } from '../../src/server/api/tokens.js';
 import { loadConfig } from '../../src/server/config.js';
 import { buildMatrix, buildSettingsRows, flattenDetailedConfig } from '../../src/server/fleet/diff.js';
 import { Runtime } from '../../src/server/runtime.js';
@@ -350,8 +350,7 @@ api: { tokens: [{ name: t, scopes: [read], sites: [site-a], sha256: "${'a'.repea
   it('remembers the original site, and holds tokens to a site that is gone', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'pf-sites-start-'));
     const file = join(dir, 'config.yml');
-    const secret = `${API_TOKEN_PREFIX}${'k'.repeat(43)}`;
-    const sha256 = createHash('sha256').update(secret).digest('hex');
+    const { token, sha256 } = newToken();
     const start = (sites: string) => {
       writeFileSync(
         file,
@@ -383,7 +382,7 @@ api: { tokens: [{ name: t, scopes: [read, blocking], sites: [site-a], sha256: "$
     const s = await listen(r.handle);
     const res = await fetch(`${s.url}/api/v1/blocking`, {
       method: 'POST',
-      headers: { authorization: `Bearer ${secret}`, 'content-type': 'application/json' },
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
       body: '{"blocking":false}',
     });
     expect([res.status, await res.text()]).toEqual([400, expect.stringMatching(/no instances/)]);
