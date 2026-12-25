@@ -189,38 +189,43 @@ export class CompanionMonitor {
     } catch (err) {
       return { ok: false, error: errorText(err), checkedAt: this.now(), found: [] };
     }
+    // Any one of these marks a target: an exporter that can't reach Unbound
+    // has only the first.
     const kinds = [
-      { kind: 'unbound', metric: 'unbound_queries_total' },
-      { kind: 'dnsdist', metric: 'dnsdist_queries' },
+      { kind: 'unbound', metrics: '__name__=~"unbound_up|unbound_queries_total"' },
+      { kind: 'dnsdist', metrics: '__name__=~"dnsdist_info|dnsdist_queries"' },
     ] as const;
+    const targets = async (metrics: string, labels: [string, string][] = []) => {
+      const only = labels.length ? `,${selector('', labels).slice(1, -1)}` : '';
+      const rows = await p.query(`count by (job, instance) ({${metrics}${only}})`);
+      return rows.map((r) =>
+        (['job', 'instance'] as const).flatMap((k): [string, string][] => {
+          const v = own(r.metric, k);
+          return v ? [[k, v]] : [];
+        })
+      );
+    };
     try {
       const found = await Promise.all(
-        kinds.map(async ({ kind, metric }) =>
-          (await p.query(`count by (job, instance) (${metric})`)).slice(0, MAX_FOUND).map((r) => {
-            const labels = (['job', 'instance'] as const).flatMap((k): [string, string][] => {
-              const v = own(r.metric, k);
-              return v ? [[k, v]] : [];
-            });
-            return { kind, labels, usedBy: this.readerOf(kind, labels) };
-          })
-        )
+        kinds.map(async ({ kind, metrics }) => {
+          // Prometheus itself says which targets each endpoint reads.
+          const readers = this.cfg.endpoints.flatMap((e) =>
+            e.kind === kind && e.source.type === 'prometheus' ? [{ name: e.name, labels: e.source.labels }] : []
+          );
+          const [all, read] = await Promise.all([
+            targets(metrics),
+            Promise.all(readers.map(async (e) => ({ name: e.name, keys: (await targets(metrics, e.labels)).map((l) => JSON.stringify(l)) }))),
+          ]);
+          return all
+            .filter((labels) => labels.length > 0)
+            .slice(0, MAX_FOUND)
+            .map((labels) => ({ kind, labels, usedBy: read.find((e) => e.keys.includes(JSON.stringify(labels)))?.name ?? null }));
+        })
       );
-      return { ok: true, error: null, checkedAt: this.now(), found: found.flat().filter((f) => f.labels.length > 0) };
+      return { ok: true, error: null, checkedAt: this.now(), found: found.flat() };
     } catch (err) {
       return { ok: false, error: errorText(err), checkedAt: this.now(), found: [] };
     }
-  }
-
-  // The endpoint whose labels select the series with these job and instance labels.
-  private readerOf(kind: CompanionEndpoint['kind'], labels: [string, string][]): string | null {
-    const has = new Map(labels);
-    const reader = this.cfg.endpoints.find((e) => {
-      if (e.kind !== kind || e.source.type !== 'prometheus') return false;
-      // Its other labels aren't known here, so they can't rule it out.
-      const comparable = e.source.labels.filter(([k]) => k === 'job' || k === 'instance');
-      return comparable.length > 0 && comparable.every(([k, v]) => has.get(k) === v);
-    });
-    return reader?.name ?? null;
   }
 
   private view(e: CompanionEndpoint): Promise<CompanionView> {

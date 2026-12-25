@@ -320,6 +320,8 @@ describe('login limiter', () => {
     expect(clientKey('::1')).toBe('0:0:0:0::/64');
     expect(clientKey('fe80::1%eth0')).toBe('fe80:0:0:0::/64');
     expect(clientKey('::ffff:192.0.2.7')).toBe('192.0.2.7');
+    expect(clientKey('::ffff:c000:207')).toBe('192.0.2.7');
+    expect(clientKey('0:0:0:0:0:ffff:c000:208')).toBe('192.0.2.8');
     expect(clientKey('192.0.2.7')).toBe('192.0.2.7');
   });
 

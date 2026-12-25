@@ -27,6 +27,9 @@ export function clientKey(ip: string): string {
   const [start = [], end = []] = address.split('::').map((part) => part.split(':').filter(Boolean));
   const zeros = Array.from({ length: Math.max(0, 8 - start.length - end.length) }, () => '0');
   const groups = [...start, ...zeros, ...end];
+  const [n0, n1, n2, n3, n4, n5, high = 0, low = 0] = groups.map((g) => Number.parseInt(g, 16));
+  // ::ffff:c000:207 is 192.0.2.7 written in hexadecimal.
+  if (n5 === 0xffff && [n0, n1, n2, n3, n4].every((n) => n === 0)) return [high >> 8, high & 255, low >> 8, low & 255].join('.');
   return `${groups.slice(0, 4).map((g) => Number.parseInt(g, 16).toString(16)).join(':')}::/64`;
 }
 
