@@ -194,7 +194,8 @@ also accept a `_FILE` variant, for example `SESSION_SECRET_FILE` or
 | `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD` | Cloudflare Access JWT verification. |
 | `AUTH_DISABLED=true` | No login, for use only behind another auth layer. Writes still need the CSRF token. Not allowed together with a sign-in method (the app refuses to start). |
 | `SETTINGS_DIFF_IGNORE` | Extra glob patterns to hide from the settings diff (e.g. `dhcp.*`). |
-| `TRUST_PROXY` | Express `trust proxy` (default: off). Set to your reverse proxy's address or CIDR so login rate limiting sees real client IPs. |
+| `TRUST_PROXY` | Express `trust proxy` (default: off). Set to your reverse proxy's address or CIDR so login rate limiting sees real client IPs. Needed behind a proxy on the internet: see [Facing the internet](SECURITY.md#facing-the-internet). |
+| `UPDATE_CHECK=false` | Don't ask GitHub whether there is a newer version. By default the app asks at most twice a day, and only while someone uses it (again after an hour when GitHub didn't answer); the menu shows the result. |
 | `PIHOLE_TIMEOUT_MS` | Per-request timeout to the Pi-holes (default 15000). |
 | `PROMETHEUS_URL` | The Prometheus server for Unbound and dnsdist endpoints read from Prometheus (wins over `companions.prometheus.url`). The endpoints go in the YAML file or on the Unbound & dnsdist settings page; see [docs/companions.md](docs/companions.md). |
 | `DATA_DIR` | Where the settings made in the app, sync jobs, two-way sync state and run history are stored (the image uses `/data`; mount a volume). Without it, sign-in, instances and backup settings can only come from the environment, sync jobs only from the config file, and two-way sync is unavailable. |

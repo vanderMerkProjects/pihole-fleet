@@ -488,6 +488,18 @@ export interface MeResponse {
   managed?: boolean;
 }
 
+// This build, and whether GitHub has a newer one.
+export interface VersionView {
+  // The tag or short commit; null for a development build.
+  name: string | null;
+  // unknown: a development build, checking is off, or GitHub didn't answer.
+  state: 'current' | 'outdated' | 'unknown';
+  // Commits on main since this build, when known.
+  behind: number | null;
+  // The repository, or what is new when outdated.
+  url: string;
+}
+
 // ── Settings managed in the app (Sign-in and Instances pages) ─────────────
 // Views never contain secrets, only whether one is set.
 
@@ -517,6 +529,8 @@ export interface AuthSettingsView {
   oidc: { source: SettingSource; settings: OidcSettingsView | null; pending: OidcSettingsView | null };
   cfAccess: { source: SettingSource; teamDomain: string | null; aud: string | null; viaAccessNow: boolean };
   noLogin: { source: SettingSource };
+  // What makes this setup risky, above all when strangers can reach it.
+  warnings: string[];
 }
 
 export interface LocalLoginInput {
@@ -1055,6 +1069,17 @@ export interface CompanionEndpointSettingsView {
   target: string;
   // Only for endpoints stored by the app.
   fields: CompanionEndpointFields | null;
+}
+
+// Whether the Prometheus server answers now, and the Unbound and dnsdist
+// series it has.
+export interface PrometheusStatusView {
+  ok: boolean;
+  error: string | null;
+  // Unix seconds.
+  checkedAt: number;
+  // `usedBy`: the endpoint that reads these series; null when none does yet.
+  found: { kind: CompanionKind; labels: [string, string][]; usedBy: string | null }[];
 }
 
 export interface CompanionSettingsView {

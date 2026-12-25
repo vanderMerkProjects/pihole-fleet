@@ -1,3 +1,4 @@
+import type { ApiTokenConfig } from '../api/tokens.js';
 import type {
   AuthSettingsView,
   BackupDestinationInput,
@@ -11,11 +12,13 @@ import type {
   InstanceView,
   LocalLoginInput,
   OidcInput,
+  PrometheusStatusView,
   SiteSettingsInput,
   SiteSettingsView,
 } from '../../shared/types.js';
 import type { ApiTokenCreated, ApiTokenInput, ApiTokenSettingsView } from '../../shared/api.js';
 import type { Session } from '../auth/session.js';
+import type { Via } from '../auth/warnings.js';
 
 // A refusal to show the user, with its HTTP status.
 export class AdminError extends Error {
@@ -27,10 +30,15 @@ export class AdminError extends Error {
   }
 }
 
+export type ChangedBy = Pick<Session, 'u'> & {
+  // Set when an API token asks: checked again when the change is made.
+  token?: ApiTokenConfig | undefined;
+};
+
 // What the Sign-in and Instances pages can do. Implemented by the Runtime,
 // which owns the stored settings and rebuilds what a change affects.
 export interface AdminApi {
-  authView(cfToken: string | undefined): Promise<AuthSettingsView>;
+  authView(cfToken: string | undefined, via?: Via): Promise<AuthSettingsView>;
   saveLocal(input: LocalLoginInput, session: Session): Promise<void>;
   removeLocal(session: Session): Promise<void>;
   // Stores an SSO configuration as pending; it is switched on by a
@@ -51,13 +59,15 @@ export interface AdminApi {
   removeInstance(name: string, session: Session): Promise<void>;
 
   siteSettings(): SiteSettingsView;
-  saveSiteSettings(input: SiteSettingsInput, session: Session): Promise<void>;
-  addSite(name: string, session: Session): Promise<void>;
-  renameSite(id: string, name: string, session: Session): Promise<void>;
+  // Site changes also come from API tokens, so they take only who made them.
+  saveSiteSettings(input: SiteSettingsInput, by: ChangedBy): Promise<void>;
+  // Returns the new site's id.
+  addSite(name: string, by: ChangedBy): Promise<string>;
+  renameSite(id: string, name: string, by: ChangedBy): Promise<void>;
   // Only an empty site that nothing else refers to.
-  removeSite(id: string, session: Session): Promise<void>;
+  removeSite(id: string, by: ChangedBy): Promise<void>;
   // Also for instances from the environment.
-  setInstanceSite(instance: string, site: string, session: Session): Promise<void>;
+  setInstanceSite(instance: string, site: string, by: ChangedBy): Promise<void>;
 
   backupSettings(): BackupSettingsView;
   // Writes, lists and deletes a marker file with these settings. `id` names
@@ -78,6 +88,8 @@ export interface AdminApi {
   addCompanion(input: CompanionEndpointInput, session: Session): Promise<void>;
   updateCompanion(name: string, input: CompanionEndpointInput, session: Session): Promise<void>;
   removeCompanion(name: string, session: Session): Promise<void>;
+  // Whether the server that is set answers now; null when none is set.
+  prometheusStatus(): Promise<PrometheusStatusView | null>;
   testPrometheus(input: CompanionTargetInput): Promise<void>;
   savePrometheus(input: CompanionTargetInput, session: Session): Promise<void>;
   // Refused while stored endpoints read from it.

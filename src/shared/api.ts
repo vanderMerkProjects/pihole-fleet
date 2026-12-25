@@ -1,7 +1,7 @@
 // API tokens: what each scope allows, shared by the server (token checks,
 // OpenAPI document) and the API tokens page.
 
-export const API_SCOPES = ['read', 'blocking', 'entries', 'settings', 'maintenance', 'sync', 'backups'] as const;
+export const API_SCOPES = ['read', 'blocking', 'entries', 'settings', 'maintenance', 'sync', 'backups', 'sites'] as const;
 export type ApiScope = (typeof API_SCOPES)[number];
 
 export interface ApiScopeInfo {
@@ -30,6 +30,11 @@ export const API_SCOPE_INFO: readonly ApiScopeInfo[] = [
     label: 'Backups',
     description:
       'Run, download, restore and delete backups, and download Teleporter exports. Exports and backups hold Pi-hole secrets, and a restore overwrites the configuration of a Pi-hole.',
+  },
+  {
+    scope: 'sites',
+    label: 'Sites',
+    description: 'Add, rename and remove sites, move Pi-holes between them, and choose the default site. Only for tokens that may use all sites.',
   },
 ];
 

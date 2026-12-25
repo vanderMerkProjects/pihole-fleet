@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import type { InstanceResult, SyncSchedule } from '../shared/types.js';
 import { ApiError } from './api';
+import { Icon } from './icons';
 import { useInstances } from './instances';
 import { HostChecks } from './targets';
 
@@ -165,6 +166,35 @@ export function useBusy() {
     }
   }, []);
   return { busy, error, setError, run };
+}
+
+// The Test button of a settings form. A result counts only for exactly the
+// settings that were tested.
+export function useTest<T>(run: ReturnType<typeof useBusy>['run'], input: () => T, send: (value: T) => Promise<unknown>) {
+  const [testedFor, setTestedFor] = useState<string | null>(null);
+  const [testing, setTesting] = useState(false);
+  const test = async () => {
+    const value = input();
+    setTestedFor(null);
+    setTesting(true);
+    const ok = await run(() => send(value));
+    setTesting(false);
+    if (ok) setTestedFor(JSON.stringify(value));
+  };
+  const reset = () => { setTestedFor(null); };
+  return { test, testing, tested: testedFor !== null && testedFor === JSON.stringify(input()), reset };
+}
+
+export function TestPassed({ title, children }: { title: string; children?: ReactNode }) {
+  return (
+    <div className="results ok test-passed" role="status">
+      <Icon name="check" />
+      <div>
+        <strong>{title}</strong>
+        {children && <div className="small">{children}</div>}
+      </div>
+    </div>
+  );
 }
 
 export const fmt = new Intl.NumberFormat();

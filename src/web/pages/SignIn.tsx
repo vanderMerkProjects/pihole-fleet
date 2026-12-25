@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from 'react';
 import { useSearchParams } from 'react-router-dom';
+import { MIN_PASSWORD } from '../../shared/auth.js';
 import type { AuthSettingsView, MeResponse, OidcInput, OidcSettingsView, SettingSource } from '../../shared/types.js';
 import { getJson, postJson, sendJson } from '../api';
 import { ErrorBox, useBusy } from '../components';
@@ -44,6 +45,13 @@ export function SignIn({ me, onChanged }: { me: MeResponse; onChanged: () => Pro
       <ErrorBox error={error} />
       {view && (
         <>
+          {view.warnings.length > 0 && (
+            <div className="note warn">
+              {view.warnings.map((w) => (
+                <p key={w}>{w}</p>
+              ))}
+            </div>
+          )}
           <LocalSection view={view} me={me} onChanged={changed} />
           <OidcSection view={view} onChanged={changed} />
           <CfAccessSection view={view} onChanged={changed} />
@@ -113,13 +121,13 @@ function LocalSection({ view, me, onChanged }: { view: AuthSettingsView; me: MeR
             <input value={username} onChange={(e) => { setUsername(e.target.value); }} autoComplete="username" required />
           </label>
           <label>
-            {source === 'app' ? 'New password (leave empty to keep it)' : 'Password'}
+            {source === 'app' ? 'New password (leave empty to keep it)' : `Password (at least ${String(MIN_PASSWORD)} characters)`}
             <input
               type="password"
               value={password}
               onChange={(e) => { setPassword(e.target.value); }}
               autoComplete="new-password"
-              minLength={8}
+              minLength={MIN_PASSWORD}
               required={source !== 'app'}
             />
           </label>

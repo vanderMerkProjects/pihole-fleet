@@ -1,4 +1,5 @@
 :root {
+  color-scheme: light dark;
   --bg: #f5f7f6;
   --panel: #ffffff;
   --text: #17201d;
@@ -66,19 +67,34 @@ a {
 /* Layout */
 .shell {
   display: grid;
-  grid-template-columns: 210px 1fr;
+  grid-template-columns: 236px minmax(0, 1fr);
   min-height: 100vh;
+}
+.icon {
+  width: 1.2em;
+  height: 1.2em;
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+button.icon-button {
+  padding: 0.35rem;
+  border-color: transparent;
+  background: none;
+  font-size: 1rem;
 }
 .sidebar {
   background: var(--panel);
   border-right: 1px solid var(--border);
-  padding: 1rem 0.75rem;
   display: flex;
   flex-direction: column;
-  gap: 1rem;
   position: sticky;
   top: 0;
   height: 100vh;
+  height: 100dvh;
 }
 .brand {
   display: flex;
@@ -86,46 +102,85 @@ a {
   gap: 0.55rem;
   font-weight: 700;
   font-size: 1.05rem;
-  padding: 0 0.4rem;
+  padding: 1rem 1.1rem 0.7rem;
 }
 .sidebar nav {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
   flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 0 0.6rem 0.8rem;
+  scrollbar-width: thin;
 }
 .sidebar nav a {
-  padding: 0.45rem 0.6rem;
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0.36rem 0.55rem;
   border-radius: 6px;
   color: var(--text);
   text-decoration: none;
+  line-height: 1.3;
+}
+.sidebar nav .icon {
+  color: var(--muted);
 }
 .sidebar nav a:hover {
   background: var(--bg);
 }
 .sidebar nav a.active {
-  background: var(--accent);
-  color: var(--accent-text);
+  background: color-mix(in srgb, var(--accent) 15%, transparent);
+  font-weight: 600;
+}
+.sidebar nav a.active .icon {
+  color: var(--accent);
 }
 .nav-section {
-  margin: 0.8rem 0.6rem 0.2rem;
-  font-size: 0.72rem;
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
+  margin: 0.9rem 0.55rem 0.25rem;
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--muted);
+}
+.sidebar-foot {
+  border-top: 1px solid var(--border);
+  padding: 0.6rem 1.1rem 0.8rem;
+  font-size: 0.85rem;
   color: var(--muted);
 }
 .who {
   display: flex;
-  flex-direction: column;
-  gap: 0.2rem;
-  padding: 0 0.6rem;
-  font-size: 0.85rem;
-  color: var(--muted);
-  word-break: break-all;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem;
+  overflow-wrap: anywhere;
+}
+.version {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.1rem 0.6rem;
+  margin-top: 0.3rem;
+  font-size: 0.78rem;
+}
+.version .mono {
+  font-size: inherit;
+}
+.version a {
+  color: inherit;
+}
+.version a.update {
+  color: var(--text);
+}
+/* The bar and the drawer: small screens only */
+.topbar,
+.drawer-close,
+.drawer-backdrop {
+  display: none;
 }
 .content {
   padding: 1.4rem 1.8rem 3rem;
   min-width: 0;
+  /* Beyond this, table columns drift too far apart to read across. */
+  max-width: 2200px;
+  overflow-wrap: break-word;
   display: flex;
   flex-direction: column;
   gap: 1rem;
@@ -137,26 +192,6 @@ a {
   gap: 1rem;
   flex-wrap: wrap;
 }
-@media (max-width: 800px) {
-  .shell {
-    grid-template-columns: 1fr;
-  }
-  .sidebar {
-    position: static;
-    height: auto;
-  }
-  .sidebar nav {
-    flex-direction: row;
-    flex-wrap: wrap;
-  }
-  .nav-section {
-    display: none;
-  }
-  .content {
-    padding: 1rem;
-  }
-}
-
 /* The sites shown */
 .site-bar {
   position: sticky;
@@ -800,6 +835,24 @@ td.new {
   margin: 0.4rem 0 0;
 }
 
+.test-passed {
+  display: flex;
+  gap: 0.6rem;
+}
+.test-passed .icon {
+  color: var(--ok);
+  font-size: 1.15rem;
+  stroke-width: 2.2;
+}
+.field-error {
+  margin: 0;
+  color: var(--bad);
+  font-size: 0.88rem;
+}
+.note.warn {
+  border-color: color-mix(in srgb, var(--warn) 45%, transparent);
+}
+
 /* Modal */
 .modal-backdrop {
   position: fixed;
@@ -816,6 +869,7 @@ td.new {
   border: 1px solid var(--border);
   width: min(640px, 100%);
   max-height: 90vh;
+  max-height: 90dvh;
   overflow: auto;
   padding: 1.1rem 1.2rem;
 }
@@ -884,6 +938,13 @@ td.new {
 }
 
 /* Dashboard */
+.chart-grid {
+  display: grid;
+  gap: 1rem;
+}
+.chart-grid > .card {
+  min-width: 0;
+}
 .toplist {
   list-style: none;
   margin: 0;
@@ -1249,4 +1310,190 @@ pre.code {
   color: var(--muted);
   font-style: italic;
   margin: 0.2rem 0;
+}
+
+/* Large screens */
+@media (min-width: 1500px) {
+  .chart-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .chart svg {
+    height: 240px;
+  }
+  .modal {
+    width: min(760px, 100%);
+  }
+}
+@media (min-width: 1700px) {
+  .top-lists {
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+  }
+}
+@media (min-width: 1900px) {
+  :root {
+    font-size: 15px;
+  }
+  .shell {
+    grid-template-columns: 260px minmax(0, 1fr);
+  }
+  .content {
+    padding: 1.8rem 2.4rem 3rem;
+  }
+}
+
+/* Small screens: the menu is a drawer behind a button (Sidebar.tsx has the
+   same width) */
+@media (max-width: 900px) {
+  .shell {
+    display: block;
+  }
+  .topbar {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    position: sticky;
+    top: 0;
+    z-index: 6;
+    height: 52px;
+    padding: 0 0.7rem;
+    background: var(--panel);
+    border-bottom: 1px solid var(--border);
+    font-weight: 700;
+  }
+  .topbar .icon-button,
+  .drawer-close {
+    display: inline-flex;
+    font-size: 1.15rem;
+  }
+  .drawer-close {
+    margin-left: auto;
+  }
+  .sidebar {
+    position: fixed;
+    inset: 0 auto 0 0;
+    z-index: 9;
+    width: min(290px, 86vw);
+    transform: translateX(-100%);
+    visibility: hidden;
+    transition: transform 0.16s ease-out, visibility 0.16s;
+  }
+  .sidebar.open {
+    transform: none;
+    visibility: visible;
+    /* Visible at once, so the close button can take the focus. */
+    transition: transform 0.16s ease-out;
+  }
+  .sidebar nav a {
+    padding: 0.6rem 0.55rem;
+  }
+  .drawer-backdrop {
+    display: block;
+    position: fixed;
+    inset: 0;
+    z-index: 8;
+    border: none;
+    border-radius: 0;
+    background: rgb(0 0 0 / 0.45);
+  }
+  .content {
+    padding: 1rem;
+  }
+  .site-bar {
+    top: 58px;
+    margin-top: 0;
+  }
+  /* They would stick behind the bar. */
+  th {
+    position: static;
+  }
+}
+@media (max-width: 600px) {
+  .content {
+    padding: 0.8rem 0.7rem 2rem;
+  }
+  .site-section {
+    padding: 0.7rem 0.6rem 1rem;
+  }
+  .card {
+    padding: 0.8rem;
+  }
+  .page-head {
+    gap: 0.6rem;
+  }
+  .page-head > .row,
+  .row.between {
+    flex-wrap: wrap;
+  }
+  .row.gap {
+    flex-wrap: wrap;
+  }
+  .stat-row {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.6rem;
+  }
+  .stat-value {
+    font-size: 1.3rem;
+  }
+  .grid-2 {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .cards {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  /* Tables scroll sideways rather than break words letter by letter. */
+  td.wrap-any,
+  td.mono,
+  table.query-log button.link {
+    min-width: 11rem;
+  }
+  .toolbar input[type='search'],
+  .query-filters input[type='search'] {
+    width: 100%;
+  }
+  .toolbar select {
+    max-width: 100%;
+  }
+  .tabs {
+    max-width: 100%;
+    overflow-x: auto;
+  }
+  .modal-backdrop {
+    padding: 0;
+    place-items: end stretch;
+  }
+  .modal {
+    max-height: 94dvh;
+    border-radius: 10px 10px 0 0;
+    padding: 0.9rem 0.9rem 1.2rem;
+  }
+}
+/* Big enough to hit with a finger. */
+@media (pointer: coarse) {
+  button,
+  .button {
+    min-height: 38px;
+  }
+  button.small {
+    min-height: 32px;
+    padding-inline: 0.7rem;
+  }
+  button.link {
+    min-height: 0;
+  }
+  button.icon-button {
+    min-width: 40px;
+    min-height: 40px;
+  }
+  /* iOS zooms in on fields with smaller text. */
+  input:not([type='checkbox'], [type='radio']),
+  select,
+  textarea {
+    font-size: 16px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sidebar,
+  .sidebar.open {
+    transition: none;
+  }
 }

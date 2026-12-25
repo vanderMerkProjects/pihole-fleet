@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import type { InstanceInput, InstanceView, SiteSettingsView } from '../../shared/types.js';
 import { getJson, postJson, sendJson } from '../api';
-import { ErrorBox, Modal, useBusy } from '../components';
+import { ErrorBox, Modal, TestPassed, useBusy, useTest } from '../components';
 import { SitesCard } from './SitesCard';
 
 // The Pi-hole instances this app manages. Instances from the environment or
@@ -14,7 +14,7 @@ export function InstancesAdmin({ onChanged }: { onChanged: () => Promise<void> }
 
   const load = useCallback(async () => {
     const loaded = await run(() =>
-      Promise.all([getJson<InstanceView[]>('/api/admin/instances'), getJson<SiteSettingsView>('/api/admin/sites')])
+      Promise.all([getJson<InstanceView[]>('/api/admin/instances'), getJson<SiteSettingsView>('/api/site-settings')])
     );
     if (!loaded) return;
     setList(loaded[0]);
@@ -41,7 +41,7 @@ export function InstancesAdmin({ onChanged }: { onChanged: () => Promise<void> }
       `Move ${i.name} to the site "${siteName(site)}"? The Pi-hole itself is not changed. ` +
       'Sync jobs that would then copy between sites stop until you change them, and API tokens limited to a site gain or lose this instance.';
     if (i.site !== null && !window.confirm(question)) return;
-    if (await run(() => sendJson('PUT', `/api/admin/instances/${encodeURIComponent(i.name)}/site`, { site }))) await changed();
+    if (await run(() => sendJson('PUT', `/api/instances/${encodeURIComponent(i.name)}/site`, { site }))) await changed();
   };
 
   return (
@@ -154,7 +154,6 @@ function InstanceForm({
   const [password, setPassword] = useState('');
   const [insecureTls, setInsecureTls] = useState(existing?.insecureTls ?? false);
   const [dnsAddress, setDnsAddress] = useState(existing?.dnsAddress ?? '');
-  const [tested, setTested] = useState(false);
   const { busy, error, run } = useBusy();
 
   const input = (): InstanceInput => ({
@@ -165,14 +164,11 @@ function InstanceForm({
     ...(dnsAddress.trim() ? { dnsAddress } : {}),
     ...(!existing && site ? { site } : {}),
   });
-  const test = async () => {
-    setTested(false);
-    if (await run(() => postJson('/api/admin/instances/test', input()))) setTested(true);
-  };
+  const { test, testing, tested, reset } = useTest(run, input, (v) => postJson('/api/admin/instances/test', v));
   // Saving tests the connection again on the server.
   const save = async (e: FormEvent) => {
     e.preventDefault();
-    setTested(false);
+    reset();
     const ok = existing
       ? await run(() => sendJson('PUT', `/api/admin/instances/${encodeURIComponent(existing.name)}`, input()))
       : await run(() => postJson('/api/admin/instances', input()));
@@ -233,16 +229,16 @@ function InstanceForm({
           <input value={dnsAddress} onChange={(e) => { setDnsAddress(e.target.value); }} placeholder="192.168.1.2" />
         </label>
         <ErrorBox error={error} />
-        {tested && <p className="small">Connected: the Pi-hole answered with these settings.</p>}
+        {tested && <TestPassed title="Connection works">{url} answered, and signing in worked.{existing ? '' : ' Save to add it.'}</TestPassed>}
         <div className="row gap end">
           <button type="button" onClick={onClose}>
             Cancel
           </button>
           <button type="button" disabled={busy} onClick={() => void test()}>
-            Test connection
+            {testing ? 'Testing…' : 'Test connection'}
           </button>
           <button type="submit" className="primary" disabled={busy}>
-            {busy ? 'Checking…' : 'Save'}
+            {busy && !testing ? 'Checking…' : 'Save'}
           </button>
         </div>
       </form>

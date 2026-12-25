@@ -46,12 +46,14 @@ backups go with it. Backups are recognized by the Pi-hole's name, so another Pi-
 name gets them too: delete them first if that isn't what you want.
 
 A version from before sites doesn't know these limits. Before going back to one, remove the API tokens that are
-limited to a site, and list the instances of sync jobs and automatic backups that are for "all".
+limited to a site, and list the instances of sync jobs and automatic backups that are for "all". Also remove
+tokens with the `sites` scope, in the app and in the config file: a version that doesn't know that scope won't start.
 
 ## Setting them up
 
 With `DATA_DIR` set, add, rename and remove sites on the **Pi-hole instances** page. A new instance needs a site
 once there are several. Existing ones, also those from the environment, can be moved there.
+An API token with the `sites` scope can do the same: see [the API docs](api.md#managing-sites).
 
 A site can be removed when it has no instances, isn't the default or first one, and no API token names it.
 

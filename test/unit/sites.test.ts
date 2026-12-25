@@ -159,7 +159,7 @@ describe('changes with several sites', () => {
   const block = (target: object, token?: string) => req('POST', '/blocking', { blocking: true, ...target }, token);
   const makeToken = async (name: string, scopes: ApiScope[], sites?: string[] | 'all') =>
     req('POST', '/admin/tokens', { name, scopes, expiresInDays: null, ...(sites ? { sites } : {}) });
-  const siteView = async () => (await req('GET', '/admin/sites')).body as SiteSettingsView;
+  const siteView = async () => (await req('GET', '/site-settings')).body as SiteSettingsView;
   let oldToken = '';
 
   beforeAll(async () => {
@@ -205,9 +205,9 @@ describe('changes with several sites', () => {
   });
 
   it('adds a site and an instance in it, which must name its site', async () => {
-    expect((await req('POST', '/admin/sites', { name: 'Site B' })).status).toBe(200);
-    expect((await req('POST', '/admin/sites', { name: 'site b' })).status).toBe(409);
-    expect((await req('PUT', '/admin/sites/home', { name: 'Site A' })).status).toBe(200);
+    expect((await req('POST', '/sites', { name: 'Site B' })).status).toBe(201);
+    expect((await req('POST', '/sites', { name: 'site b' })).status).toBe(409);
+    expect((await req('PUT', '/sites/home', { name: 'Site A' })).status).toBe(200);
     const b1 = { name: 'b1', url: urls.get('b1'), password: 'x', insecureTls: false };
     expect((await req('POST', '/admin/instances', b1)).status).toBe(400);
     expect((await req('POST', '/admin/instances', { ...b1, site: 'nope' })).status).toBe(404);
@@ -247,13 +247,13 @@ describe('changes with several sites', () => {
     const jobs = async () => ((await req('GET', '/sync')).body as SyncOverview).jobs;
     expect((await jobs()).map((j) => j.participants)).toEqual([['a1', 'a2']]);
     expect(((await req('GET', '/admin/backups')).body as BackupSettingsView).instances).toMatchObject({ value: [], effective: ['a1', 'a2'] });
-    expect((await req('PUT', '/admin/sites', { default: 'site-b' })).status).toBe(200);
+    expect((await req('PUT', '/site-settings', { default: 'site-b' })).status).toBe(200);
     expect((await jobs()).map((j) => j.participants)).toEqual([['a1', 'a2']]);
     expect((await block({ site: 'site-b' }, oldToken)).status).toBe(400);
     expect((await block({ instances: ['b1'] }, oldToken)).status).toBe(400);
     expect(written).toEqual([]);
     expect(((await req('GET', '/instances', undefined, oldToken)).body as { name: string }[]).map((i) => i.name)).toEqual(['a1', 'a2']);
-    expect((await req('PUT', '/admin/sites', { default: 'home' })).status).toBe(200);
+    expect((await req('PUT', '/site-settings', { default: 'home' })).status).toBe(200);
   });
 
   it('saves a job across sites only when it says so', async () => {
@@ -310,8 +310,8 @@ describe('changes with several sites', () => {
       return exclusive.call(this, fn) as Promise<T>;
     });
     try {
-      const first = req('PUT', '/admin/sites', { compareAcross: false });
-      const moved = req('PUT', '/admin/instances/a1/site', { site: 'site-b' });
+      const first = req('PUT', '/site-settings', { compareAcross: false });
+      const moved = req('PUT', '/instances/a1/site', { site: 'site-b' });
       expect((await first).status).toBe(200);
       expect([(await moved).status, made?.status]).toEqual([409, 201]);
     } finally {
@@ -322,7 +322,7 @@ describe('changes with several sites', () => {
 
   it('refuses moving the source of a job that writes to its whole site', async () => {
     const made = await req('POST', '/sync/jobs', { name: 'w', mode: 'one-way', source: 'a1' });
-    const moved = await req('PUT', '/admin/instances/a1/site', { site: 'site-b' });
+    const moved = await req('PUT', '/instances/a1/site', { site: 'site-b' });
     expect([moved.status, JSON.stringify(moved.body)]).toEqual([409, expect.stringMatching(/copies from/)]);
     expect((await req('POST', `/sync/jobs/${(made.body as SyncJobView).id}/delete`, {})).status).toBe(200);
   });
@@ -347,22 +347,49 @@ describe('changes with several sites', () => {
   });
 
   it('moves instances, and removes only sites nothing refers to', async () => {
-    expect((await req('PUT', '/admin/instances/a2/site', { site: 'site-b' })).status).toBe(200);
+    expect((await req('PUT', '/instances/a2/site', { site: 'site-b' })).status).toBe(200);
     // The two-way job now has one instance left, still of the original site.
     expect(((await req('GET', '/sync')).body as SyncOverview).jobs[0]?.participants).toEqual(['a1']);
-    expect((await req('PUT', '/admin/instances/a2/site', { site: 'home' })).status).toBe(200);
-    expect((await req('DELETE', '/admin/sites/home')).status).toBe(409);
-    expect((await req('DELETE', '/admin/sites/site-b')).status).toBe(409);
+    expect((await req('PUT', '/instances/a2/site', { site: 'home' })).status).toBe(200);
+    expect((await req('DELETE', '/sites/home')).status).toBe(409);
+    expect((await req('DELETE', '/sites/site-b')).status).toBe(409);
     expect((await req('DELETE', '/admin/instances/b1')).status).toBe(200);
     // A token still names it.
-    expect((await req('DELETE', '/admin/sites/site-b')).status).toBe(409);
+    expect((await req('DELETE', '/sites/site-b')).status).toBe(409);
     expect((await req('DELETE', '/admin/tokens/b')).status).toBe(200);
-    expect((await req('DELETE', '/admin/sites/site-b')).status).toBe(200);
+    expect((await req('DELETE', '/sites/site-b')).status).toBe(200);
     expect((await block({})).status).toBe(200);
   });
 
+  it('lets a token with the sites scope manage sites, unless it is limited to some', async () => {
+    const made = await makeToken('site-admin', ['sites']);
+    expect(made.status).toBe(201);
+    const t = (made.body as ApiTokenCreated).token;
+    const added = await req('POST', '/sites', { name: 'Site C' }, t);
+    expect(added).toMatchObject({ status: 201, body: { id: 'site-c', name: 'Site C' } });
+    // Still for all sites now that there are two.
+    expect((await req('PUT', '/instances/a2/site', { site: 'site-c' }, t)).status).toBe(200);
+    expect((await req('PUT', '/sites/site-c', { name: 'Site D' }, t)).status).toBe(200);
+    expect((await req('PUT', '/site-settings', { compareAcross: true }, t)).body).toMatchObject({ compareAcross: true });
+    expect((await req('PUT', '/site-settings', { compareAcross: false }, t)).status).toBe(200);
+    expect(((await req('GET', '/site-settings', undefined, t)).body as SiteSettingsView).sites).toMatchObject([
+      { id: 'home', instances: ['a1'] },
+      { id: 'site-c', name: 'Site D', instances: ['a2'] },
+    ]);
+    expect((await req('DELETE', '/sites/site-c', undefined, t)).status).toBe(409);
+    expect((await req('PUT', '/instances/a2/site', { site: 'home' }, t)).status).toBe(200);
+    // Reading sites is not managing them, and no limited token gets the scope.
+    const reader = ((await makeToken('site-reader', ['read'], 'all')).body as ApiTokenCreated).token;
+    expect((await req('POST', '/sites', { name: 'x' }, reader)).status).toBe(403);
+    expect((await makeToken('limited', ['sites'], ['site-c'])).status).toBe(400);
+    expect((await req('DELETE', '/sites/site-c', undefined, t)).status).toBe(200);
+    const audit = (await req('GET', '/audit')).body as AuditEntry[];
+    expect(audit.find((e) => e.action === 'sites.add')?.user).toBe('token:site-admin');
+    for (const n of ['site-admin', 'site-reader']) expect((await req('DELETE', `/admin/tokens/${n}`)).status).toBe(200);
+  });
+
   it('leaves a new instance from the environment out until it has a site', async () => {
-    expect((await req('POST', '/admin/sites', { name: 'Site B' })).status).toBe(200);
+    expect((await req('POST', '/sites', { name: 'Site B' })).status).toBe(201);
     await runtime.stop();
     env.PIHOLE_INSTANCES = `${env.PIHOLE_INSTANCES ?? ''},b1|${urls.get('b1') ?? ''}|x`;
     await boot();
@@ -370,7 +397,7 @@ describe('changes with several sites', () => {
     expect((await req('GET', '/sites')).body).toMatchObject({ unassigned: ['b1'] });
     expect((await block({ site: ['home', 'site-b'], crossSite: true })).status).toBe(200);
     expect(written.sort()).toEqual(['a1', 'a2']);
-    expect((await req('PUT', '/admin/instances/b1/site', { site: 'site-b' })).status).toBe(200);
+    expect((await req('PUT', '/instances/b1/site', { site: 'site-b' })).status).toBe(200);
     expect((await req('GET', '/sites')).body).toMatchObject({ unassigned: [] });
   });
 });
@@ -468,5 +495,52 @@ api: { tokens: [{ name: t, scopes: [blocking], sites: all, sha256: "${sha256}" }
     expect(await block({ instances: ['b1'] })).toBe(200);
     s.server.close();
     await r.stop();
+  });
+
+  it('lets only a current token that is for all sites change them', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'pf-sites-token-'));
+    const file = join(dir, 'config.yml');
+    const all = newToken();
+    const unset = newToken();
+    const write = (site: string) => {
+      writeFileSync(file, `sites: { list: [{ id: ${site} }] }
+api:
+  tokens:
+    - { name: all, scopes: [sites], sites: all, sha256: "${all.sha256}" }
+    - { name: unset, scopes: [sites], sha256: "${unset.sha256}" }
+`);
+    };
+    const start = async () => {
+      const r = await Runtime.start(loadConfig({ CONFIG_FILE: file, AUTH_DISABLED: 'true', DATA_DIR: dir }), { log: () => undefined });
+      const s = await listen(r.handle);
+      const put = async (token: string, body: object) =>
+        (
+          await fetch(`${s.url}/api/v1/site-settings`, {
+            method: 'PUT',
+            headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+            body: JSON.stringify(body),
+          })
+        ).status;
+      return { r, put, stop: async () => { s.server.close(); await r.stop(); } };
+    };
+    write('site-a');
+    let app = await start();
+    // Also while there is one site, which it could use entirely.
+    expect(await app.put(unset.token, { compareAcross: true })).toBe(403);
+    expect(await app.put(all.token, { compareAcross: true })).toBe(200);
+    // Removed after it was let in, before its change was made.
+    const gone = { name: 'gone', scopes: ['sites' as const], sites: 'all' as const, sha256: newToken().sha256, source: 'app' as const, created: null, createdBy: null, expires: null };
+    await expect(app.r.addSite('Site C', { u: 'token:gone', token: gone })).rejects.toThrow(/no longer/);
+    expect(app.r.siteSettings().sites.map((s) => s.id)).toEqual(['site-a']);
+    await app.stop();
+
+    // With the first site gone, another default takes over its access.
+    write('site-b');
+    app = await start();
+    expect(await app.put(all.token, { default: 'site-b' })).toBe(409);
+    expect(app.r.siteSettings().original).toBe('site-a');
+    await app.r.saveSiteSettings({ default: 'site-b' }, { u: 'admin' });
+    expect(app.r.siteSettings().original).toBe('site-b');
+    await app.stop();
   });
 });

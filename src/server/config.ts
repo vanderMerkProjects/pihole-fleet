@@ -13,6 +13,7 @@
 //       insecureTls: false            # accept a self-signed HTTPS certificate
 //       dnsAddress: 192.168.1.2       # optional: also check DNS answers after a restart
 
+import { type BuildInfo, buildInfo } from './version.js';
 import { parse as parseYaml } from 'yaml';
 import { z } from 'zod';
 import { field, own } from '../shared/safe.js';
@@ -90,6 +91,7 @@ export interface AppConfig {
   baseUrl: string;
   cookieSecure: boolean;
   trustProxy: string | boolean | number;
+  build: BuildInfo;
   instances: InstanceConfig[];
   settingsDiff: { ignore: string[] };
   requestTimeoutMs: number;
@@ -349,6 +351,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     baseUrl,
     cookieSecure: env.COOKIE_SECURE ? env.COOKIE_SECURE === 'true' : baseUrl.startsWith('https://'),
     trustProxy: parseTrustProxy(env.TRUST_PROXY),
+    build: buildInfo(env),
     instances,
     sites: Sites.resolve(sitesBase, undefined, instances.map((i) => i.name)).sites,
     sitesBase,

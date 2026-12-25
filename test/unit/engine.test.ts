@@ -269,6 +269,20 @@ describe('sync engine', () => {
     expect(b.gravityRuns).toBe(2);
   });
 
+  // Such a job can't be saved any more, but may still be stored.
+  it('remembers the list state when the settings part has nothing to copy, so deletions pass on', async () => {
+    const a = instance('a', { domains: { keep: '1', drop: '1' } });
+    const b = instance('b');
+    const e = engine(['a', 'b'], await Store.open(mkdtempSync(join(tmpdir(), 'engine-'))));
+    const job = makeJob({ mode: 'two-way', settings: { enabled: true, source: 'a' }, limits: { maxDeletePercent: 100 } }, ['domains']);
+    const first = await run(e, job);
+    expect(first.errors.some((x) => x.resource === 'settings')).toBe(true);
+    expect(b.data.get('domains')?.size).toBe(2);
+    a.data.get('domains')?.delete('drop');
+    await run(e, job);
+    expect(b.data.get('domains')).toEqual(new Map([['keep', '1']]));
+  });
+
   it('keeps an offline instance\'s last synced state, so fleet edits survive its return', async () => {
     instance('a', { domains: { x: '1', y: '1', z: '1' } });
     instance('b', { domains: { x: '1', y: '1', z: '1' } });

@@ -87,6 +87,7 @@ services:
       - BACKUP_KEEP_PRE_SYNC=${BACKUP_KEEP_PRE_SYNC:-}
       - BACKUP_PASSPHRASE=${BACKUP_PASSPHRASE:-}
       - AUTH_DISABLED=${AUTH_DISABLED:-false}
+      - UPDATE_CHECK=${UPDATE_CHECK:-true}
     labels:
       - traefik.enable=true
       - traefik.docker.network=${TRAEFIK_NETWORK:-traefik}

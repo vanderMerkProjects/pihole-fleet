@@ -155,6 +155,13 @@ export class TokenStore {
     return { ok: true, token: t };
   }
 
+  // Whether a token that was let in earlier may still manage sites.
+  managesSites(token: ApiTokenConfig, now = new Date()): boolean {
+    const t = this.byHash.get(token.sha256);
+    if (!t || (t.expires && Date.parse(t.expires) <= now.getTime())) return false;
+    return t.sites === 'all' && t.scopes.includes('sites');
+  }
+
   views(now = new Date()): ApiTokenView[] {
     return [...this.byHash.values()].map((t) => ({
       name: t.name,

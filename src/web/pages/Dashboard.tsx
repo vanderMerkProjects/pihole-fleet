@@ -164,42 +164,44 @@ export function Dashboard() {
               <Stat label="Active clients" value={fmt.format(stats.totals.activeClients)} note="summed per instance" />
             )}
           </section>
-          <section className="card">
-            <div className="row between">
-              <h2>Queries over time</h2>
-              <label className="small">
-                <input type="checkbox" checked={perInstance} onChange={(e) => { setPerInstance(e.target.checked); }} /> per
-                instance
-              </label>
-            </div>
-            <HistoryChart points={stats.history} instances={stats.instances} perInstance={perInstance} />
-            <table className="compact top-gap">
-              <thead>
-                <tr>
-                  <th>Instance</th>
-                  <th className="num">Queries</th>
-                  <th className="num">Blocked</th>
-                  <th className="num">%</th>
-                </tr>
-              </thead>
-              <tbody>
-                {Object.entries(stats.totals.perInstance).map(([i, t]) => (
-                  <tr key={i}>
-                    <td>{i}</td>
-                    <td className="num">{fmt.format(t.queries)}</td>
-                    <td className="num">{fmt.format(t.blocked)}</td>
-                    <td className="num">{t.percentBlocked.toFixed(1)}</td>
+          <div className="chart-grid">
+            <section className="card">
+              <div className="row between">
+                <h2>Queries over time</h2>
+                <label className="small">
+                  <input type="checkbox" checked={perInstance} onChange={(e) => { setPerInstance(e.target.checked); }} /> per
+                  instance
+                </label>
+              </div>
+              <HistoryChart points={stats.history} instances={stats.instances} perInstance={perInstance} />
+              <table className="compact top-gap">
+                <thead>
+                  <tr>
+                    <th>Instance</th>
+                    <th className="num">Queries</th>
+                    <th className="num">Blocked</th>
+                    <th className="num">%</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </section>
-          <section className="card">
-            <h2>Client activity</h2>
-            <InstanceErrors errors={stats.clientActivity.errors} />
-            <ClientActivityChart activity={stats.clientActivity} />
-          </section>
-          <section className="grid-2">
+                </thead>
+                <tbody>
+                  {Object.entries(stats.totals.perInstance).map(([i, t]) => (
+                    <tr key={i}>
+                      <td>{i}</td>
+                      <td className="num">{fmt.format(t.queries)}</td>
+                      <td className="num">{fmt.format(t.blocked)}</td>
+                      <td className="num">{t.percentBlocked.toFixed(1)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </section>
+            <section className="card">
+              <h2>Client activity</h2>
+              <InstanceErrors errors={stats.clientActivity.errors} />
+              <ClientActivityChart activity={stats.clientActivity} />
+            </section>
+          </div>
+          <section className="grid-2 top-lists">
             <TopList
               title="Query types"
               items={stats.queryTypes.types.filter((i) => i.count > 0)}

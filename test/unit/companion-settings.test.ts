@@ -7,7 +7,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { mergeSettings, type StoredSettings } from '../../src/server/admin/settings.js';
 import { loadConfig } from '../../src/server/config.js';
 import { Runtime } from '../../src/server/runtime.js';
-import type { CompanionSettingsView, CompanionView, MeResponse } from '../../src/shared/types.js';
+import type { CompanionSettingsView, PrometheusStatusView, CompanionView, MeResponse } from '../../src/shared/types.js';
 
 const CODE = 'ABCD-EFGH-JKMN';
 const API_KEY = 'dnsdist-key-value';
@@ -135,6 +135,8 @@ describe('Unbound & dnsdist settings page', () => {
   let prometheus2: { server: Server; url: string };
   // Holds Prometheus answers to stats queries (not to the server check) until released.
   let hold: Promise<void> | null = null;
+  // No series match an endpoint's own labels.
+  let unmatched = false;
   // Requests the fake exporter and Prometheus got: path and credential headers.
   const seen: { at: 'exporter' | 'prometheus'; path: string; key: string | undefined; auth: string | undefined }[] = [];
 
@@ -171,7 +173,7 @@ describe('Unbound & dnsdist settings page', () => {
       }
       res
         .writeHead(200, { 'content-type': 'application/json' })
-        .end(JSON.stringify({ status: 'success', data: { resultType: 'vector', result: [{ metric: {}, value: [0, '1'] }] } }));
+        .end(JSON.stringify({ status: 'success', data: { resultType: 'vector', result: unmatched && ['count+by', 'instance%3D'].every((part) => req.url?.includes(part)) ? [] : [{ metric: (req.url ?? '').includes('count+by') && (req.url ?? '').includes('unbound') ? { job: 'unbound', instance: 'host:9167' } : {}, value: [0, '1'] }] } }));
     };
     prometheus = await listen(promHandler);
     prometheus2 = await listen(promHandler);
@@ -283,7 +285,15 @@ describe('Unbound & dnsdist settings page', () => {
       fields: { url: prometheus.url, auth: { type: 'header', header: 'Authorization', valueSet: true }, insecureTls: false },
     });
     expect((await add({ ...promEndpoint, source: { type: 'prometheus', labels: [['bad-name', 'x']] } })).status).toBe(400);
+    // The settings page sees that it works before any endpoint reads from it.
+    const status = async () => (await (await c.req('/api/admin/companions/prometheus/status')).json()) as PrometheusStatusView;
+    const series = { kind: 'unbound', labels: [['job', 'unbound'], ['instance', 'host:9167']] };
+    expect(await status()).toMatchObject({ ok: true, error: null, found: [{ ...series, usedBy: null }] });
     expect((await add(promEndpoint)).status).toBe(200);
+    expect((await status()).found).toEqual([{ ...series, usedBy: 'unbound-p' }]);
+    unmatched = true;
+    expect((await status()).found).toEqual([{ ...series, usedBy: null }]);
+    unmatched = false;
     // Saving again without the token keeps it.
     expect((await c.req('/api/admin/companions/prometheus', { method: 'PUT', json: { ...server, auth: { type: 'header', header: 'Authorization' } } })).status).toBe(200);
 
@@ -293,6 +303,7 @@ describe('Unbound & dnsdist settings page', () => {
     expect((await c.req('/api/admin/companions/endpoints/unbound-p', { method: 'DELETE' })).status).toBe(200);
     expect((await c.req('/api/admin/companions/prometheus', { method: 'DELETE' })).status).toBe(200);
     expect((await view()).prometheus).toBeNull();
+    expect(await status()).toBeNull();
     expect(await (await c.req('/api/audit')).text()).not.toContain(PROM_TOKEN);
   });
 

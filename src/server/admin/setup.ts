@@ -9,6 +9,7 @@ import { randomInt } from 'node:crypto';
 import cookieParser from 'cookie-parser';
 import express, { type Express } from 'express';
 import { z } from 'zod';
+import { MIN_PASSWORD } from '../../shared/auth.js';
 import type { MeResponse } from '../../shared/types.js';
 import { errorHandler, securityHeaders, serveSpa } from '../app.js';
 import { safeEqual } from '../auth/session.js';
@@ -29,7 +30,7 @@ const setupSchema = z.discriminatedUnion('mode', [
     code: z.string().max(100),
     mode: z.literal('password'),
     username: z.string().trim().min(1).max(100),
-    password: z.string().min(8, 'Use at least 8 characters').max(1000),
+    password: z.string().min(MIN_PASSWORD, `Use at least ${MIN_PASSWORD} characters`).max(1000),
   }),
   z.object({ code: z.string().max(100), mode: z.literal('none') }),
 ]);

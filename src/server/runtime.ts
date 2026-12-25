@@ -32,12 +32,13 @@ import type {
   InstanceView,
   LocalLoginInput,
   OidcInput,
+  PrometheusStatusView,
   OidcSettingsView,
   SiteSettingsInput,
   SiteSettingsView,
   SyncJobView,
 } from '../shared/types.js';
-import { AdminError, type AdminApi } from './admin/api.js';
+import { AdminError, type AdminApi, type ChangedBy } from './admin/api.js';
 import { emptySettings, hasSignIn, type Merged, mergeSettings, SettingsFile, type StoredSettings } from './admin/settings.js';
 import { createSetupApp, newSetupCode, type SetupChoice } from './admin/setup.js';
 import { type BuiltApp, createApp } from './app.js';
@@ -58,7 +59,9 @@ import { type StoredToken, TokenStore, newToken } from './api/tokens.js';
 import type { ApiTokenCreated, ApiTokenInput, ApiTokenSettingsView } from '../shared/api.js';
 import { Prometheus } from './companions/prometheus.js';
 import { OidcTestStaleError, type OidcTestHooks } from './auth/index.js';
+import { VersionChecker } from './version.js';
 import type { AuthMethod, Session } from './auth/session.js';
+import { exposureWarnings, type Via } from './auth/warnings.js';
 import {
   allowlistValue,
   type AppConfig,
@@ -122,18 +125,22 @@ export class Runtime implements AdminApi {
   // Outlives app rebuilds; replaced in place, so a removed token stops at once.
   private readonly tokens: TokenStore;
 
+  private readonly version: VersionChecker;
+
   private constructor(
     private readonly envCfg: AppConfig,
     private readonly file: SettingsFile | null,
     private stored: StoredSettings | null,
     private readonly opts: RuntimeOptions
   ) {
+    this.version = new VersionChecker(envCfg.build);
     this.audit = new AuditLog(envCfg.limits.auditLogSize);
     this.merged = mergeSettings(envCfg, stored);
     // With the stored endpoints too.
     this.companions = new CompanionMonitor(this.merged.cfg.companions);
     this.tokens = new TokenStore(this.merged.cfg.apiTokens);
     for (const w of this.merged.warnings) this.log(`settings: ${w}`);
+    if (hasSignIn(this.merged.cfg)) for (const w of exposureWarnings(this.merged.cfg)) this.log(`sign-in: ${w}`);
     if (!hasSignIn(this.merged.cfg)) {
       this.setupCode = opts.setupCode ?? newSetupCode();
       this.handler = createSetupApp(this.merged.cfg, this.setupCode, (choice) => this.completeSetup(choice));
@@ -223,6 +230,7 @@ export class Runtime implements AdminApi {
       oidcTest: this.file ? this.oidcHooks : undefined,
       companions: this.companions,
       tokens: this.tokens,
+      version: this.version,
     });
     this.handler = this.built.app;
     return this.built.app;
@@ -314,7 +322,7 @@ export class Runtime implements AdminApi {
     });
   }
 
-  async authView(cfToken: string | undefined): Promise<AuthSettingsView> {
+  async authView(cfToken: string | undefined, via?: Via): Promise<AuthSettingsView> {
     const { cfg, sources } = this.merged;
     const a = cfg.auth;
     const cf = this.built?.auth().cf;
@@ -334,6 +342,7 @@ export class Runtime implements AdminApi {
         viaAccessNow: Boolean(cf && (await cf.verify(cfToken))),
       },
       noLogin: { source: sources.noLogin },
+      warnings: [...exposureWarnings(cfg, via), ...this.merged.authWarnings],
     };
   }
 
@@ -659,12 +668,14 @@ export class Runtime implements AdminApi {
     return id;
   }
 
-  private changeSites(change: (sites: StoredSites, jobs: SyncJobView[]) => void, session: Session, action: string, detail: string): Promise<void> {
+  private changeSites(change: (sites: StoredSites, jobs: SyncJobView[]) => void, by: ChangedBy, action: string, detail: string): Promise<void> {
     return this.changeFleet(
       (next, jobs) => {
+        // The token may have been removed while this waited its turn.
+        if (by.token && !this.tokens.managesSites(by.token)) throw new AdminError(403, 'This API token may no longer change sites');
         change(this.withSites(next), jobs);
       },
-      session.u,
+      by.u,
       action,
       detail
     );
@@ -677,7 +688,8 @@ export class Runtime implements AdminApi {
     }
   }
 
-  async addSite(name: string, session: Session): Promise<void> {
+  async addSite(name: string, by: ChangedBy): Promise<string> {
+    let id = '';
     await this.changeSites(
       (sites) => {
         this.freeSiteName(name);
@@ -687,15 +699,17 @@ export class Runtime implements AdminApi {
         const taken = [...cfg.sites.list, ...sites.list].flatMap((s) => [s.id, s.name.toLowerCase()]);
         const named = cfg.apiTokens.flatMap((t) => (Array.isArray(t.sites) ? t.sites : []));
         const assigned = Object.values(sites.assigned);
-        sites.list.push({ id: newSiteId(name, [...taken, ...named, ...assigned, cfg.sites.originalId]), name });
+        id = newSiteId(name, [...taken, ...named, ...assigned, cfg.sites.originalId]);
+        sites.list.push({ id, name });
       },
-      session,
+      by,
       'sites.add',
       name
     );
+    return id;
   }
 
-  async renameSite(id: string, name: string, session: Session): Promise<void> {
+  async renameSite(id: string, name: string, by: ChangedBy): Promise<void> {
     this.knownSite(id);
     if (this.envCfg.sitesBase.list.some((s) => s.id === id)) throw new AdminError(409, 'This site is set in the config file; change it there');
     await this.changeSites(
@@ -705,13 +719,13 @@ export class Runtime implements AdminApi {
         if (!site) throw new AdminError(404, `Unknown site "${id}"`);
         site.name = name;
       },
-      session,
+      by,
       'sites.rename',
       `${id}: ${name}`
     );
   }
 
-  async removeSite(id: string, session: Session): Promise<void> {
+  async removeSite(id: string, by: ChangedBy): Promise<void> {
     await this.changeSites(
       (sites) => {
         this.knownSite(id);
@@ -719,7 +733,7 @@ export class Runtime implements AdminApi {
         if (problem) throw new AdminError(409, problem);
         sites.list = sites.list.filter((s) => s.id !== id);
       },
-      session,
+      by,
       'sites.remove',
       id
     );
@@ -734,7 +748,7 @@ export class Runtime implements AdminApi {
     }
   }
 
-  async setInstanceSite(instance: string, site: string, session: Session): Promise<void> {
+  async setInstanceSite(instance: string, site: string, by: ChangedBy): Promise<void> {
     if (this.envCfg.sitesBase.assigned.has(instance)) {
       throw new AdminError(409, `The site of "${instance}" is set in the config file; change it there`);
     }
@@ -744,13 +758,13 @@ export class Runtime implements AdminApi {
         if (!this.merged.sources.instances.has(instance)) throw new AdminError(404, `Unknown instance "${instance}"`);
         setOwn(sites.assigned, instance, this.knownSite(site));
       },
-      session,
+      by,
       'sites.assign',
       `${instance} → ${site}`
     );
   }
 
-  async saveSiteSettings(input: SiteSettingsInput, session: Session): Promise<void> {
+  async saveSiteSettings(input: SiteSettingsInput, by: ChangedBy): Promise<void> {
     const base = this.envCfg.sitesBase;
     if (input.default !== undefined && base.default !== undefined) {
       throw new AdminError(409, 'The default site is set in the config file; change it there');
@@ -763,11 +777,17 @@ export class Runtime implements AdminApi {
         const { list, originalId } = this.merged.cfg.sites;
         if (input.default !== undefined) {
           sites.default = this.knownSite(input.default);
-          if (!list.some((s) => s.id === originalId)) sites.original = input.default;
+          if (!list.some((s) => s.id === originalId)) {
+            // Gives tokens and backups that name no site another one's Pi-holes.
+            if (by.token) {
+              throw new AdminError(409, 'The site that existed first is gone. Choosing the default site now also gives the new one what belonged to it, so do that on the Pi-hole instances page.');
+            }
+            sites.original = input.default;
+          }
         }
         if (input.compareAcross !== undefined) sites.compareAcross = input.compareAcross;
       },
-      session,
+      by,
       'sites.settings',
       'default site and comparison'
     );
@@ -1166,6 +1186,10 @@ export class Runtime implements AdminApi {
     }
   }
 
+  prometheusStatus(): Promise<PrometheusStatusView | null> {
+    return this.companions.prometheusStatus();
+  }
+
   async testPrometheus(input: CompanionTargetInput): Promise<void> {
     this.prometheusFromEnv();
     await this.probePrometheus(this.prometheusConfig(input));
@@ -1208,6 +1232,10 @@ export class Runtime implements AdminApi {
   }
 
   async createApiToken(input: ApiTokenInput, session: Session): Promise<ApiTokenCreated> {
+    const managesSites = input.scopes.includes('sites');
+    if (managesSites && Array.isArray(input.sites)) throw new AdminError(400, 'A token with the Sites scope must be for all sites');
+    // Written down, so the token still works after it adds a second site.
+    const sites = managesSites ? 'all' : input.sites;
     const { token, sha256 } = newToken();
     const now = new Date();
     const stored: StoredToken = {
@@ -1217,14 +1245,14 @@ export class Runtime implements AdminApi {
       created: now.toISOString(),
       createdBy: session.u,
       expires: input.expiresInDays === null ? null : new Date(now.getTime() + input.expiresInDays * 86_400_000).toISOString(),
-      ...(input.sites === undefined ? {} : { sites: input.sites === 'all' ? 'all' : [...new Set(input.sites)] }),
+      ...(sites === undefined ? {} : { sites: sites === 'all' ? 'all' : [...new Set(sites)] }),
     };
     await this.changeTokens(
       (list) => {
-        if (input.sites === undefined) {
+        if (sites === undefined) {
           if (this.merged.cfg.sites.list.length > 1) throw new AdminError(400, 'Choose the sites this token may use');
-        } else if (input.sites !== 'all') {
-          for (const id of input.sites) this.knownSite(id);
+        } else if (sites !== 'all') {
+          for (const id of sites) this.knownSite(id);
         }
         const key = input.name.toLowerCase();
         if (this.merged.cfg.apiTokens.some((t) => t.name.toLowerCase() === key) || list.some((t) => t.name.toLowerCase() === key)) {

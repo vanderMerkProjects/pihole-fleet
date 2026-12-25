@@ -84,6 +84,12 @@ export class SessionManager {
     this.signer = new CookieSigner(secret);
   }
 
+  // Over HTTPS the browser then accepts the cookie only from this exact host,
+  // so another subdomain can't plant one.
+  private named(name: string): string {
+    return this.secure ? `__Host-${name}` : name;
+  }
+
   get cookieSigner(): CookieSigner {
     return this.signer;
   }
@@ -99,7 +105,7 @@ export class SessionManager {
   }
 
   private idFrom(req: Request): string | null {
-    const v = this.signer.verify<{ id?: unknown }>('session', cookieOf(req, SESSION_COOKIE));
+    const v = this.signer.verify<{ id?: unknown }>('session', cookieOf(req, this.named(SESSION_COOKIE)));
     return v && typeof v.id === 'string' ? v.id : null;
   }
 
@@ -129,7 +135,7 @@ export class SessionManager {
       csrf: randomBytes(24).toString('base64url'),
     };
     this.store.set(id, s);
-    res.cookie(SESSION_COOKIE, this.signer.sign('session', { id }), {
+    res.cookie(this.named(SESSION_COOKIE), this.signer.sign('session', { id }), {
       httpOnly: true,
       secure: this.secure,
       sameSite: 'lax',
@@ -148,11 +154,15 @@ export class SessionManager {
   clear(req: Request, res: Response): void {
     const id = this.idFrom(req);
     if (id) this.store.delete(id);
-    res.clearCookie(SESSION_COOKIE, { path: '/' });
+    res.clearCookie(this.named(SESSION_COOKIE), { path: '/', secure: this.secure });
+  }
+
+  clearTransient(res: Response, name: string): void {
+    res.clearCookie(this.named(name), { path: '/', secure: this.secure });
   }
 
   setTransient(res: Response, name: string, payload: object, maxAgeMs: number): void {
-    res.cookie(name, this.signer.sign(`transient:${name}`, { ...payload, exp: Date.now() + maxAgeMs }), {
+    res.cookie(this.named(name), this.signer.sign(`transient:${name}`, { ...payload, exp: Date.now() + maxAgeMs }), {
       httpOnly: true,
       secure: this.secure,
       sameSite: 'lax',
@@ -162,7 +172,7 @@ export class SessionManager {
   }
 
   readTransient<T extends { exp: number }>(req: Request, name: string): T | null {
-    const v = this.signer.verify<T>(`transient:${name}`, cookieOf(req, name));
+    const v = this.signer.verify<T>(`transient:${name}`, cookieOf(req, this.named(name)));
     if (!v || typeof v.exp !== 'number' || v.exp < Date.now()) return null;
     return v;
   }

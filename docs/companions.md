@@ -44,6 +44,10 @@ first: it must answer with the kind's metrics. Credentials entered there are sto
 edit is kept, but only while the URL stays on the same server and the header or user name stays
 the same. An endpoint keeps its name, since its history goes with it.
 
+The page shows whether the Prometheus server answers, and lists the Unbound and dnsdist targets found
+in it by their `job` and `instance` labels. **Add** next to one fills in an endpoint for it. Nothing
+from Prometheus shows on the stats page until an endpoint reads it.
+
 Endpoints and the Prometheus server can also be set in the YAML file (`CONFIG_FILE`) under
 `companions:`. These are read-only on the page, and they win over one stored in the app with
 the same name (for the Prometheus server: over the stored one). An endpoint from the YAML file

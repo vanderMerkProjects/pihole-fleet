@@ -150,6 +150,8 @@ export interface Merged {
   // Stored values that environment configuration overrides, and settings
   // that work but are probably not what was meant.
   warnings: string[];
+  // The part of `warnings` about signing in.
+  authWarnings: string[];
   // The part of `warnings` about backup settings.
   backupWarnings: string[];
   // The part of `warnings` about companions.
@@ -212,18 +214,20 @@ export function mergeSettings(envCfg: AppConfig, stored: StoredSettings | null):
   }
   warnings.push(...tokens.warnings);
 
+  const authWarnings: string[] = [];
   if (oidc && oidc.allowedEmails.length === 0 && oidc.allowedGroups.length === 0) {
-    warnings.push(
+    authWarnings.push(
       `SSO has no allowed accounts (matched on the "${oidc.allowlistClaim}" claim) or groups, so every account the identity provider signs in gets access. ` +
         'Set OIDC_ALLOWED_EMAILS or OIDC_ALLOWED_GROUPS (or the allowlist on the Sign-in page) unless the provider itself limits who can sign in.'
     );
   }
   if (oidc && oidc.allowlistClaim === 'email' && oidc.allowedEmails.length > 0 && isEntraIssuer(oidc.issuer)) {
-    warnings.push(
+    authWarnings.push(
       'SSO matches allowed accounts on a verified email, but Microsoft Entra ID never marks emails verified, so nobody on the list can sign in. ' +
         'Set OIDC_ALLOWLIST_CLAIM (or the claim on the Sign-in page) to oid, the immutable object ID of the account.'
     );
   }
+  warnings.push(...authWarnings);
 
   return {
     cfg: {
@@ -245,6 +249,7 @@ export function mergeSettings(envCfg: AppConfig, stored: StoredSettings | null):
       companions: companions.sources,
     },
     warnings,
+    authWarnings,
     backupWarnings: backups.warnings,
     companionWarnings,
     tokenWarnings: tokens.warnings,

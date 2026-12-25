@@ -30,6 +30,7 @@ Each token has one or more scopes, and each route needs one of them:
 | `maintenance` | Restart DNS, update gravity, flush the DNS log and network table, delete DHCP leases and network devices, and dismiss diagnosis messages. |
 | `sync` | Create, change, delete and run sync jobs. A job can copy lists and settings between Pi-holes, so this is write access. |
 | `backups` | Run, download, restore and delete backups, and download Teleporter exports. A restore overwrites a Pi-hole's configuration. |
+| `sites` | Add, rename and remove sites, move Pi-holes between them, and choose the default site. Only for tokens that may use all sites. |
 
 Scopes don't include each other: a token that turns blocking off and also reads the status
 needs both `blocking` and `read`.
@@ -38,7 +39,7 @@ Teleporter exports and backups hold the Pi-holes' secrets, such as password hash
 why downloading them needs `backups`, not `read`.
 
 No token can reach the admin pages: Pi-hole instances, Sign-in, backup and companion settings,
-and the API tokens themselves. Those need a signed-in session.
+and the API tokens themselves. Those need a signed-in session. Sites are the exception: see [Managing sites](#managing-sites).
 
 ## Sites
 
@@ -66,6 +67,23 @@ A sync job in `GET /sync` has `changes`, the instances a run can change, and a `
 
 A token is limited to the sites it was made for: others look as if they don't exist. A token that
 names no site, such as one made before there were several, can use only the site that existed first.
+
+### Managing sites
+
+With the `sites` scope a token can do what the *Sites* part of the Pi-hole instances page does:
+
+| Request | Does |
+| --- | --- |
+| `GET /site-settings` | Every site, which one is the default, and where each is set. |
+| `PUT /site-settings` | `{"default": "site-a", "compareAcross": false}`: either or both. |
+| `POST /sites` | `{"name": "Site B"}` adds a site; the answer has its `id`. |
+| `PUT /sites/{id}` | `{"name": "…"}` renames it. |
+| `DELETE /sites/{id}` | Removes an empty site that nothing refers to. |
+| `PUT /instances/{name}/site` | `{"site": "site-b"}` moves a Pi-hole. |
+
+Such a token must be for all sites (`sites: all` in the config file), because moving a Pi-hole changes what tokens
+limited to a site can reach. When the site that existed first is gone, the default site can only be chosen on that page:
+it then also takes over what belonged to the old one. These routes exist only when `DATA_DIR` is set, and what the config file sets can't be changed.
 
 ## Making tokens
 

@@ -13,11 +13,13 @@ import type { SessionManager } from './auth/session.js';
 import type { AppConfig } from './config.js';
 import { Fleet } from './fleet/fleet.js';
 import { PiholeClient } from './pihole/client.js';
-import type { Ctx } from './routes/context.js';
+import { type Ctx, wrap } from './routes/context.js';
+import { VersionChecker } from './version.js';
 import { dnsRouter } from './routes/dns.js';
 import { entriesRouter } from './routes/entries.js';
 import { overviewRouter } from './routes/overview.js';
 import { settingsRouter } from './routes/settings.js';
+import { sitesRouter } from './routes/sites.js';
 import { syncRouter } from './routes/sync.js';
 import { SyncModule } from './sync/index.js';
 import { BackupService } from './backups/service.js';
@@ -53,6 +55,8 @@ export interface AppOptions {
   companions?: CompanionMonitor;
   // Kept across rebuilds; built from the configuration when not given.
   tokens?: TokenStore;
+  // Kept across rebuilds, so GitHub isn't asked again.
+  version?: VersionChecker;
 }
 
 export interface BuiltApp {
@@ -119,6 +123,10 @@ export function createApp(cfg: AppConfig, opts: AppOptions = {}): BuiltApp {
   documented(features, registry, 'Overview').get('/features', { scope: 'read', summary: 'Optional parts that are set up' }, (_req, res) => {
     res.json({ companions: companions.configured });
   });
+  const version = opts.version ?? new VersionChecker(cfg.build);
+  documented(features, registry, 'Overview').get('/version', { scope: 'read', summary: 'The version of this app, and whether GitHub has a newer one' }, wrap(async (_req, res) => {
+    res.json(await version.view());
+  }));
   const shared = [
     features,
     overviewRouter(ctx, registry),
@@ -133,6 +141,7 @@ export function createApp(cfg: AppConfig, opts: AppOptions = {}): BuiltApp {
     syncRouter(ctx, sync, registry),
     backupsRouter(ctx, backups, registry),
     companionsRouter(ctx, companions, registry),
+    ...(opts.admin ? [sitesRouter(ctx, opts.admin, registry)] : []),
   ];
   const openApi = buildOpenApi(registry);
   const tokens = opts.tokens ?? new TokenStore(cfg.apiTokens);
@@ -155,10 +164,11 @@ export function createApp(cfg: AppConfig, opts: AppOptions = {}): BuiltApp {
   app.use('/api/v1', v1);
 
   const api = express.Router();
-  api.use(express.json({ limit: '2mb' }));
+  // Signed in first: strangers can't make the app read large bodies.
   api.use((req, res, next) => {
     void authGuard(current.auth)(req, res, next);
   });
+  api.use(express.json({ limit: '2mb' }));
   api.use((_req, res, next) => {
     res.set('Cache-Control', 'no-store');
     next();
