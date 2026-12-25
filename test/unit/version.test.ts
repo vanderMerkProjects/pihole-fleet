@@ -25,6 +25,11 @@ describe('version status', () => {
     const at = (tag: string) => new VersionChecker(buildInfo({ PF_COMMIT: commit, PF_VERSION: tag }), () => Promise.resolve({ tag_name: 'v1.1.0' })).view();
     expect(await at('v1.1.0')).toMatchObject({ name: 'v1.1.0', state: 'current' });
     expect(await at('v1.0.0')).toMatchObject({ name: 'v1.0.0', state: 'outdated', behind: null });
+    expect(await at('v1.1.0-rc1')).toMatchObject({ state: 'outdated' });
+    // Built before its release is out.
+    expect(await at('v1.10.0')).toMatchObject({ state: 'current' });
+    expect(await at('v1.2.0-rc1')).toMatchObject({ state: 'current' });
+    expect(await at('v2')).toMatchObject({ state: 'unknown' });
   });
 
   it('says nothing when GitHub cannot be reached, and tries again after an hour', async () => {

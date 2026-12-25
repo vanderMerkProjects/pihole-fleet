@@ -247,7 +247,7 @@ export function Sync() {
       {overview?.persistenceError && <div className="note">{overview.persistenceError}</div>}
       {overview && overview.configErrors.length > 0 && (
         <div className="error-box">
-          Config file sync jobs with errors were skipped:
+          Problems with sync jobs:
           <ul>
             {overview.configErrors.map((e) => (
               <li key={e}>{e}</li>
@@ -490,7 +490,8 @@ function JobEditor({
   };
 
   const needsSource = d.mode !== 'two-way';
-  const incomplete = settingsPartProblem(d);
+  // The form doesn't show the source of a two-way job, so settings need their own.
+  const incomplete = settingsPartProblem(needsSource ? d : { ...d, source: null });
   const ignored = RESOURCE_SETTINGS.filter(({ path }) =>
     d.settings.include.some((p) => p.trim() === path || p.trim().startsWith(`${path}.`))
   );

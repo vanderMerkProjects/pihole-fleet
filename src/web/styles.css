@@ -1406,6 +1406,10 @@ pre.code {
     top: 58px;
     margin-top: 0;
   }
+  /* They would stick behind the bar. */
+  th {
+    position: static;
+  }
 }
 @media (max-width: 600px) {
   .content {

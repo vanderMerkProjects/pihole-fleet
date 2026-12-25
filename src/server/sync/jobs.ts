@@ -197,20 +197,20 @@ export class JobRepository {
     rawConfigJobs.forEach((raw, idx) => {
       const r = configJobSchema.safeParse(raw);
       if (!r.success) {
-        this.configErrors.push(`sync.jobs[${idx}]: ${r.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ')}`);
+        this.configErrors.push(`sync.jobs[${idx}] is skipped: ${r.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ')}`);
         return;
       }
       const job = r.data as SyncJob;
       const problems = referenceProblems(job, instances, backupDestinations, sites);
       if (seen.has(job.id)) problems.push(`duplicate id "${job.id}"`);
       if (problems.length) {
-        this.configErrors.push(`sync.jobs[${idx}] (${job.id}): ${problems.join('; ')}`);
+        this.configErrors.push(`sync.jobs[${idx}] (${job.id}) is skipped: ${problems.join('; ')}`);
         return;
       }
       seen.add(job.id);
       // Everything else in the job still works, so it keeps running.
       const settings = settingsPartProblem(job);
-      if (settings) this.configErrors.push(`sync.jobs[${idx}] (${job.id}) copies no settings: ${settings.message}`);
+      if (settings) this.configErrors.push(`sync.jobs[${idx}] (${job.id}) runs, but copies no settings: ${settings.message}`);
       this.configJobs.push(job);
     });
   }

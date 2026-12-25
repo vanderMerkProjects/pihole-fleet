@@ -15,6 +15,7 @@ import type {
 import { getJson, postJson, sendJson } from '../api';
 import { ErrorBox, InstancePicker, Modal, type Selection, TestPassed, timeAgo, useBusy, useTest } from '../components';
 import { useInstances } from '../instances';
+import { latestOnly } from '../latest';
 import { COMPANION_STATE } from './Companions';
 
 // A new endpoint, filled in from series found in Prometheus.
@@ -34,9 +35,12 @@ export function CompanionSettings({ onChanged }: { onChanged: () => Promise<void
   const { busy, error, run } = useBusy();
 
   // Only fills the Status column, so a failure just leaves that empty.
+  const [startStates] = useState(latestOnly);
   const loadStates = useCallback(async () => {
-    setStates(await getJson<CompanionView[]>('/api/companions').catch(() => []));
-  }, []);
+    const latest = startStates();
+    const now = await getJson<CompanionView[]>('/api/companions').catch(() => []);
+    if (latest()) setStates(now);
+  }, [startStates]);
   const load = useCallback(async () => {
     const v = await run(() => getJson<CompanionSettingsView>('/api/admin/companions'));
     if (v) setView(v);
@@ -134,7 +138,7 @@ export function CompanionSettings({ onChanged }: { onChanged: () => Promise<void
           </table>
         </div>
       )}
-      {view && <PrometheusCard view={view} onChanged={() => void changed()} onAdd={(found) => { setEditing({ found }); }} />}
+      {view && <PrometheusCard view={view} onChanged={() => void changed()} adding={editing !== null} onAdd={(found) => { setEditing({ found }); }} />}
       {editing && view && (
         <EndpointForm
           existing={editing === 'new' || 'found' in editing ? null : editing}
@@ -163,13 +167,25 @@ function EndpointState({ state }: { state: CompanionView | undefined }) {
 
 // Whether the server answers, and which Unbound and dnsdist series it has:
 // without an endpoint that reads them, nothing else in the app shows that.
-function PrometheusStatus({ view, onAdd }: { view: CompanionSettingsView; onAdd: (f: Found) => void }) {
+function PrometheusStatus({ view, adding, onAdd }: { view: CompanionSettingsView; adding: boolean; onAdd: (f: Found) => void }) {
   const [status, setStatus] = useState<PrometheusStatusView | null>(null);
-  const { busy, error, run } = useBusy();
+  const { busy, run } = useBusy();
+  const [error, setError] = useState<unknown>(null);
+  // Only the newest answer counts: an older one may not know a new endpoint.
+  const [startCheck] = useState(latestOnly);
   const check = useCallback(async () => {
-    const s = await run(() => getJson<PrometheusStatusView | null>('/api/admin/companions/prometheus/status'));
-    if (s !== undefined) setStatus(s);
-  }, [run]);
+    const latest = startCheck();
+    await run(async () => {
+      try {
+        const s = await getJson<PrometheusStatusView | null>('/api/admin/companions/prometheus/status');
+        if (!latest()) return;
+        setStatus(s);
+        setError(null);
+      } catch (e) {
+        if (latest()) setError(e);
+      }
+    });
+  }, [run, startCheck]);
   // Again when the server or the endpoints change.
   // biome-ignore lint/correctness/useExhaustiveDependencies: checks again on a change of view
   useEffect(() => {
@@ -213,7 +229,7 @@ function PrometheusStatus({ view, onAdd }: { view: CompanionSettingsView; onAdd:
                   <td className="mono wrap-any">{f.labels.map(([k, v]) => `${k}="${v}"`).join(', ')}</td>
                   <td>
                     {f.usedBy ?? (
-                      <button type="button" onClick={() => { onAdd(f); }}>
+                      <button type="button" disabled={adding} onClick={() => { onAdd(f); }}>
                         Add
                       </button>
                     )}
@@ -230,10 +246,13 @@ function PrometheusStatus({ view, onAdd }: { view: CompanionSettingsView; onAdd:
 
 function PrometheusCard({
   view,
+  adding,
   onChanged,
   onAdd,
 }: {
   view: CompanionSettingsView;
+  // An endpoint form is open.
+  adding: boolean;
   onChanged: () => void;
   onAdd: (f: Found) => void;
 }) {
@@ -246,7 +265,7 @@ function PrometheusCard({
       <div className="card top-gap">
         <h2>Prometheus server</h2>
         <p className="mono wrap-any">{p.url}</p>
-        <PrometheusStatus view={view} onAdd={onAdd} />
+        <PrometheusStatus view={view} adding={adding} onAdd={onAdd} />
         <p className="muted small">Set in the environment or config file; change it there.</p>
       </div>
     );
@@ -273,7 +292,7 @@ function PrometheusCard({
         )}
       </div>
       {!open && <p className={p ? 'mono wrap-any' : 'muted small'}>{p ? p.url : 'Only needed for endpoints read from Prometheus.'}</p>}
-      {!open && p && <PrometheusStatus view={view} onAdd={onAdd} />}
+      {!open && p && <PrometheusStatus view={view} adding={adding} onAdd={onAdd} />}
       <ErrorBox error={error} />
       {open && (
         <TargetEditor
