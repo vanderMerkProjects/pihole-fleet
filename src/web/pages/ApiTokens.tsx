@@ -1,12 +1,15 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { NavLink } from 'react-router-dom';
 import {
+  addedAccess,
   API_SCOPE_INFO,
   type ApiScope,
   type ApiTokenCreated,
   type ApiTokenInput,
   type ApiTokenSettingsView,
+  type ApiTokenUpdate,
   type ApiTokenView,
+  type TokenAccess,
 } from '../../shared/api.js';
 import type { SiteSettingsView } from '../../shared/types.js';
 import { getJson, postJson, sendJson } from '../api';
@@ -32,7 +35,7 @@ function scopeLabel(scope: ApiScope): string {
 export function ApiTokens() {
   const [view, setView] = useState<ApiTokenSettingsView | null>(null);
   const [sites, setSites] = useState<SiteSettingsView | null>(null);
-  const [adding, setAdding] = useState(false);
+  const [editing, setEditing] = useState<ApiTokenView | 'new' | null>(null);
   const [created, setCreated] = useState<ApiTokenCreated | null>(null);
   const { busy, error, run } = useBusy();
 
@@ -53,6 +56,24 @@ export function ApiTokens() {
     if (await run(() => sendJson('DELETE', `/api/admin/tokens/${encodeURIComponent(t.name)}`))) await load();
   };
 
+  const replace = async (t: ApiTokenView) => {
+    const question = `Replace the value of "${t.name}"? The old value stops working at once, so anything using it needs the new one. Name, scopes, sites and end date stay.`;
+    if (!window.confirm(question)) return;
+    const c = await run(async () => {
+      try {
+        return await postJson<ApiTokenCreated>(`/api/admin/tokens/${encodeURIComponent(t.name)}/replace`, { revision: t.revision });
+      } catch (e) {
+        // It may have changed: show it as it is now, next to the error.
+        const now = await getJson<ApiTokenSettingsView>('/api/admin/tokens').catch(() => null);
+        if (now) setView(now);
+        throw e;
+      }
+    });
+    if (!c) return;
+    setCreated(c);
+    await load();
+  };
+
   const several = sites !== null && sites.sites.length > 1;
   // A token that names no site belongs to the original one: when that is gone,
   // the choice is needed for the one site that is left too.
@@ -68,7 +89,7 @@ export function ApiTokens() {
     <>
       <header className="page-head">
         <h1>API tokens</h1>
-        <button type="button" className="primary" disabled={busy || !view} onClick={() => { setAdding(true); }}>
+        <button type="button" className="primary" disabled={busy || !view} onClick={() => { setEditing('new'); }}>
           New token
         </button>
       </header>
@@ -121,6 +142,17 @@ export function ApiTokens() {
                   <td className="nowrap">
                     {t.source === 'app' && (
                       <div className="row gap end">
+                        <button type="button" disabled={busy || !sites} onClick={() => { setEditing(t); }}>
+                          Edit
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busy || t.expired}
+                          title={t.expired ? 'It has expired: make a new token instead' : 'A new value with the same access, for when the token has leaked'}
+                          onClick={() => void replace(t)}
+                        >
+                          Replace token
+                        </button>
                         <button type="button" className="danger" disabled={busy} onClick={() => void remove(t)}>
                           Remove
                         </button>
@@ -137,14 +169,19 @@ export function ApiTokens() {
         Send a token as <span className="mono">Authorization: Bearer pft_…</span> to <span className="mono">/api/v1</span>. Each
         route needs one scope; see the <NavLink to="/api-docs">API docs</NavLink>.
       </p>
-      {adding && (
+      {editing && sites && (
         <TokenForm
-          sites={choose ? sites.sites : null}
-          names={view?.tokens.map((t) => t.name.toLowerCase()) ?? []}
-          onClose={() => { setAdding(false); }}
-          onCreated={(c) => {
-            setAdding(false);
-            setCreated(c);
+          existing={editing === 'new' ? null : editing}
+          all={sites}
+          choose={choose}
+          names={view?.tokens.filter((t) => t !== editing).map((t) => t.name.toLowerCase()) ?? []}
+          onClose={() => {
+            setEditing(null);
+            void load();
+          }}
+          onSaved={(c) => {
+            setEditing(null);
+            if (c) setCreated(c);
             void load();
           }}
         />
@@ -155,20 +192,35 @@ export function ApiTokens() {
 }
 
 function TokenForm({
+  existing,
   names,
-  sites,
+  all,
+  choose,
   onClose,
-  onCreated,
+  onSaved,
 }: {
+  existing: ApiTokenView | null;
+  // Of the other tokens.
   names: string[];
-  // To choose from; null while there is one site.
-  sites: SiteSettingsView['sites'] | null;
+  all: SiteSettingsView;
+  // False while there is one site, and so nothing to choose.
+  choose: boolean;
   onClose: () => void;
-  onCreated: (c: ApiTokenCreated) => void;
+  // With the token when it is new.
+  onSaved: (c: ApiTokenCreated | null) => void;
 }) {
-  const [chosen, setChosen] = useState<string[]>([]);
-  const [name, setName] = useState('');
-  const [scopes, setScopes] = useState<ApiScope[]>(['read']);
+  // What the token can do now. One that names no site has the original one.
+  const [before] = useState<TokenAccess>(() => ({ scopes: existing?.scopes ?? [], sites: existing ? (existing.sites ?? [all.original]) : [] }));
+  const known = all.sites.map((s) => s.id);
+  // One it has that is gone can still be taken away.
+  const gone = before.sites === 'all' ? [] : before.sites.filter((id) => !known.includes(id));
+  // To choose from, also when all it has is gone and one site is left.
+  const sites = choose || gone.length > 0 ? [...all.sites, ...gone.map((id) => ({ id, name: id, instances: ['no longer exists'] }))] : null;
+  const [chosen, setChosen] = useState<string[]>(before.sites === 'all' ? known : before.sites);
+  const [name, setName] = useState(existing?.name ?? '');
+  const [scopes, setScopes] = useState<ApiScope[]>(existing?.scopes ?? ['read']);
+  // The added access to confirm, once Save is clicked.
+  const [asking, setAsking] = useState<TokenAccess | null>(null);
   const [days, setDays] = useState<number | null>(90);
   const { busy, error, run } = useBusy();
   // Such a token could move any Pi-hole into its own sites.
@@ -184,13 +236,78 @@ function TokenForm({
   };
   const save = async (e: FormEvent) => {
     e.preventDefault();
+    if (existing) {
+      const after: TokenAccess = { scopes, sites: managesSites ? 'all' : chosen };
+      const added = addedAccess(before, after);
+      if (added && !asking) {
+        setAsking(added);
+        return;
+      }
+      const input: ApiTokenUpdate = {
+        revision: existing.revision,
+        name: name.trim(),
+        scopes,
+        ...(managesSites ? { sites: 'all' as const } : sites ? { sites: chosen } : {}),
+        ...(added ? { confirmed: added } : {}),
+      };
+      if (await run(() => sendJson('PUT', `/api/admin/tokens/${encodeURIComponent(existing.name)}`, input))) onSaved(null);
+      return;
+    }
     const input: ApiTokenInput = { name: name.trim(), scopes, expiresInDays: days, ...(sites ? { sites: managesSites ? 'all' : chosen } : {}) };
     const c = await run(() => postJson<ApiTokenCreated>('/api/admin/tokens', input));
-    if (c) onCreated(c);
+    if (c) onSaved(c);
   };
 
+  if (asking && existing) {
+    const back = () => {
+      if (!busy) setAsking(null);
+    };
+    return (
+      <Modal key="confirm" title={`Give "${existing.name}" more access?`} onClose={back}>
+        <form className="form" onSubmit={(e) => void save(e)}>
+          <p className="small">Anything that has this token gets this too, at once:</p>
+          <div className="host-list several">
+            <ul>
+              {API_SCOPE_INFO.filter((s) => asking.scopes.includes(s.scope)).map((s) => (
+                <li key={s.scope}>
+                  Scope: {s.label}
+                  <div className="added-about">{s.description}</div>
+                </li>
+              ))}
+              {asking.sites === 'all' ? (
+                <li>
+                  All sites
+                  <div className="added-about">Also the ones added later.</div>
+                </li>
+              ) : (
+                asking.sites.map((id) => {
+                  const s = all.sites.find((x) => x.id === id);
+                  return (
+                    <li key={id}>
+                      Site: {s?.name ?? id}
+                      {s && s.instances.length > 0 && <div className="added-about">{s.instances.join(', ')}</div>}
+                    </li>
+                  );
+                })
+              )}
+            </ul>
+          </div>
+          <ErrorBox error={error} />
+          <div className="row gap end">
+            <button type="button" onClick={back} disabled={busy}>
+              Back
+            </button>
+            <button type="submit" className="primary" disabled={busy}>
+              Add this access
+            </button>
+          </div>
+        </form>
+      </Modal>
+    );
+  }
+
   return (
-    <Modal title="New API token" onClose={close}>
+    <Modal key="form" title={existing ? `Edit "${existing.name}"` : 'New API token'} onClose={close}>
       <form className="form" onSubmit={(e) => void save(e)}>
         <label>
           Name
@@ -236,6 +353,7 @@ function TokenForm({
             ))}
           </fieldset>
         )}
+        {!existing && (
         <label>
           Expires after
           <select
@@ -249,13 +367,14 @@ function TokenForm({
             ))}
           </select>
         </label>
+        )}
         <ErrorBox error={error} />
         <div className="row gap end">
           <button type="button" onClick={close} disabled={busy}>
             Cancel
           </button>
           <button type="submit" className="primary" disabled={busy || scopes.length === 0 || taken || (sites !== null && !managesSites && chosen.length === 0)}>
-            Create token
+            {existing ? 'Save' : 'Create token'}
           </button>
         </div>
       </form>

@@ -636,6 +636,10 @@ table.upstreams {
   color: var(--warn);
   font-weight: 700;
 }
+.added-about {
+  font-size: 0.88rem;
+  font-weight: 400;
+}
 .host-list-warning {
   color: var(--warn);
   font-size: 1.1rem;

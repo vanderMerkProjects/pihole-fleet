@@ -329,6 +329,8 @@ describe('changes with several sites', () => {
 
   it('limits tokens to their sites', async () => {
     expect((await makeToken('none', ['read'])).status).toBe(400);
+    // Sites added later would come with it.
+    expect((await makeToken('wide', ['read'], 'all')).status).toBe(400);
     expect((await makeToken('unknown', ['read'], ['nope'])).status).toBe(404);
     const b = ((await makeToken('b', ['read', 'blocking'], ['site-b'])).body as ApiTokenCreated).token;
     expect((await block({ instances: ['b1'] }, b)).status).toBe(200);
@@ -341,7 +343,7 @@ describe('changes with several sites', () => {
     const seen = (await req('GET', '/audit', undefined, b)).body as AuditEntry[];
     expect(seen.length).toBeGreaterThan(0);
     expect(seen.every((e) => e.results.length > 0 && e.results.every((x) => x.instance === 'b1'))).toBe(true);
-    const all = ((await makeToken('all', ['read'], 'all')).body as ApiTokenCreated).token;
+    const all = ((await makeToken('all', ['read', 'sites'], 'all')).body as ApiTokenCreated).token;
     expect(((await req('GET', '/instances', undefined, all)).body as unknown[]).length).toBe(3);
     expect(((await req('GET', '/admin/tokens')).body as ApiTokenSettingsView).tokens.map((t) => [t.name, t.sites])).toEqual([['old', null], ['b', ['site-b']], ['all', 'all']]);
   });
@@ -379,13 +381,14 @@ describe('changes with several sites', () => {
     expect((await req('DELETE', '/sites/site-c', undefined, t)).status).toBe(409);
     expect((await req('PUT', '/instances/a2/site', { site: 'home' }, t)).status).toBe(200);
     // Reading sites is not managing them, and no limited token gets the scope.
-    const reader = ((await makeToken('site-reader', ['read'], 'all')).body as ApiTokenCreated).token;
+    const reader = ((await makeToken('site-reader', ['read'], ['home', 'site-c'])).body as ApiTokenCreated).token;
     expect((await req('POST', '/sites', { name: 'x' }, reader)).status).toBe(403);
     expect((await makeToken('limited', ['sites'], ['site-c'])).status).toBe(400);
+    expect((await req('DELETE', '/admin/tokens/site-reader')).status).toBe(200);
     expect((await req('DELETE', '/sites/site-c', undefined, t)).status).toBe(200);
     const audit = (await req('GET', '/audit')).body as AuditEntry[];
     expect(audit.find((e) => e.action === 'sites.add')?.user).toBe('token:site-admin');
-    for (const n of ['site-admin', 'site-reader']) expect((await req('DELETE', `/admin/tokens/${n}`)).status).toBe(200);
+    expect((await req('DELETE', '/admin/tokens/site-admin')).status).toBe(200);
   });
 
   it('leaves a new instance from the environment out until it has a site', async () => {

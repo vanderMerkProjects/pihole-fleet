@@ -213,6 +213,9 @@ describe('API tokens', () => {
       ['POST', '/admin/tokens'],
       ['GET', '/admin/auth'],
       ['PUT', '/admin/auth/local'],
+      ['PUT', '/admin/tokens/everything'],
+      ['POST', '/admin/tokens/everything/replace'],
+      ['DELETE', '/admin/tokens/everything'],
       ['DELETE', '/admin/instances/pi-a'],
     ] as const) {
       expect((await call(path, all, { method, json: method === 'GET' ? undefined : { name: 'x', scopes: ['read'], expiresInDays: null } })).status).toBe(404);
@@ -245,6 +248,77 @@ describe('API tokens', () => {
     expect((await c.req('/api/admin/tokens/SHORT-lived', { method: 'DELETE' })).status).toBe(200);
     expect((await call('/instances', value)).status).toBe(401);
     expect((await c.req('/api/admin/tokens/short-lived', { method: 'DELETE' })).status).toBe(404);
+  });
+
+  const revision = async (name: string) => (await view()).tokens.find((t) => t.name.toLowerCase() === name.toLowerCase())?.revision ?? 'none';
+  const edit = async (name: string, json: object) => c.req(`/api/admin/tokens/${name}`, { method: 'PUT', json: { revision: await revision(name), ...json } });
+  const replace = async (name: string, shown?: string) =>
+    c.req(`/api/admin/tokens/${name}/replace`, { method: 'POST', json: { revision: shown ?? (await revision(name)) } });
+  const lastAudit = async (action: string) => ((await (await c.req('/api/audit')).json()) as AuditEntry[]).find((e) => e.action === action);
+
+  it('changes the access of a token at once, without changing its value', async () => {
+    const value = await token('editable', ['read', 'blocking']);
+    // Less access needs no confirmation.
+    const less = await edit('EDITABLE', { name: 'renamed', scopes: ['read'] });
+    expect(less.status).toBe(200);
+    expect(await less.text()).not.toContain('pft_');
+    expect((await call('/instances', value)).status).toBe(200);
+    expect((await call('/blocking', value, { method: 'POST', json: { blocking: true } })).status).toBe(403);
+    expect(await lastAudit('token.update')).toMatchObject({ user: 'admin', detail: 'editable → renamed; scopes: read, blocking → read; sites: home → home' });
+
+    // More does, and only what was confirmed is added.
+    const more = { name: 'renamed', scopes: ['read', 'blocking', 'backups'] };
+    expect((await edit('renamed', more)).status).toBe(409);
+    expect((await edit('renamed', { ...more, confirmed: { scopes: ['backups'], sites: [] } })).status).toBe(409);
+    expect((await call('/blocking', value, { method: 'POST', json: { blocking: true } })).status).toBe(403);
+    expect((await edit('renamed', { ...more, confirmed: { scopes: ['blocking', 'backups'], sites: [] } })).status).toBe(200);
+    expect((await call('/blocking', value, { method: 'POST', json: { blocking: true } })).status).toBe(200);
+  });
+
+  it('refuses a name in use, and changing a token of the config file', async () => {
+    await token('taken', ['read']);
+    await token('other', ['read']);
+    expect((await edit('other', { name: 'Taken', scopes: ['read'] })).status).toBe(409);
+    expect((await edit('other', { name: 'Monitoring', scopes: ['read'] })).status).toBe(409);
+    expect((await edit('other', { name: 'OTHER', scopes: ['read'] })).status).toBe(200);
+    expect((await edit('monitoring', { name: 'monitoring', scopes: ['read'] })).status).toBe(409);
+    expect((await replace('monitoring')).status).toBe(409);
+    expect((await edit('nope', { name: 'nope', scopes: ['read'] })).status).toBe(404);
+    expect((await edit('other', { name: 'other', scopes: [] })).status).toBe(400);
+  });
+
+  it('replaces the value of a token, keeping its access and end date', async () => {
+    const made = (await (await create({ name: 'leaked', scopes: ['read', 'sync'], expiresInDays: 30 })).json()) as ApiTokenCreated;
+    const shown = (await view()).tokens.find((t) => t.name === 'leaked');
+    const res = await replace('leaked');
+    expect(res.status).toBe(200);
+    const next = (await res.json()) as ApiTokenCreated;
+    expect(next.token).toMatch(/^pft_/);
+    expect(next.token).not.toBe(made.token);
+    expect((await call('/instances', made.token)).status).toBe(401);
+    expect((await call('/instances', next.token)).status).toBe(200);
+    expect((await view()).tokens.find((t) => t.name === 'leaked')).toMatchObject({ scopes: shown?.scopes, sites: shown?.sites, expires: shown?.expires });
+    const entry = await lastAudit('token.replace');
+    expect(entry).toMatchObject({ user: 'admin' });
+    expect(JSON.stringify(entry)).not.toContain('pft_');
+  });
+
+  it('refuses to change a token that is not the one that was shown', async () => {
+    await token('shared', ['read', 'backups']);
+    const shown = await revision('shared');
+    expect((await edit('shared', { name: 'shared', scopes: ['read'] })).status).toBe(200);
+    // Also when nothing would be added: it would undo what the other did.
+    expect((await edit('shared', { revision: shown, name: 'shared', scopes: ['read'] })).status).toBe(409);
+    expect((await replace('shared', shown)).status).toBe(409);
+
+    // Another token made under the same name, with the same access.
+    const current = await revision('shared');
+    expect((await c.req('/api/admin/tokens/shared', { method: 'DELETE' })).status).toBe(200);
+    const other = await token('shared', ['read']);
+    expect((await edit('shared', { revision: current, name: 'mine', scopes: ['read'] })).status).toBe(409);
+    expect((await replace('shared', current)).status).toBe(409);
+    expect((await call('/instances', other)).status).toBe(200);
+    expect((await c.req('/api/admin/tokens/shared/replace', { method: 'POST', json: {} })).status).toBe(400);
   });
 
   it('documents every route a token can use, each with one scope', async () => {
@@ -295,5 +369,79 @@ describe('API tokens', () => {
     expect((await call('/instances', shadowed)).status).toBe(401);
     expect((await c.req('/api/admin/tokens/monitoring', { method: 'DELETE' })).status).toBe(409);
     expect((await call('/instances', fromFile.token)).status).toBe(200);
+  });
+});
+
+describe('an expired token', () => {
+  it('gets no new value, which would be expired too', async () => {
+    const env = { DATA_DIR: mkdtempSync(join(tmpdir(), 'pf-tokens-expired-')), PIHOLE_INSTANCES: 'pi-a|http://127.0.0.1:9|pw' };
+    let app = await start(env);
+    try {
+      let c = new Client(app.url);
+      await c.req('/setup', { method: 'POST', json: { code: CODE, mode: 'password', username: 'admin', password: 'correct horse' } });
+      await c.login();
+      expect((await c.req('/api/admin/tokens', { method: 'POST', json: { name: 'old', scopes: ['read'], expiresInDays: 1 } })).status).toBe(201);
+      await app.close();
+      const file = join(env.DATA_DIR, 'app-settings.json');
+      const stored = JSON.parse(readFileSync(file, 'utf8')) as { apiTokens: { expires: string; sha256: string }[] };
+      const before = stored.apiTokens.map((t) => ({ ...t, expires: '2020-01-01T00:00:00.000Z' }));
+      writeFileSync(file, JSON.stringify({ ...stored, apiTokens: before }));
+      app = await start(env);
+      c = new Client(app.url);
+      await c.login();
+      const [shown] = ((await (await c.req('/api/admin/tokens')).json()) as ApiTokenSettingsView).tokens;
+      expect(shown?.expired).toBe(true);
+      const res = await c.req('/api/admin/tokens/old/replace', { method: 'POST', json: { revision: shown?.revision } });
+      expect(res.status).toBe(409);
+      expect(((await res.json()) as { error: string }).error).toMatch(/has expired/);
+      expect((JSON.parse(readFileSync(file, 'utf8')) as typeof stored).apiTokens).toEqual(before);
+    } finally {
+      await app.close();
+    }
+  });
+});
+
+describe('sites of a token', () => {
+  it('never gives an edited token a site nobody chose', async () => {
+    const app = await start({ DATA_DIR: mkdtempSync(join(tmpdir(), 'pf-tokens-sites-')), PIHOLE_INSTANCES: 'pi-a|http://127.0.0.1:9|pw' });
+    try {
+      const c = new Client(app.url);
+      await c.req('/setup', { method: 'POST', json: { code: CODE, mode: 'password', username: 'admin', password: 'correct horse' } });
+      await c.login();
+      const tokens = async () => ((await (await c.req('/api/admin/tokens')).json()) as ApiTokenSettingsView).tokens;
+      const send = async (method: string, path: string, json: object) => {
+        const revision = method === 'PUT' ? (await tokens()).find((t) => path.endsWith(`/${t.name}`))?.revision : undefined;
+        return c.req(`/api${path}`, { method, json: { ...json, revision } });
+      };
+      const sitesOf = async (name: string) =>
+        (await tokens()).find((t) => t.name === name)?.sites;
+      expect((await send('POST', '/admin/tokens', { name: 'old', scopes: ['read'], expiresInDays: null })).status).toBe(201);
+      expect((await send('POST', '/admin/tokens', { name: 'wide', scopes: ['read'], sites: 'all', expiresInDays: null })).status).toBe(400);
+      const addSite = async (name: string) => ((await (await send('POST', '/sites', { name })).json()) as { id: string }).id;
+      const second = await addSite('Site B');
+
+      // One made while there was a single site keeps only that one.
+      expect((await send('PUT', '/admin/tokens/old', { name: 'old-2', scopes: ['read'] })).status).toBe(200);
+      expect(await sitesOf('old-2')).toBeNull();
+      const wider = { name: 'old', scopes: ['read'], sites: ['home', second] };
+      expect((await send('PUT', '/admin/tokens/old-2', wider)).status).toBe(409);
+      expect((await send('PUT', '/admin/tokens/old-2', { ...wider, confirmed: { scopes: [], sites: [second] } })).status).toBe(200);
+      expect((await send('PUT', '/admin/tokens/old', { ...wider, sites: ['home', 'nope'], confirmed: { scopes: [], sites: ['nope'] } })).status).toBe(404);
+      const third = await addSite('Site C');
+      expect(await sitesOf('old')).toEqual(['home', second]);
+
+      // The Sites scope means all sites, which has to be confirmed as such...
+      const manager = { name: 'old', scopes: ['read', 'sites'] };
+      expect((await send('PUT', '/admin/tokens/old', { ...manager, confirmed: { scopes: ['sites'], sites: [third] } })).status).toBe(409);
+      expect((await send('PUT', '/admin/tokens/old', { ...manager, confirmed: { scopes: ['sites'], sites: 'all' } })).status).toBe(200);
+      expect(await sitesOf('old')).toBe('all');
+      // ...and without it the token stays with the sites of that moment.
+      expect((await send('PUT', '/admin/tokens/old', { name: 'old', scopes: ['read'], sites: 'all' })).status).toBe(400);
+      expect((await send('PUT', '/admin/tokens/old', { name: 'old', scopes: ['read'] })).status).toBe(200);
+      await addSite('Site D');
+      expect(await sitesOf('old')).toEqual(['home', second, third]);
+    } finally {
+      await app.close();
+    }
   });
 });

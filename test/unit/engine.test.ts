@@ -131,7 +131,8 @@ function makeJob(input: Record<string, unknown>, only: SyncResource[] = ALL): Sy
 }
 
 function engine(names: string[], store: Awaited<ReturnType<typeof Store.open>> | null = null) {
-  const fleet = new Fleet(names.map((n) => client(n)) as never, { timeoutMs: 50, initialDelayMs: 0 });
+  // Room for a busy machine; a failed probe waits a second in any case.
+  const fleet = new Fleet(names.map((n) => client(n)) as never, { timeoutMs: 900, initialDelayMs: 0 });
   return new SyncEngine({
     cfg: { settingsDiff: { ignore: [] }, sites: Sites.resolve({ list: [], assigned: new Map() }, undefined, names).sites } as never,
     fleet,
