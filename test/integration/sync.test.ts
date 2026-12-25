@@ -178,13 +178,13 @@ describe('two-way sync', () => {
 });
 
 describe('two-way sync across kinds', () => {
-  it('syncs groups and local DNS records, and deletions settle despite a settings problem', async () => {
+  it('syncs groups and local DNS records, and passes deletions on', async () => {
     await cleanup();
     await A.upsertGroup({ name: `${T}-grp`, comment: 'two-way', enabled: true });
     await B.addConfigArrayItem('dns.hosts', `10.9.9.9 host.${T}.lan`);
     await add(A, `keep.${T}.test`);
     await add(A, `drop.${T}.test`);
-    const job = await api<SyncJobView>('POST', '/api/sync/jobs', {
+    const input = {
       name: 'mixed',
       mode: 'two-way',
       resources: {
@@ -195,13 +195,12 @@ describe('two-way sync across kinds', () => {
         clients: false,
         dnsCnames: false,
       },
-      // Settings on without any include patterns: reported as a problem,
-      // which must not stop the list state from being remembered.
-      settings: { enabled: true },
       gravity: 'never',
-    });
-    const first = await runAndWait(job.id);
-    expect(first.errors.some((e) => e.resource === 'settings')).toBe(true);
+    };
+    // Copying settings without saying which is refused.
+    await expect(api('POST', '/api/sync/jobs', { ...input, settings: { enabled: true, source: A.name } })).rejects.toThrow('settings.include');
+    const job = await api<SyncJobView>('POST', '/api/sync/jobs', input);
+    expect((await runAndWait(job.id)).status).toBe('ok');
     expect((await B.getGroups()).some((g) => g.name === `${T}-grp`)).toBe(true);
     const hostsA = await A.getConfigElement<{ dns: { hosts: string[] } }>('dns.hosts');
     expect(hostsA.config.dns.hosts).toContain(`10.9.9.9 host.${T}.lan`);
