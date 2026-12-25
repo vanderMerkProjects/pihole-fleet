@@ -157,7 +157,8 @@ const tokenSchema = z.object({
   sites: tokenSitesSchema.optional(),
 });
 
-const tokenUpdateSchema = z.object({
+const tokenRevisionSchema = z.object({ revision: z.string().min(1).max(64) });
+const tokenUpdateSchema = tokenRevisionSchema.extend({
   name: tokenNameSchema,
   scopes: scopesSchema,
   sites: tokenSitesSchema.optional(),
@@ -385,8 +386,10 @@ export function adminRouter(admin: AdminApi): Router {
     ok(res);
   }));
   r.post('/admin/tokens/:name/replace', handle(async (req, res, s) => {
+    const body = parseBody(tokenRevisionSchema, req, res);
+    if (!body) return;
     res.set('Cache-Control', 'no-store');
-    res.json(await admin.replaceApiToken(String(req.params.name), s));
+    res.json(await admin.replaceApiToken(String(req.params.name), body.revision, s));
   }));
   r.delete('/admin/tokens/:name', handle(async (req, res, s) => {
     await admin.removeApiToken(String(req.params.name), s);

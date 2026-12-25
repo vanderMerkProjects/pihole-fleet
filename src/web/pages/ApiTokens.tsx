@@ -59,7 +59,16 @@ export function ApiTokens() {
   const replace = async (t: ApiTokenView) => {
     const question = `Replace the value of "${t.name}"? The old value stops working at once, so anything using it needs the new one. Name, scopes, sites and end date stay.`;
     if (!window.confirm(question)) return;
-    const c = await run(() => postJson<ApiTokenCreated>(`/api/admin/tokens/${encodeURIComponent(t.name)}/replace`, {}));
+    const c = await run(async () => {
+      try {
+        return await postJson<ApiTokenCreated>(`/api/admin/tokens/${encodeURIComponent(t.name)}/replace`, { revision: t.revision });
+      } catch (e) {
+        // It may have changed: show it as it is now, next to the error.
+        const now = await getJson<ApiTokenSettingsView>('/api/admin/tokens').catch(() => null);
+        if (now) setView(now);
+        throw e;
+      }
+    });
     if (!c) return;
     setCreated(c);
     await load();
@@ -166,7 +175,10 @@ export function ApiTokens() {
           all={sites}
           choose={choose}
           names={view?.tokens.filter((t) => t !== editing).map((t) => t.name.toLowerCase()) ?? []}
-          onClose={() => { setEditing(null); }}
+          onClose={() => {
+            setEditing(null);
+            void load();
+          }}
           onSaved={(c) => {
             setEditing(null);
             if (c) setCreated(c);
@@ -202,7 +214,8 @@ function TokenForm({
   const known = all.sites.map((s) => s.id);
   // One it has that is gone can still be taken away.
   const gone = before.sites === 'all' ? [] : before.sites.filter((id) => !known.includes(id));
-  const sites = choose ? [...all.sites, ...gone.map((id) => ({ id, name: id, instances: ['no longer exists'] }))] : null;
+  // To choose from, also when all it has is gone and one site is left.
+  const sites = choose || gone.length > 0 ? [...all.sites, ...gone.map((id) => ({ id, name: id, instances: ['no longer exists'] }))] : null;
   const [chosen, setChosen] = useState<string[]>(before.sites === 'all' ? known : before.sites);
   const [name, setName] = useState(existing?.name ?? '');
   const [scopes, setScopes] = useState<ApiScope[]>(existing?.scopes ?? ['read']);
@@ -231,6 +244,7 @@ function TokenForm({
         return;
       }
       const input: ApiTokenUpdate = {
+        revision: existing.revision,
         name: name.trim(),
         scopes,
         ...(managesSites ? { sites: 'all' as const } : sites ? { sites: chosen } : {}),

@@ -55,7 +55,7 @@ import {
   storedTarget,
 } from './companions/config.js';
 import { CompanionMonitor } from './companions/monitor.js';
-import { type StoredToken, TokenStore, newToken } from './api/tokens.js';
+import { type StoredToken, TokenStore, newToken, tokenRevision } from './api/tokens.js';
 import { addedAccess, type ApiTokenCreated, type ApiTokenInput, type ApiTokenSettingsView, type ApiTokenUpdate, type TokenAccess } from '../shared/api.js';
 import { Prometheus } from './companions/prometheus.js';
 import { OidcTestStaleError, type OidcTestHooks } from './auth/index.js';
@@ -1288,11 +1288,20 @@ export class Runtime implements AdminApi {
     return token;
   }
 
+  // The same, for a change of the token as the user saw it.
+  private shownToken(list: StoredToken[], name: string, revision: string): StoredToken {
+    const token = this.storedToken(list, name);
+    if (tokenRevision(token) !== revision) {
+      throw new AdminError(409, `API token "${token.name}" has changed since this page showed it. Close this and check it again.`);
+    }
+    return token;
+  }
+
   async updateApiToken(name: string, input: ApiTokenUpdate, session: Session): Promise<void> {
     const managesSites = checkTokenSites(input);
     await this.changeTokens(
       (list) => {
-        const token = this.storedToken(list, name);
+        const token = this.shownToken(list, name, input.revision);
         const key = input.name.toLowerCase();
         if ([...this.envCfg.apiTokens, ...list.filter((t) => t !== token)].some((t) => t.name.toLowerCase() === key)) {
           throw new AdminError(409, `There already is an API token named "${input.name}".`);
@@ -1312,11 +1321,9 @@ export class Runtime implements AdminApi {
         token.scopes = [...input.scopes];
         if (sites !== undefined) token.sites = sites;
         const after = this.tokenAccess(token);
-        // Compared with the token as it is now, which may have lost access
-        // since the user opened it.
         const added = addedAccess(before, after);
         if (added && (!input.confirmed || addedAccess(input.confirmed, added))) {
-          throw new AdminError(409, `This gives the token more access than was confirmed (${accessText(added)}). Open it again and check the change.`);
+          throw new AdminError(409, `This gives the token more access than was confirmed (${accessText(added)}). Check the change and confirm it.`);
         }
         return `${from === token.name ? from : `${from} → ${token.name}`}; scopes: ${before.scopes.join(', ')} → ${after.scopes.join(', ')}; sites: ${sitesText(before.sites)} → ${sitesText(after.sites)}`;
       },
@@ -1325,12 +1332,12 @@ export class Runtime implements AdminApi {
     );
   }
 
-  async replaceApiToken(name: string, session: Session): Promise<ApiTokenCreated> {
+  async replaceApiToken(name: string, revision: string, session: Session): Promise<ApiTokenCreated> {
     const { token: value, sha256 } = newToken();
     let current = name;
     await this.changeTokens(
       (list) => {
-        const token = this.storedToken(list, name);
+        const token = this.shownToken(list, name, revision);
         if (token.expires && Date.parse(token.expires) <= Date.now()) {
           throw new AdminError(409, `API token "${token.name}" has expired, and a new value would be too. Make a new token instead.`);
         }

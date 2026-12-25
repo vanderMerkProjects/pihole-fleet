@@ -97,6 +97,6 @@ export interface AdminApi {
   // Name, scopes and sites; the token's value stays the same.
   updateApiToken(name: string, input: ApiTokenUpdate, session: Session): Promise<void>;
   // A new value with the same access and end date; the old one stops at once.
-  replaceApiToken(name: string, session: Session): Promise<ApiTokenCreated>;
+  replaceApiToken(name: string, revision: string, session: Session): Promise<ApiTokenCreated>;
   removeApiToken(name: string, session: Session): Promise<void>;
 }

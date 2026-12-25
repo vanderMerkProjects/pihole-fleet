@@ -250,7 +250,10 @@ describe('API tokens', () => {
     expect((await c.req('/api/admin/tokens/short-lived', { method: 'DELETE' })).status).toBe(404);
   });
 
-  const edit = (name: string, json: unknown) => c.req(`/api/admin/tokens/${name}`, { method: 'PUT', json });
+  const revision = async (name: string) => (await view()).tokens.find((t) => t.name.toLowerCase() === name.toLowerCase())?.revision ?? 'none';
+  const edit = async (name: string, json: object) => c.req(`/api/admin/tokens/${name}`, { method: 'PUT', json: { revision: await revision(name), ...json } });
+  const replace = async (name: string, shown?: string) =>
+    c.req(`/api/admin/tokens/${name}/replace`, { method: 'POST', json: { revision: shown ?? (await revision(name)) } });
   const lastAudit = async (action: string) => ((await (await c.req('/api/audit')).json()) as AuditEntry[]).find((e) => e.action === action);
 
   it('changes the access of a token at once, without changing its value', async () => {
@@ -279,7 +282,7 @@ describe('API tokens', () => {
     expect((await edit('other', { name: 'Monitoring', scopes: ['read'] })).status).toBe(409);
     expect((await edit('other', { name: 'OTHER', scopes: ['read'] })).status).toBe(200);
     expect((await edit('monitoring', { name: 'monitoring', scopes: ['read'] })).status).toBe(409);
-    expect((await c.req('/api/admin/tokens/monitoring/replace', { method: 'POST', json: {} })).status).toBe(409);
+    expect((await replace('monitoring')).status).toBe(409);
     expect((await edit('nope', { name: 'nope', scopes: ['read'] })).status).toBe(404);
     expect((await edit('other', { name: 'other', scopes: [] })).status).toBe(400);
   });
@@ -287,7 +290,7 @@ describe('API tokens', () => {
   it('replaces the value of a token, keeping its access and end date', async () => {
     const made = (await (await create({ name: 'leaked', scopes: ['read', 'sync'], expiresInDays: 30 })).json()) as ApiTokenCreated;
     const shown = (await view()).tokens.find((t) => t.name === 'leaked');
-    const res = await c.req('/api/admin/tokens/leaked/replace', { method: 'POST', json: {} });
+    const res = await replace('leaked');
     expect(res.status).toBe(200);
     const next = (await res.json()) as ApiTokenCreated;
     expect(next.token).toMatch(/^pft_/);
@@ -298,6 +301,24 @@ describe('API tokens', () => {
     const entry = await lastAudit('token.replace');
     expect(entry).toMatchObject({ user: 'admin' });
     expect(JSON.stringify(entry)).not.toContain('pft_');
+  });
+
+  it('refuses to change a token that is not the one that was shown', async () => {
+    await token('shared', ['read', 'backups']);
+    const shown = await revision('shared');
+    expect((await edit('shared', { name: 'shared', scopes: ['read'] })).status).toBe(200);
+    // Also when nothing would be added: it would undo what the other did.
+    expect((await edit('shared', { revision: shown, name: 'shared', scopes: ['read'] })).status).toBe(409);
+    expect((await replace('shared', shown)).status).toBe(409);
+
+    // Another token made under the same name, with the same access.
+    const current = await revision('shared');
+    expect((await c.req('/api/admin/tokens/shared', { method: 'DELETE' })).status).toBe(200);
+    const other = await token('shared', ['read']);
+    expect((await edit('shared', { revision: current, name: 'mine', scopes: ['read'] })).status).toBe(409);
+    expect((await replace('shared', current)).status).toBe(409);
+    expect((await call('/instances', other)).status).toBe(200);
+    expect((await c.req('/api/admin/tokens/shared/replace', { method: 'POST', json: {} })).status).toBe(400);
   });
 
   it('documents every route a token can use, each with one scope', async () => {
@@ -351,6 +372,35 @@ describe('API tokens', () => {
   });
 });
 
+describe('an expired token', () => {
+  it('gets no new value, which would be expired too', async () => {
+    const env = { DATA_DIR: mkdtempSync(join(tmpdir(), 'pf-tokens-expired-')), PIHOLE_INSTANCES: 'pi-a|http://127.0.0.1:9|pw' };
+    let app = await start(env);
+    try {
+      let c = new Client(app.url);
+      await c.req('/setup', { method: 'POST', json: { code: CODE, mode: 'password', username: 'admin', password: 'correct horse' } });
+      await c.login();
+      expect((await c.req('/api/admin/tokens', { method: 'POST', json: { name: 'old', scopes: ['read'], expiresInDays: 1 } })).status).toBe(201);
+      await app.close();
+      const file = join(env.DATA_DIR, 'app-settings.json');
+      const stored = JSON.parse(readFileSync(file, 'utf8')) as { apiTokens: { expires: string; sha256: string }[] };
+      const before = stored.apiTokens.map((t) => ({ ...t, expires: '2020-01-01T00:00:00.000Z' }));
+      writeFileSync(file, JSON.stringify({ ...stored, apiTokens: before }));
+      app = await start(env);
+      c = new Client(app.url);
+      await c.login();
+      const [shown] = ((await (await c.req('/api/admin/tokens')).json()) as ApiTokenSettingsView).tokens;
+      expect(shown?.expired).toBe(true);
+      const res = await c.req('/api/admin/tokens/old/replace', { method: 'POST', json: { revision: shown?.revision } });
+      expect(res.status).toBe(409);
+      expect(((await res.json()) as { error: string }).error).toMatch(/has expired/);
+      expect((JSON.parse(readFileSync(file, 'utf8')) as typeof stored).apiTokens).toEqual(before);
+    } finally {
+      await app.close();
+    }
+  });
+});
+
 describe('sites of a token', () => {
   it('never gives an edited token a site nobody chose', async () => {
     const app = await start({ DATA_DIR: mkdtempSync(join(tmpdir(), 'pf-tokens-sites-')), PIHOLE_INSTANCES: 'pi-a|http://127.0.0.1:9|pw' });
@@ -358,9 +408,13 @@ describe('sites of a token', () => {
       const c = new Client(app.url);
       await c.req('/setup', { method: 'POST', json: { code: CODE, mode: 'password', username: 'admin', password: 'correct horse' } });
       await c.login();
-      const send = (method: string, path: string, json: unknown) => c.req(`/api${path}`, { method, json });
+      const tokens = async () => ((await (await c.req('/api/admin/tokens')).json()) as ApiTokenSettingsView).tokens;
+      const send = async (method: string, path: string, json: object) => {
+        const revision = method === 'PUT' ? (await tokens()).find((t) => path.endsWith(`/${t.name}`))?.revision : undefined;
+        return c.req(`/api${path}`, { method, json: { ...json, revision } });
+      };
       const sitesOf = async (name: string) =>
-        ((await (await c.req('/api/admin/tokens')).json()) as ApiTokenSettingsView).tokens.find((t) => t.name === name)?.sites;
+        (await tokens()).find((t) => t.name === name)?.sites;
       expect((await send('POST', '/admin/tokens', { name: 'old', scopes: ['read'], expiresInDays: null })).status).toBe(201);
       expect((await send('POST', '/admin/tokens', { name: 'wide', scopes: ['read'], sites: 'all', expiresInDays: null })).status).toBe(400);
       const addSite = async (name: string) => ((await (await send('POST', '/sites', { name })).json()) as { id: string }).id;

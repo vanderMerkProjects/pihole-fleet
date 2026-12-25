@@ -43,6 +43,8 @@ export const API_TOKEN_PREFIX = 'pft_';
 
 export interface ApiTokenView {
   name: string;
+  // To send with a change, which is refused when the token changed since.
+  revision: string;
   scopes: ApiScope[];
   source: 'env' | 'app';
   // ISO times; null when not known (config file tokens) or never.
@@ -79,6 +81,8 @@ export interface TokenAccess {
 
 // A change of a token; its value and end date stay.
 export interface ApiTokenUpdate {
+  // Of the token as it was shown.
+  revision: string;
   name: string;
   scopes: ApiScope[];
   // Left out: as they are.

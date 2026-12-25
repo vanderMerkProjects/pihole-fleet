@@ -125,6 +125,13 @@ export function newToken(): { token: string; sha256: string } {
   return { token, sha256: hashToken(token) };
 }
 
+// Changes with the token's value, name or access. A request to change a token
+// names the one it was shown, so it can't hit a later token of the same name.
+export function tokenRevision(t: Pick<ApiTokenConfig, 'name' | 'scopes' | 'sha256' | 'sites'>): string {
+  const shown = JSON.stringify([t.name, t.scopes, t.sites ?? null, t.sha256]);
+  return createHash('sha256').update(shown, 'utf8').digest('hex').slice(0, 32);
+}
+
 export type TokenCheck = { ok: true; token: ApiTokenConfig } | { ok: false; reason: 'unknown' | 'expired' };
 
 // The tokens in use. Kept across app rebuilds; a change replaces the list,
@@ -158,6 +165,7 @@ export class TokenStore {
   views(now = new Date()): ApiTokenView[] {
     return [...this.byHash.values()].map((t) => ({
       name: t.name,
+      revision: tokenRevision(t),
       scopes: [...t.scopes],
       source: t.source,
       created: t.created,
