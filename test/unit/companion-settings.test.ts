@@ -173,7 +173,7 @@ describe('Unbound & dnsdist settings page', () => {
       }
       res
         .writeHead(200, { 'content-type': 'application/json' })
-        .end(JSON.stringify({ status: 'success', data: { resultType: 'vector', result: unmatched && /count\+by.*instance%3D/.test(req.url ?? '') ? [] : [{ metric: (req.url ?? '').includes('count+by') && (req.url ?? '').includes('unbound') ? { job: 'unbound', instance: 'host:9167' } : {}, value: [0, '1'] }] } }));
+        .end(JSON.stringify({ status: 'success', data: { resultType: 'vector', result: unmatched && ['count+by', 'instance%3D'].every((part) => req.url?.includes(part)) ? [] : [{ metric: (req.url ?? '').includes('count+by') && (req.url ?? '').includes('unbound') ? { job: 'unbound', instance: 'host:9167' } : {}, value: [0, '1'] }] } }));
     };
     prometheus = await listen(promHandler);
     prometheus2 = await listen(promHandler);
