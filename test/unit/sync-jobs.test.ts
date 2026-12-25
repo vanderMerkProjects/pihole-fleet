@@ -75,6 +75,8 @@ describe('job validation', () => {
     const job = (settings: unknown, mode = 'one-way') => ({ name: 'x', mode, source: mode === 'two-way' ? null : 'a', settings });
     await expect(repo.create(job({ enabled: true }))).rejects.toThrow(/settings\.include/);
     await expect(repo.create(job({ enabled: true, include: ['dns.*'] }, 'two-way'))).rejects.toThrow(/settings\.source/);
+    // A two-way job may name its settings source as the job's source.
+    await expect(repo.create({ ...job({ enabled: true, include: ['dns.*'] }, 'two-way'), source: 'a' })).resolves.toBeTruthy();
     const saved = await repo.create(job({ enabled: true, include: ['dns.*'] }));
     await expect(repo.update(saved.id, job({ enabled: true, include: [] }))).rejects.toThrow(/settings\.include/);
     await expect(repo.create(job({ enabled: false }))).resolves.toBeTruthy();

@@ -4,7 +4,7 @@ import type { SyncJob } from './types.js';
 // A teleporter job ignores that part, which the form may have left on.
 export function settingsPartProblem(job: Pick<SyncJob, 'mode' | 'source' | 'settings'>): { field: 'source' | 'include'; message: string } | null {
   if (job.mode === 'teleporter' || !job.settings.enabled) return null;
-  if (!job.settings.source && (job.mode === 'two-way' || !job.source)) {
+  if (!job.settings.source && !job.source) {
     return { field: 'source', message: 'Choose the instance to copy settings from.' };
   }
   if (!job.settings.include.length) {

@@ -30,6 +30,23 @@ export function buildInfo(env: NodeJS.ProcessEnv): BuildInfo {
   };
 }
 
+// A tag such as v1.2.0 or v1.2.0-rc1 as a number to compare; null for others.
+function release(tag: string): { order: number; pre: boolean } | null {
+  const [core = '', ...pre] = tag.split('-');
+  const parts = core.replace(/^v/, '').split('.');
+  if (parts.length !== 3 || !parts.every((p) => /^\d{1,5}$/.test(p))) return null;
+  return { order: parts.reduce((sum, p) => sum * 100_000 + Number(p), 0), pre: pre.length > 0 };
+}
+
+// Whether release tag `a` comes before `b`; null when that can't be told.
+function isOlder(a: string, b: string): boolean | null {
+  const [x, y] = [release(a), release(b)];
+  if (!x || !y) return null;
+  if (x.order !== y.order) return x.order < y.order;
+  // A pre-release comes before its release; two of them aren't compared.
+  return x.pre && y.pre ? null : x.pre;
+}
+
 type GetJson = (url: string) => Promise<unknown>;
 
 const getJson: GetJson = async (url) => {
@@ -71,7 +88,11 @@ export class VersionChecker {
     if (tag) {
       const latest = (await this.get(`${API}/releases/latest`)) as { tag_name?: unknown };
       if (typeof latest.tag_name !== 'string') return base;
-      return latest.tag_name === tag ? { ...base, state: 'current' } : { ...base, state: 'outdated', url: `${SITE}/releases` };
+      if (latest.tag_name === tag) return { ...base, state: 'current' };
+      // This build can be newer than the latest release, before that is out.
+      const older = isOlder(tag, latest.tag_name);
+      if (older === null) return base;
+      return older ? { ...base, state: 'outdated', url: `${SITE}/releases` } : { ...base, state: 'current' };
     }
     const diff = (await this.get(`${API}/compare/${commit}...main?per_page=1`)) as { ahead_by?: unknown };
     if (typeof diff.ahead_by !== 'number') return base;

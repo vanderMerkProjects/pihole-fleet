@@ -25,7 +25,8 @@ export const COMPANION_STATE = {
 const KIND_LABEL = { unbound: 'Unbound', dnsdist: 'dnsdist' } as const;
 
 // Unbound and dnsdist stats, next to the Pi-holes they serve.
-export function Companions() {
+// `managed`: endpoints can be added in the app.
+export function Companions({ managed }: { managed: boolean }) {
   const instances = useInstances();
   const [list, setList] = useState<CompanionView[] | null>(null);
   const [only, setOnly] = useState('');
@@ -87,8 +88,13 @@ export function Companions() {
       <ErrorBox error={error} />
       {list?.length === 0 && (
         <p className="muted">
-          No Unbound or dnsdist endpoints are set up. Add them on the <Link to="/companion-settings">settings page</Link>, or under{' '}
-          <code>companions:</code> in the config file.
+          No Unbound or dnsdist endpoints are set up. Add them{' '}
+          {managed && (
+            <>
+              on the <Link to="/companion-settings">settings page</Link>, or{' '}
+            </>
+          )}
+          under <code>companions:</code> in the config file.
         </p>
       )}
       {shown.map((c) => (

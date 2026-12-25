@@ -225,7 +225,7 @@ export function App() {
           <Routes>
             <Route path="/" element={<PerSite><Dashboard /></PerSite>} />
             <Route path="/queries" element={<AllSites><QueryLog /></AllSites>} />
-            <Route path="/companions" element={<AllSites><Companions /></AllSites>} />
+            <Route path="/companions" element={<AllSites><Companions managed={Boolean(me.managed)} /></AllSites>} />
             {/* Keyed by kind so filters and selection reset when switching pages. */}
             <Route path="/domains" element={<PerSite key="domains" compares><EntriesPage key="domains" kind="domains" /></PerSite>} />
             <Route path="/lists" element={<PerSite key="lists" compares><EntriesPage key="lists" kind="lists" /></PerSite>} />
