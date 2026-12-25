@@ -1,3 +1,4 @@
+import type { ApiTokenConfig } from '../api/tokens.js';
 import type {
   AuthSettingsView,
   BackupDestinationInput,
@@ -29,7 +30,10 @@ export class AdminError extends Error {
   }
 }
 
-export type ChangedBy = Pick<Session, 'u'>;
+export type ChangedBy = Pick<Session, 'u'> & {
+  // Set when an API token asks: checked again when the change is made.
+  token?: ApiTokenConfig | undefined;
+};
 
 // What the Sign-in and Instances pages can do. Implemented by the Runtime,
 // which owns the stored settings and rebuilds what a change affects.

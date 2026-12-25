@@ -82,7 +82,8 @@ With the `sites` scope a token can do what the *Sites* part of the Pi-hole insta
 | `PUT /instances/{name}/site` | `{"site": "site-b"}` moves a Pi-hole. |
 
 Such a token must be for all sites (`sites: all` in the config file), because moving a Pi-hole changes what tokens
-limited to a site can reach. These routes exist only when `DATA_DIR` is set, and what the config file sets can't be changed.
+limited to a site can reach. When the site that existed first is gone, the default site can only be chosen on that page:
+it then also takes over what belonged to the old one. These routes exist only when `DATA_DIR` is set, and what the config file sets can't be changed.
 
 ## Making tokens
 

@@ -499,4 +499,51 @@ api: { tokens: [{ name: t, scopes: [blocking], sites: all, sha256: "${sha256}" }
     s.server.close();
     await r.stop();
   });
+
+  it('lets only a current token that is for all sites change them', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'pf-sites-token-'));
+    const file = join(dir, 'config.yml');
+    const all = newToken();
+    const unset = newToken();
+    const write = (site: string) => {
+      writeFileSync(file, `sites: { list: [{ id: ${site} }] }
+api:
+  tokens:
+    - { name: all, scopes: [sites], sites: all, sha256: "${all.sha256}" }
+    - { name: unset, scopes: [sites], sha256: "${unset.sha256}" }
+`);
+    };
+    const start = async () => {
+      const r = await Runtime.start(loadConfig({ CONFIG_FILE: file, AUTH_DISABLED: 'true', DATA_DIR: dir }), { log: () => undefined });
+      const s = await listen(r.handle);
+      const put = async (token: string, body: object) =>
+        (
+          await fetch(`${s.url}/api/v1/site-settings`, {
+            method: 'PUT',
+            headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+            body: JSON.stringify(body),
+          })
+        ).status;
+      return { r, put, stop: async () => { s.server.close(); await r.stop(); } };
+    };
+    write('site-a');
+    let app = await start();
+    // Also while there is one site, which it could use entirely.
+    expect(await app.put(unset.token, { compareAcross: true })).toBe(403);
+    expect(await app.put(all.token, { compareAcross: true })).toBe(200);
+    // Removed after it was let in, before its change was made.
+    const gone = { name: 'gone', scopes: ['sites' as const], sites: 'all' as const, sha256: newToken().sha256, source: 'app' as const, created: null, createdBy: null, expires: null };
+    await expect(app.r.addSite('Site C', { u: 'token:gone', token: gone })).rejects.toThrow(/no longer/);
+    expect(app.r.siteSettings().sites.map((s) => s.id)).toEqual(['site-a']);
+    await app.stop();
+
+    // With the first site gone, another default takes over its access.
+    write('site-b');
+    app = await start();
+    expect(await app.put(all.token, { default: 'site-b' })).toBe(409);
+    expect(app.r.siteSettings().original).toBe('site-a');
+    await app.r.saveSiteSettings({ default: 'site-b' }, { u: 'admin' });
+    expect(app.r.siteSettings().original).toBe('site-b');
+    await app.stop();
+  });
 });
