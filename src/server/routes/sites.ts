@@ -3,10 +3,10 @@
 
 import express, { type Request, type Response, type Router } from 'express';
 import { z } from 'zod';
-import { AdminError, type AdminApi } from '../admin/api.js';
+import { AdminError, type AdminApi, type ChangedBy } from '../admin/api.js';
 import { type ApiRegistry, documented } from '../api/registry.js';
 import { siteIdSchema, siteNameSchema } from '../sites.js';
-import { type Ctx, isLimited, parseBody, userOf, wrap } from './context.js';
+import { type Ctx, parseBody, userOf, wrap } from './context.js';
 
 const nameSchema = z.object({ name: siteNameSchema });
 const settingsSchema = z.object({
@@ -19,15 +19,16 @@ export function sitesRouter(ctx: Ctx, admin: AdminApi, registry: ApiRegistry): R
   const r = express.Router();
   const api = documented(r, registry, 'Sites');
 
-  const handle = (fn: (req: Request, res: Response, by: { u: string }) => Promise<void>) =>
+  const handle = (fn: (req: Request, res: Response, by: ChangedBy) => Promise<void>) =>
     wrap(async (req, res) => {
       // Moving a Pi-hole into its own site would let a limited token reach it.
-      if (isLimited(ctx, req)) {
-        res.status(403).json({ error: 'This API token is limited to certain sites. Changing sites needs a token for all sites.' });
+      // So a token has to be for all sites by name, also while there is one.
+      if (req.apiToken && req.apiToken.sites !== 'all') {
+        res.status(403).json({ error: 'Changing sites needs an API token for all sites (sites: all).' });
         return;
       }
       try {
-        await fn(req, res, { u: userOf(req) });
+        await fn(req, res, { u: userOf(req), token: req.apiToken });
       } catch (err) {
         if (!(err instanceof AdminError)) throw err;
         res.status(err.status).json({ error: err.message });

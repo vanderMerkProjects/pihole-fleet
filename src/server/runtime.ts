@@ -671,6 +671,8 @@ export class Runtime implements AdminApi {
   private changeSites(change: (sites: StoredSites, jobs: SyncJobView[]) => void, by: ChangedBy, action: string, detail: string): Promise<void> {
     return this.changeFleet(
       (next, jobs) => {
+        // The token may have been removed while this waited its turn.
+        if (by.token && !this.tokens.managesSites(by.token)) throw new AdminError(403, 'This API token may no longer change sites');
         change(this.withSites(next), jobs);
       },
       by.u,
@@ -775,7 +777,13 @@ export class Runtime implements AdminApi {
         const { list, originalId } = this.merged.cfg.sites;
         if (input.default !== undefined) {
           sites.default = this.knownSite(input.default);
-          if (!list.some((s) => s.id === originalId)) sites.original = input.default;
+          if (!list.some((s) => s.id === originalId)) {
+            // Gives tokens and backups that name no site another one's Pi-holes.
+            if (by.token) {
+              throw new AdminError(409, 'The site that existed first is gone. Choosing the default site now also gives the new one what belonged to it, so do that on the Pi-hole instances page.');
+            }
+            sites.original = input.default;
+          }
         }
         if (input.compareAcross !== undefined) sites.compareAcross = input.compareAcross;
       },
