@@ -1,5 +1,6 @@
 import { type ReactNode, useCallback, useEffect, useId, useState } from 'react';
 import { field, own } from '../../shared/safe.js';
+import { settingsPartProblem } from '../../shared/sync.js';
 import {
   RESOURCE_SETTINGS,
   SYNC_RESOURCES,
@@ -489,6 +490,7 @@ function JobEditor({
   };
 
   const needsSource = d.mode !== 'two-way';
+  const incomplete = settingsPartProblem(d);
   const ignored = RESOURCE_SETTINGS.filter(({ path }) =>
     d.settings.include.some((p) => p.trim() === path || p.trim().startsWith(`${path}.`))
   );
@@ -673,6 +675,7 @@ function JobEditor({
                       }}
                     />
                 </div>
+                {incomplete && <p className="field-error">{incomplete.message}</p>}
                 {ignored.length > 0 && (
                   <div className="note small">
                     {ignored.map(({ path, resource }) => (
@@ -851,11 +854,12 @@ function JobEditor({
         </fieldset>
 
         <ErrorBox error={error} />
+        {incomplete && <p className="field-error">Settings: {incomplete.message}</p>}
         <div className="row gap end">
           <button type="button" onClick={onClose}>
             Cancel
           </button>
-          <button type="button" className="primary" disabled={busy || noneSelected(targets)} onClick={() => void save()}>
+          <button type="button" className="primary" disabled={busy || noneSelected(targets) || incomplete !== null} onClick={() => void save()}>
             {busy ? 'Saving…' : 'Save'}
           </button>
         </div>

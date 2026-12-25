@@ -239,6 +239,58 @@ describe('auth disabled', () => {
   });
 });
 
+describe('facing the internet', () => {
+  it('reads no request body before the session is checked', async () => {
+    const { server, url } = await startApp({ ADMIN_PASSWORD_HASH: await hash('correct horse'), SESSION_SECRET: 'x'.repeat(40) });
+    try {
+      const res = await fetch(`${url}/api/blocking`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{not json' });
+      expect(res.status).toBe(401);
+    } finally {
+      server.close();
+    }
+  });
+
+  it('logs a failed sign-in with its address and without the name', async () => {
+    const { server, url } = await startApp({ ADMIN_PASSWORD_HASH: await hash('correct horse'), SESSION_SECRET: 'x'.repeat(40) });
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    try {
+      await new Client(url).post('/auth/login', { username: 'typed-by-mistake', password: 'nope' });
+      const lines = log.mock.calls.map((c) => String(c[0]));
+      expect(JSON.parse(lines.find((l) => l.includes('login.failed')) ?? '{}')).toMatchObject({ action: 'login.failed', ip: expect.stringContaining('127.0.0.1') as string });
+      expect(lines.join()).not.toContain('typed-by-mistake');
+    } finally {
+      log.mockRestore();
+      server.close();
+    }
+  });
+
+  it('binds cookies to the host over https, and can clear them', async () => {
+    const { server, url } = await startApp({ ADMIN_PASSWORD_HASH: await hash('correct horse'), SESSION_SECRET: 'x'.repeat(40), BASE_URL: 'https://fleet.example.com' });
+    try {
+      const c = new Client(url);
+      const login = await c.post('/auth/login', { username: 'admin', password: 'correct horse' });
+      expect(login.headers.getSetCookie().join()).toMatch(/^__Host-pf_session=.*Path=\/.*HttpOnly; Secure; SameSite=Lax/);
+      const { csrfToken } = (await login.json()) as { csrfToken: string };
+      expect((await c.req('/api/instances')).status).toBe(200);
+      const out = await c.post('/auth/logout', {}, { 'x-csrf-token': csrfToken });
+      expect(out.headers.getSetCookie().join()).toMatch(/^__Host-pf_session=;.*Secure/);
+    } finally {
+      server.close();
+    }
+  });
+
+  it('warns about settings that are unsafe behind a proxy', async () => {
+    const { exposureWarnings } = await import('../../src/server/auth/warnings.js');
+    const cfg = (env: Record<string, string>) => loadConfig({ PIHOLE_INSTANCES: `one|${fakeUrl}|x`, ...env });
+    const via = { forwardedFor: true, forwardedHttps: true };
+    expect(exposureWarnings(cfg({}))).toEqual([]);
+    expect(exposureWarnings(cfg({}), via).join()).toMatch(/TRUST_PROXY is not set.*BASE_URL/);
+    expect(exposureWarnings(cfg({ TRUST_PROXY: 'true' })).join()).toMatch(/TRUST_PROXY=true/);
+    expect(exposureWarnings(cfg({ TRUST_PROXY: '172.18.0.0/16', BASE_URL: 'https://fleet.example.com' }), via)).toEqual([]);
+    expect(exposureWarnings(cfg({ AUTH_DISABLED: 'true' })).join()).toMatch(/Sign-in is off/);
+  });
+});
+
 describe('cookie purposes', () => {
   it('never accepts a pending OIDC cookie as a session', async () => {
     const { SessionManager, OIDC_COOKIE, SESSION_COOKIE } = await import('../../src/server/auth/session.js');
@@ -259,6 +311,18 @@ describe('cookie purposes', () => {
 });
 
 describe('login limiter', () => {
+  it('counts an IPv6 /64 as one client', async () => {
+    const { clientKey } = await import('../../src/server/auth/local.js');
+    expect(clientKey('2001:db8:1:2::5')).toBe('2001:db8:1:2::/64');
+    expect(clientKey('2001:db8:1:2:a:b:c:d')).toBe('2001:db8:1:2::/64');
+    expect(clientKey('2001:db8::1')).toBe('2001:db8:0:0::/64');
+    expect(clientKey('2001:db8:1:3::5')).not.toBe(clientKey('2001:db8:1:2::5'));
+    expect(clientKey('::1')).toBe('0:0:0:0::/64');
+    expect(clientKey('fe80::1%eth0')).toBe('fe80:0:0:0::/64');
+    expect(clientKey('::ffff:192.0.2.7')).toBe('192.0.2.7');
+    expect(clientKey('192.0.2.7')).toBe('192.0.2.7');
+  });
+
   it('locks out only the failing client, not other clients', async () => {
     const { LocalAuth } = await import('../../src/server/auth/local.js');
     const auth = new LocalAuth('admin', await hash('right password'), 2, 60_000, 1000);

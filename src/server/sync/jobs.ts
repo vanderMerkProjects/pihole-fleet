@@ -12,6 +12,7 @@ import {
   type TeleporterGravityTable,
 } from '../../shared/types.js';
 import { validateCron } from '../schedule.js';
+import { settingsPartProblem } from '../../shared/sync.js';
 import type { Sites } from '../sites.js';
 import type { Store } from '../store.js';
 
@@ -207,6 +208,9 @@ export class JobRepository {
         return;
       }
       seen.add(job.id);
+      // Everything else in the job still works, so it keeps running.
+      const settings = settingsPartProblem(job);
+      if (settings) this.configErrors.push(`sync.jobs[${idx}] (${job.id}) copies no settings: ${settings.message}`);
       this.configJobs.push(job);
     });
   }
@@ -290,12 +294,20 @@ export class JobRepository {
     this.uiJobs = next;
   }
 
+  // A stored job whose settings part is incomplete still runs its other parts;
+  // saving one is refused.
+  private checkInput(job: SyncJob): void {
+    const problems = referenceProblems(job, this.instances, this.backupDestinations, this.sites);
+    const settings = settingsPartProblem(job);
+    if (settings) problems.push(`settings.${settings.field}: ${settings.message}`);
+    if (problems.length) throw new Error(problems.join('; '));
+  }
+
   async create(input: unknown): Promise<SyncJob> {
     if (!this.store) throw new Error('Saving jobs needs persistence: set DATA_DIR to a writable directory');
     const parsed = jobInputSchema.parse(input);
     const job = { id: `job-${randomBytes(5).toString('hex')}`, ...parsed } as SyncJob;
-    const problems = referenceProblems(job, this.instances, this.backupDestinations, this.sites);
-    if (problems.length) throw new Error(problems.join('; '));
+    this.checkInput(job);
     await this.change(() => this.save([...this.uiJobs, job]));
     return job;
   }
@@ -303,8 +315,7 @@ export class JobRepository {
   // `allowed` throws when the caller may not touch the job as it is by then.
   async update(id: string, input: unknown, allowed?: () => void): Promise<SyncJob> {
     const job = { id, ...jobInputSchema.parse(input) } as SyncJob;
-    const problems = referenceProblems(job, this.instances, this.backupDestinations, this.sites);
-    if (problems.length) throw new Error(problems.join('; '));
+    this.checkInput(job);
     await this.change(async () => {
       const existing = this.get(id);
       if (!existing) throw new Error('Unknown job');

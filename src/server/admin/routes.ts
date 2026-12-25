@@ -4,19 +4,20 @@
 import express, { type NextFunction, type Request, type Response, type Router } from 'express';
 import { z } from 'zod';
 import type { Session } from '../auth/session.js';
+import { MIN_PASSWORD } from '../../shared/auth.js';
 import { destinationIdSchema, scheduleSchema } from '../backups/config.js';
 import { HEADER_NAME, labelPairsSchema } from '../companions/config.js';
 import { DEFAULT_ALLOWLIST_CLAIM } from '../config.js';
 import { parseBody } from '../routes/context.js';
 import { scopesSchema, tokenNameSchema, tokenSitesSchema } from '../api/tokens.js';
-import { siteIdSchema, siteNameSchema } from '../sites.js';
+import { siteIdSchema } from '../sites.js';
 import { AdminError, type AdminApi } from './api.js';
 
 const CF_HEADER = 'cf-access-jwt-assertion';
 
 const localSchema = z.object({
   username: z.string().trim().min(1).max(100),
-  password: z.string().min(8, 'Use at least 8 characters').max(1000).optional(),
+  password: z.string().min(MIN_PASSWORD, `Use at least ${MIN_PASSWORD} characters`).max(1000).optional(),
   currentPassword: z.string().max(1000).optional(),
 });
 
@@ -182,7 +183,11 @@ export function adminRouter(admin: AdminApi): Router {
   };
 
   r.get('/admin/auth', handle(async (req, res) => {
-    res.json(await admin.authView(req.get(CF_HEADER)));
+    const via = {
+      forwardedFor: req.get('x-forwarded-for') !== undefined,
+      forwardedHttps: req.get('x-forwarded-proto')?.split(',')[0]?.trim() === 'https',
+    };
+    res.json(await admin.authView(req.get(CF_HEADER), via));
   }));
 
   r.put('/admin/auth/local', handle(async (req, res, s) => {
@@ -252,39 +257,6 @@ export function adminRouter(admin: AdminApi): Router {
   }));
   r.delete('/admin/instances/:name', handle(async (req, res, s) => {
     await admin.removeInstance(String(req.params.name), s);
-    ok(res);
-  }));
-
-  r.put('/admin/instances/:name/site', handle(async (req, res, s) => {
-    const body = parseBody(z.object({ site: siteIdSchema }), req, res);
-    if (!body) return;
-    await admin.setInstanceSite(String(req.params.name), body.site, s);
-    ok(res);
-  }));
-
-  r.get('/admin/sites', handle(async (_req, res) => {
-    res.json(admin.siteSettings());
-  }));
-  r.put('/admin/sites', handle(async (req, res, s) => {
-    const body = parseBody(z.object({ default: siteIdSchema.optional(), compareAcross: z.boolean().optional() }), req, res);
-    if (!body) return;
-    await admin.saveSiteSettings(body, s);
-    ok(res);
-  }));
-  r.post('/admin/sites', handle(async (req, res, s) => {
-    const body = parseBody(z.object({ name: siteNameSchema }), req, res);
-    if (!body) return;
-    await admin.addSite(body.name, s);
-    ok(res);
-  }));
-  r.put('/admin/sites/:id', handle(async (req, res, s) => {
-    const body = parseBody(z.object({ name: siteNameSchema }), req, res);
-    if (!body) return;
-    await admin.renameSite(String(req.params.id), body.name, s);
-    ok(res);
-  }));
-  r.delete('/admin/sites/:id', handle(async (req, res, s) => {
-    await admin.removeSite(String(req.params.id), s);
     ok(res);
   }));
 
@@ -366,6 +338,9 @@ export function adminRouter(admin: AdminApi): Router {
   r.delete('/admin/companions/endpoints/:name', handle(async (req, res, s) => {
     await admin.removeCompanion(String(req.params.name), s);
     ok(res);
+  }));
+  r.get('/admin/companions/prometheus/status', handle(async (_req, res) => {
+    res.json(await admin.prometheusStatus());
   }));
   r.post('/admin/companions/prometheus/test', handle(async (req, res) => {
     const body = parseBody(companionTargetSchema, req, res);

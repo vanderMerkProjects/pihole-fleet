@@ -19,6 +19,10 @@ COPY --from=build /app/dist ./dist
 # Sync jobs, two-way sync state and run history live here (mount a volume).
 RUN mkdir -p /data && chown node:node /data
 VOLUME /data
+# Which commit (and tag) this image is, for the version line in the menu.
+ARG PF_COMMIT=""
+ARG PF_VERSION=""
+ENV PF_COMMIT=$PF_COMMIT PF_VERSION=$PF_VERSION
 USER node
 EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \

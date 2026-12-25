@@ -16,6 +16,7 @@ import type {
   CompanionRange,
   CompanionStatView,
   CompanionView,
+  PrometheusStatusView,
 } from '../../shared/types.js';
 import type { CompanionEndpoint, CompanionsConfig, HttpTarget } from './config.js';
 import { FetchError, getText } from './http.js';
@@ -29,6 +30,8 @@ const rangeSeconds = (r: CompanionRange) => (r === '1h' ? 3600 : r === '24h' ? D
 const POINTS = 240;
 // Prometheus answers are reused this long (seconds).
 const CACHE_SECONDS = 30;
+// Series listed per kind on the settings page, at most.
+const MAX_FOUND = 50;
 
 export interface MonitorOptions {
   intervalMs?: number;
@@ -175,6 +178,49 @@ export class CompanionMonitor {
 
   async list(): Promise<CompanionView[]> {
     return Promise.all(this.cfg.endpoints.map((e) => this.view(e)));
+  }
+
+  // Asks the Prometheus server now, without the cache; null when none is set.
+  async prometheusStatus(): Promise<PrometheusStatusView | null> {
+    const p = this.prometheus;
+    if (!p) return null;
+    try {
+      await p.check();
+    } catch (err) {
+      return { ok: false, error: errorText(err), checkedAt: this.now(), found: [] };
+    }
+    const kinds = [
+      { kind: 'unbound', metric: 'unbound_queries_total' },
+      { kind: 'dnsdist', metric: 'dnsdist_queries' },
+    ] as const;
+    try {
+      const found = await Promise.all(
+        kinds.map(async ({ kind, metric }) =>
+          (await p.query(`count by (job, instance) (${metric})`)).slice(0, MAX_FOUND).map((r) => {
+            const labels = (['job', 'instance'] as const).flatMap((k): [string, string][] => {
+              const v = own(r.metric, k);
+              return v ? [[k, v]] : [];
+            });
+            return { kind, labels, usedBy: this.readerOf(kind, labels) };
+          })
+        )
+      );
+      return { ok: true, error: null, checkedAt: this.now(), found: found.flat().filter((f) => f.labels.length > 0) };
+    } catch (err) {
+      return { ok: false, error: errorText(err), checkedAt: this.now(), found: [] };
+    }
+  }
+
+  // The endpoint whose labels select the series with these job and instance labels.
+  private readerOf(kind: CompanionEndpoint['kind'], labels: [string, string][]): string | null {
+    const has = new Map(labels);
+    const reader = this.cfg.endpoints.find((e) => {
+      if (e.kind !== kind || e.source.type !== 'prometheus') return false;
+      // Its other labels aren't known here, so they can't rule it out.
+      const comparable = e.source.labels.filter(([k]) => k === 'job' || k === 'instance');
+      return comparable.length > 0 && comparable.every(([k, v]) => has.get(k) === v);
+    });
+    return reader?.name ?? null;
   }
 
   private view(e: CompanionEndpoint): Promise<CompanionView> {

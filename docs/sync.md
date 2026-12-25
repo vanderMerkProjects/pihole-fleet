@@ -84,7 +84,7 @@ problem with settings or gravity doesn't hold the lists back).
 | `conflict` | `newest` | Two-way: `newest` or `prefer`. |
 | `preference` | instance order | Two-way tie-breaker / preferred order. |
 | `deletionLimit` | `{maxFraction: 0.5}` | `maxCount`, `maxFraction` (0–1), `fractionFloor` (3), `allowWipe` (false); two-way reset detection `resetBelow` (0.2, 0 = off) and `resetMinEntries` (3). |
-| `settings` | off | `{enabled, source, include, exclude}` — always one-way from `source` (default: the job source) to the job's targets; copies only settings matching `include`. |
+| `settings` | off | `{enabled, source, include, exclude}` — always one-way from `source` (default: the job source) to the job's targets; copies only settings matching `include`, which must name at least one. |
 | `teleporter` | gravity tables only | `{config, dhcpLeases, gravity: {group, adlist, adlist_by_group, domainlist, domainlist_by_group, client, client_by_group}}`. |
 | `gravity` | `on-adlist-change` | Update gravity afterwards: `never`, `on-adlist-change`, `always`. |
 | `requireAllReachable` | `true` | Skip the run if any instance is unreachable. |

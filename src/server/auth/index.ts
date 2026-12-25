@@ -192,6 +192,8 @@ export class Auth {
         return;
       }
       if (result !== 'ok') {
+        // Never the name: people type passwords into that field.
+        audit('-', 'login.failed', 'local', req.ip);
         res.status(401).json({ error: 'Invalid username or password' });
         return;
       }
@@ -200,7 +202,7 @@ export class Auth {
         return;
       }
       const s = this.sessions.create(res, parsed.data.username, 'local');
-      audit(s.u, 'login', 'local');
+      audit(s.u, 'login', 'local', req.ip);
       res.json(this.me(s));
     });
 
@@ -277,7 +279,7 @@ export class Auth {
         OIDC_COOKIE
       );
       if (pending?.test !== undefined) {
-        res.clearCookie(OIDC_COOKIE, { path: '/' });
+        this.sessions.clearTransient(res, OIDC_COOKIE);
         await this.finishTest(req, res, pending as typeof pending & { test: string });
         return;
       }
@@ -285,7 +287,7 @@ export class Auth {
         res.status(404).send('SSO is not enabled');
         return;
       }
-      res.clearCookie(OIDC_COOKIE, { path: '/' });
+      this.sessions.clearTransient(res, OIDC_COOKIE);
       if (!pending) {
         res.redirect('/login?error=expired');
         return;
@@ -298,11 +300,12 @@ export class Auth {
           return;
         }
         this.sessions.create(res, user, 'oidc');
-        audit(user, 'login', 'oidc');
+        audit(user, 'login', 'oidc', req.ip);
         res.redirect('/');
       } catch (err) {
         // Details go to the log; the login page shows a fixed message per code.
         const denied = err instanceof OidcDeniedError;
+        audit('-', 'login.failed', 'oidc', req.ip);
         console.warn(`OIDC sign-in failed: ${err instanceof Error ? err.message : String(err)}`);
         if (denied) res.redirect('/login?error=denied');
         else res.redirect('/login?error=failed');
@@ -353,6 +356,6 @@ export class Auth {
   }
 }
 
-function audit(user: string, action: string, detail: string) {
-  console.log(JSON.stringify({ time: new Date().toISOString(), audit: true, user, action, detail }));
+function audit(user: string, action: string, detail: string, ip: string | undefined) {
+  console.log(JSON.stringify({ time: new Date().toISOString(), audit: true, user, action, detail, ip }));
 }

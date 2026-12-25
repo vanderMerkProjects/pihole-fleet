@@ -69,6 +69,29 @@ describe('job validation', () => {
     expect(cfg.configErrors.join(' ')).toMatch(/never runs/);
   });
 
+  it('refuses to save a settings part that would copy nothing', async () => {
+    const store = await Store.open(mkdtempSync(join(tmpdir(), 'jobs-')));
+    const repo = new JobRepository([], ['a', 'b'], store);
+    const job = (settings: unknown, mode = 'one-way') => ({ name: 'x', mode, source: mode === 'two-way' ? null : 'a', settings });
+    await expect(repo.create(job({ enabled: true }))).rejects.toThrow(/settings\.include/);
+    await expect(repo.create(job({ enabled: true, include: ['dns.*'] }, 'two-way'))).rejects.toThrow(/settings\.source/);
+    const saved = await repo.create(job({ enabled: true, include: ['dns.*'] }));
+    await expect(repo.update(saved.id, job({ enabled: true, include: [] }))).rejects.toThrow(/settings\.include/);
+    await expect(repo.create(job({ enabled: false }))).resolves.toBeTruthy();
+    await expect(repo.create(job({ enabled: true }, 'teleporter'))).resolves.toBeTruthy();
+  });
+
+  it('keeps running the rest of an existing job whose settings part copies nothing', async () => {
+    const store = await Store.open(mkdtempSync(join(tmpdir(), 'jobs-')));
+    const old = { name: 'x', mode: 'one-way', source: 'a', settings: { enabled: true } };
+    await store.write('sync-jobs', [{ id: 'job-old', ...old }]);
+    const repo = new JobRepository([{ id: 'from-file', ...old }], ['a', 'b'], store);
+    await repo.load();
+    expect(repo.all().map((j) => j.job.id)).toEqual(['from-file', 'job-old']);
+    expect(repo.problems('job-old')).toEqual([]);
+    expect(repo.configErrors.join()).toMatch(/copies no settings/);
+  });
+
   it('keeps the live jobs unchanged when a save fails, and applies concurrent saves in order', async () => {
     const store = await Store.open(mkdtempSync(join(tmpdir(), 'jobs-')));
     const repo = new JobRepository([], ['a', 'b'], store);

@@ -2,7 +2,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { NavLink, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import type { MeResponse, SitesView } from '../shared/types.js';
 import { fetchMe, getJson, postJson } from './api';
-import { Logo } from './components';
 import { FleetContext, type FleetView, type Instance } from './instances';
 import { latestOnly } from './latest';
 import { Activity } from './pages/Activity';
@@ -30,6 +29,7 @@ import { SignIn } from './pages/SignIn';
 import { Sync } from './pages/Sync';
 import { System } from './pages/System';
 import { Tools } from './pages/Tools';
+import { Sidebar } from './Sidebar';
 import { sitesShown } from './siteChoice';
 import { AllSites, PerSite, SiteBar } from './sites';
 import { ConfirmProvider } from './targets';
@@ -74,6 +74,8 @@ export function App() {
   const [inventoryLoaded, setInventoryLoaded] = useState(false);
   // Unbound/dnsdist endpoints are configured: show their page.
   const [hasCompanions, setHasCompanions] = useState(false);
+  // The menu is open over the page (small screens only).
+  const [menuOpen, setMenuOpen] = useState(false);
   const navigate = useNavigate();
   const location = useLocation();
 
@@ -185,58 +187,8 @@ export function App() {
   return (
     <FleetContext.Provider value={fleet}><ConfirmProvider>
       <div className="shell">
-        <aside className="sidebar">
-          <div className="brand">
-            <Logo size={26} />
-            <span>Pi-hole Fleet</span>
-          </div>
-          <nav>
-            <NavLink to="/" end>
-              Dashboard
-            </NavLink>
-            <NavLink to="/queries">Query log</NavLink>
-            {hasCompanions && <NavLink to="/companions">Unbound &amp; dnsdist</NavLink>}
-            <div className="nav-section">Lists</div>
-            <NavLink to="/domains">Allow / deny</NavLink>
-            <NavLink to="/lists">Adlists</NavLink>
-            <NavLink to="/groups">Groups</NavLink>
-            <NavLink to="/clients">Clients</NavLink>
-            <NavLink to="/dns">Local DNS</NavLink>
-            <NavLink to="/search">Search lists</NavLink>
-            <div className="nav-section">System</div>
-            <NavLink to="/sync">Sync jobs</NavLink>
-            <NavLink to="/backups">Backups</NavLink>
-            <NavLink to="/settings">Pi-hole settings</NavLink>
-            <NavLink to="/system">System</NavLink>
-            <NavLink to="/dhcp-leases">DHCP leases</NavLink>
-            <NavLink to="/tools">Tools &amp; backups</NavLink>
-            <NavLink to="/messages">Diagnosis messages</NavLink>
-            <NavLink to="/logs">Tail log files</NavLink>
-            <NavLink to="/network">Network</NavLink>
-            <NavLink to="/interfaces">Interfaces</NavLink>
-            <NavLink to="/activity">Activity</NavLink>
-            <NavLink to="/api-docs">API docs</NavLink>
-            {me.managed && (
-              <>
-                <div className="nav-section">Admin</div>
-                <NavLink to="/instances">Pi-hole instances</NavLink>
-                <NavLink to="/signin">Sign-in</NavLink>
-                <NavLink to="/backup-settings">Backup settings</NavLink>
-                <NavLink to="/companion-settings">Unbound &amp; dnsdist settings</NavLink>
-                <NavLink to="/api-tokens">API tokens</NavLink>
-              </>
-            )}
-          </nav>
-          <div className="who">
-            <span title={`Signed in via ${me.method ?? ''}`}>{me.user}</span>
-            {me.method !== 'cfaccess' && me.method !== 'none' && (
-              <button type="button" className="link" onClick={() => void logout()}>
-                Sign out
-              </button>
-            )}
-          </div>
-        </aside>
-        <main className="content">
+        <Sidebar me={me} hasCompanions={hasCompanions} open={menuOpen} setOpen={setMenuOpen} onLogout={() => void logout()} />
+        <main className="content" inert={menuOpen}>
           {inventoryError && (
             <div className="error-box row between">
               <span>Could not load the Pi-hole instances: {inventoryError}</span>

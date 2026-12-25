@@ -3,6 +3,7 @@
 //   echo -n 'secret' | node dist/server/hash-password.js
 import { hash } from '@node-rs/argon2';
 import { createInterface } from 'node:readline/promises';
+import { MIN_PASSWORD } from '../shared/auth.js';
 
 async function readPassword(): Promise<string> {
   if (process.argv[2]) return process.argv[2];
@@ -18,8 +19,8 @@ async function readPassword(): Promise<string> {
 }
 
 const password = await readPassword();
-if (password.length < 8) {
-  console.error('Use at least 8 characters.');
+if (password.length < MIN_PASSWORD) {
+  console.error(`Use at least ${MIN_PASSWORD} characters.`);
   process.exit(1);
 }
 const phc = await hash(password);

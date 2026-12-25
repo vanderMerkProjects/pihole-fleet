@@ -10,10 +10,26 @@
 // Every limit is reserved before the (slow) password check, so concurrent
 // requests can't slip past them.
 
+import { isIPv4, isIPv6 } from 'node:net';
 import { verify } from '@node-rs/argon2';
 import { safeEqual } from './session.js';
 
 export type LoginResult = 'ok' | 'invalid' | 'rate_limited' | 'busy';
+
+// Who the limit counts: an IPv4 address, or an IPv6 /64, since one home or
+// server usually has a whole /64 to pick addresses from.
+export function clientKey(ip: string): string {
+  const address = ip.split('%')[0] ?? ip;
+  const mapped = /^::ffff:([\d.]+)$/i.exec(address)?.[1];
+  if (mapped && isIPv4(mapped)) return mapped;
+  if (!isIPv6(address)) return address;
+  const [head = '', tail] = address.split('::');
+  const start = head ? head.split(':') : [];
+  // Only the first four groups count; `::` stands for enough zeros.
+  const end = tail ? tail.split(':') : [];
+  const groups = tail === undefined ? start : [...start, ...Array.from({ length: Math.max(0, 8 - start.length - end.length) }, () => '0'), ...end];
+  return `${groups.slice(0, 4).map((g) => Number.parseInt(g, 16).toString(16)).join(':')}::/64`;
+}
 
 export class LocalAuth {
   private readonly attempts = new Map<string, { count: number; resetAt: number }>();
@@ -43,7 +59,8 @@ export class LocalAuth {
     return true;
   }
 
-  async check(ip: string, username: string, password: string): Promise<LoginResult> {
+  async check(address: string, username: string, password: string): Promise<LoginResult> {
+    const ip = clientKey(address);
     const now = Date.now();
     const existing = this.attempts.get(ip);
     const current = existing && existing.resetAt >= now ? existing : undefined;

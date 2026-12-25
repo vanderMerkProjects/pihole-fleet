@@ -9,7 +9,7 @@ import type {
   SyncSchedule,
 } from '../../shared/types.js';
 import { getJson, postJson, sendJson } from '../api';
-import { ErrorBox, InstancePicker, Modal, ScheduleEditor, type Selection, useBusy } from '../components';
+import { ErrorBox, InstancePicker, Modal, ScheduleEditor, type Selection, TestPassed, useBusy, useTest } from '../components';
 import { useInstances, useNamedSelection } from '../instances';
 
 // Where backups go, when they run and how many are kept. Settings from the
@@ -297,8 +297,6 @@ function DestinationForm({
   const [username, setUsername] = useState(f?.type === 'webdav' ? (f.username ?? '') : '');
   const [password, setPassword] = useState('');
   const [insecureTls, setInsecureTls] = useState(f && f.type !== 'local' ? f.insecureTls : false);
-  // The fields of the last successful test: the result holds only for them.
-  const [testedFor, setTestedFor] = useState<string | null>(null);
   const { busy, error, run } = useBusy();
 
   const input = (): BackupDestinationInput => {
@@ -320,16 +318,11 @@ function DestinationForm({
     return { id, type, url, insecureTls, ...(username.trim() ? { username } : {}), ...(password ? { password } : {}) };
   };
   const base = existing ? `/api/admin/backups/destinations/${encodeURIComponent(existing.id)}` : '/api/admin/backups/destinations';
-  const test = async () => {
-    const fields = input();
-    setTestedFor(null);
-    if (await run(() => postJson(`${base}/test`, fields))) setTestedFor(JSON.stringify(fields));
-  };
-  const tested = testedFor !== null && testedFor === JSON.stringify(input());
+  const { test, testing, tested, reset } = useTest(run, input, (v) => postJson(`${base}/test`, v));
   // Saving tests the destination again on the server.
   const save = async (e: FormEvent) => {
     e.preventDefault();
-    setTestedFor(null);
+    reset();
     const ok = existing ? await run(() => sendJson('PUT', base, input())) : await run(() => postJson(base, input()));
     if (ok) onSaved();
   };
@@ -483,16 +476,16 @@ function DestinationForm({
           </label>
         )}
         <ErrorBox error={error} />
-        {tested && <p className="small">Works: a test file was written, read back, listed and deleted again.</p>}
+        {tested && <TestPassed title="Destination works">A test file was written, read back, listed and deleted again.</TestPassed>}
         <div className="row gap end">
           <button type="button" disabled={busy} onClick={onClose}>
             Cancel
           </button>
           <button type="button" disabled={busy} onClick={() => void test()}>
-            Test
+            {testing ? 'Testing…' : 'Test'}
           </button>
           <button type="submit" className="primary" disabled={busy}>
-            {busy ? 'Checking…' : 'Save'}
+            {busy && !testing ? 'Checking…' : 'Save'}
           </button>
         </div>
       </form>

@@ -12,11 +12,11 @@ export function SitesCard({ view, onChanged }: { view: SiteSettingsView; onChang
   const several = view.sites.length > 1;
 
   const save = async (input: SiteSettingsInput) => {
-    if (await run(() => sendJson('PUT', '/api/admin/sites', input))) await onChanged();
+    if (await run(() => sendJson('PUT', '/api/site-settings', input))) await onChanged();
   };
   const remove = async (s: Site) => {
     if (!window.confirm(`Remove the site "${s.name}"?`)) return;
-    if (await run(() => sendJson('DELETE', `/api/admin/sites/${encodeURIComponent(s.id)}`))) await onChanged();
+    if (await run(() => sendJson('DELETE', `/api/sites/${encodeURIComponent(s.id)}`))) await onChanged();
   };
 
   // What named no site belonged to one that is gone.
@@ -130,8 +130,8 @@ function SiteForm({ existing, onClose, onSaved }: { existing: Site | null; onClo
   const save = async (e: FormEvent) => {
     e.preventDefault();
     const ok = existing
-      ? await run(() => sendJson('PUT', `/api/admin/sites/${encodeURIComponent(existing.id)}`, { name }))
-      : await run(() => postJson('/api/admin/sites', { name }));
+      ? await run(() => sendJson('PUT', `/api/sites/${encodeURIComponent(existing.id)}`, { name }))
+      : await run(() => postJson('/api/sites', { name }));
     if (ok) onSaved();
   };
   // Stays open while saving, so the answer has a form to close.

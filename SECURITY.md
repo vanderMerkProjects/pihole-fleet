@@ -39,15 +39,44 @@ configuration, so treat it like the Pi-hole admin interface itself.
   out revokes the session immediately, and a restart signs everyone out. A
   Cloudflare Access session is only honoured while Access keeps sending a
   valid JWT.
-- Failed logins are limited per client and fleet-wide. Proxy headers are not
+- Over HTTPS the cookies have the `__Host-` prefix, so another subdomain can't set them.
+- Request bodies are only read from signed-in users (and valid tokens), apart
+  from small ones for signing in and setup.
+- Failed logins are limited per client (an IPv4 address or an IPv6 /64) and fleet-wide. Proxy headers are not
   trusted unless `TRUST_PROXY` is set.
 - Every change is logged as a JSON line on stdout (user, action, per-instance
-  result).
+  result). So is every sign-in, and every failed one as `"action":"login.failed"`
+  with the client's `ip`, for tools such as fail2ban or CrowdSec.
 
 - Backups are Teleporter archives and contain the Pi-hole password hash. Local backup files
   are written readable by the owner only; set `BACKUP_PASSPHRASE` to encrypt them (AES-256-GCM, scrypt).
   Backup destination credentials stay on the server. Backup names from requests are validated and rebuilt,
   so a request can only address backup objects.
+
+## Facing the internet
+
+The app is built to be reachable from the internet, but it can change your DNS,
+so give it as little exposure as you can. A VPN, or a sign-in layer in front of
+it, is safer than an open port. If you do expose it:
+
+1. **Use HTTPS**, and set `BASE_URL` to the https address. That also makes the
+   cookies HTTPS-only and turns on HSTS. Don't publish the plain HTTP port.
+2. **Set `TRUST_PROXY`** to the address or network of your reverse proxy, not to
+   `true`. Without it every visitor counts as one address, so a stranger's
+   failed sign-ins also block you.
+3. **Prefer single sign-on or Cloudflare Access with multi-factor sign-in.** The
+   built-in password login has no second factor. If you use it, choose a long,
+   unique password (new ones need at least 12 characters). With single sign-on,
+   set an allowlist.
+4. **Never turn sign-in off** (`AUTH_DISABLED`) unless another layer signs people
+   in on every path.
+5. **Give API tokens an end date** and only the scopes they need. Block `/api/v1` at
+   the proxy if you don't use tokens from outside.
+
+The Sign-in page warns about the settings in this list that it can check.
+
+What remains: a flood of failed sign-ins can use up the fleet-wide limit, which delays
+password sign-in for everyone until it stops. Single sign-on isn't affected.
 
 ## Recommendations
 

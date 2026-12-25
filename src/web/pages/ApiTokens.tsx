@@ -38,7 +38,7 @@ export function ApiTokens() {
 
   const load = useCallback(async () => {
     const loaded = await run(() =>
-      Promise.all([getJson<ApiTokenSettingsView>('/api/admin/tokens'), getJson<SiteSettingsView>('/api/admin/sites')])
+      Promise.all([getJson<ApiTokenSettingsView>('/api/admin/tokens'), getJson<SiteSettingsView>('/api/site-settings')])
     );
     if (!loaded) return;
     setView(loaded[0]);
@@ -171,6 +171,8 @@ function TokenForm({
   const [scopes, setScopes] = useState<ApiScope[]>(['read']);
   const [days, setDays] = useState<number | null>(90);
   const { busy, error, run } = useBusy();
+  // Such a token could move any Pi-hole into its own sites.
+  const managesSites = scopes.includes('sites');
   const taken = names.includes(name.trim().toLowerCase());
   // Stays open while the token is being made, so its answer has a form to close.
   const close = () => {
@@ -182,7 +184,7 @@ function TokenForm({
   };
   const save = async (e: FormEvent) => {
     e.preventDefault();
-    const input: ApiTokenInput = { name: name.trim(), scopes, expiresInDays: days, ...(sites ? { sites: chosen } : {}) };
+    const input: ApiTokenInput = { name: name.trim(), scopes, expiresInDays: days, ...(sites ? { sites: managesSites ? 'all' : chosen } : {}) };
     const c = await run(() => postJson<ApiTokenCreated>('/api/admin/tokens', input));
     if (c) onCreated(c);
   };
@@ -217,11 +219,13 @@ function TokenForm({
         {sites && (
           <fieldset className="group">
             <legend>Sites</legend>
+            {managesSites && <p className="muted small">All sites, because this token can change them.</p>}
             {sites.map((s) => (
               <label key={s.id} className="inline">
                 <input
                   type="checkbox"
-                  checked={chosen.includes(s.id)}
+                  checked={managesSites || chosen.includes(s.id)}
+                  disabled={managesSites}
                   onChange={(e) => {
                     const on = e.target.checked;
                     setChosen((cur) => (on ? [...cur, s.id] : cur.filter((x) => x !== s.id)));
@@ -250,7 +254,7 @@ function TokenForm({
           <button type="button" onClick={close} disabled={busy}>
             Cancel
           </button>
-          <button type="submit" className="primary" disabled={busy || scopes.length === 0 || taken || (sites !== null && chosen.length === 0)}>
+          <button type="submit" className="primary" disabled={busy || scopes.length === 0 || taken || (sites !== null && !managesSites && chosen.length === 0)}>
             Create token
           </button>
         </div>

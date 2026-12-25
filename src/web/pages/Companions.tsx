@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
 import type { CompanionHistoryView, CompanionRange, CompanionUnit, CompanionView } from '../../shared/types.js';
 import { getJson } from '../api';
 import { ErrorBox, fmt, timeAgo, useBusy } from '../components';
@@ -13,7 +14,15 @@ const RANGES: [CompanionRange, string][] = [
 
 const rangeSeconds = (r: CompanionRange) => (r === '1h' ? 3600 : r === '24h' ? 86_400 : 604_800);
 
-const KIND_LABEL ={ unbound: 'Unbound', dnsdist: 'dnsdist' } as const;
+// Dot and words for each state.
+export const COMPANION_STATE = {
+  ok: { dot: 'ok', text: 'up' },
+  down: { dot: 'bad', text: 'down' },
+  error: { dot: 'bad', text: 'no reading' },
+  waiting: { dot: 'warn', text: 'waiting for the first reading' },
+} as const;
+
+const KIND_LABEL = { unbound: 'Unbound', dnsdist: 'dnsdist' } as const;
 
 // Unbound and dnsdist stats, next to the Pi-holes they serve.
 export function Companions() {
@@ -78,7 +87,8 @@ export function Companions() {
       <ErrorBox error={error} />
       {list?.length === 0 && (
         <p className="muted">
-          No Unbound or dnsdist endpoints are set up. Add them under <code>companions:</code> in the config file (see the README).
+          No Unbound or dnsdist endpoints are set up. Add them on the <Link to="/companion-settings">settings page</Link>, or under{' '}
+          <code>companions:</code> in the config file.
         </p>
       )}
       {shown.map((c) => (
@@ -111,8 +121,7 @@ function CompanionCard({ c, range, wanted }: { c: CompanionView; range: Companio
   const h = history?.range === range ? history.view : null;
   const end = history?.at ?? 0;
 
-  const dot = c.state === 'ok' ? 'ok' : c.state === 'waiting' ? 'warn' : 'bad';
-  const stateText = { ok: 'up', down: 'down', error: 'no reading', waiting: 'waiting for the first reading' }[c.state];
+  const { dot, text: stateText } = COMPANION_STATE[c.state];
   return (
     <section className={`card companion ${c.state === 'ok' || c.state === 'waiting' ? '' : 'down'}`}>
       <div className="row between wrap">

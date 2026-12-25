@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from 'react';
+import { MIN_PASSWORD } from '../../shared/auth.js';
 import type { SetupInput } from '../../shared/types.js';
 import { postJson } from '../api';
 import { ErrorBox, Logo, useBusy } from '../components';
@@ -60,13 +61,13 @@ export function Setup({ onDone }: { onDone: () => void }) {
               <input value={username} onChange={(e) => { setUsername(e.target.value); }} autoComplete="username" required />
             </label>
             <label>
-              Password
+              Password (at least {MIN_PASSWORD} characters)
               <input
                 type="password"
                 value={password}
                 onChange={(e) => { setPassword(e.target.value); }}
                 autoComplete="new-password"
-                minLength={8}
+                minLength={MIN_PASSWORD}
                 required
               />
             </label>

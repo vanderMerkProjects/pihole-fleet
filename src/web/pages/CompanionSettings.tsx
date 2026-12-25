@@ -9,10 +9,17 @@ import type {
   CompanionSettingsView,
   CompanionTargetFields,
   CompanionTargetInput,
+  CompanionView,
+  PrometheusStatusView,
 } from '../../shared/types.js';
 import { getJson, postJson, sendJson } from '../api';
-import { ErrorBox, InstancePicker, Modal, type Selection, useBusy } from '../components';
+import { ErrorBox, InstancePicker, Modal, type Selection, TestPassed, timeAgo, useBusy, useTest } from '../components';
 import { useInstances } from '../instances';
+import { COMPANION_STATE } from './Companions';
+
+// A new endpoint, filled in from series found in Prometheus.
+type Found = PrometheusStatusView['found'][number];
+type Editing = CompanionEndpointSettingsView | 'new' | { found: Found };
 
 const kindLabel = (k: CompanionKind) => (k === 'unbound' ? 'Unbound' : 'dnsdist');
 
@@ -21,19 +28,28 @@ const kindLabel = (k: CompanionKind) => (k === 'unbound' ? 'Unbound' : 'dnsdist'
 // or config file are read-only here; the others are stored by the app.
 export function CompanionSettings({ onChanged }: { onChanged: () => Promise<void> }) {
   const [view, setView] = useState<CompanionSettingsView | null>(null);
-  const [editing, setEditing] = useState<CompanionEndpointSettingsView | 'new' | null>(null);
+  const [editing, setEditing] = useState<Editing | null>(null);
+  // What each endpoint reads now; empty until known.
+  const [states, setStates] = useState<CompanionView[]>([]);
   const { busy, error, run } = useBusy();
 
+  // Only fills the Status column, so a failure just leaves that empty.
+  const loadStates = useCallback(async () => {
+    setStates(await getJson<CompanionView[]>('/api/companions').catch(() => []));
+  }, []);
   const load = useCallback(async () => {
     const v = await run(() => getJson<CompanionSettingsView>('/api/admin/companions'));
     if (v) setView(v);
-  }, [run]);
+    await loadStates();
+  }, [run, loadStates]);
   useEffect(() => {
     void load();
-  }, [load]);
+    const t = setInterval(() => void loadStates(), 60_000);
+    return () => { clearInterval(t); };
+  }, [load, loadStates]);
 
   // The stats page shows up once there is an endpoint, and goes with the last.
-  const changed = async (from?: CompanionEndpointSettingsView | 'new') => {
+  const changed = async (from?: Editing) => {
     setEditing((current) => (from !== undefined && current === from ? null : current));
     await load();
     await onChanged();
@@ -78,6 +94,7 @@ export function CompanionSettings({ onChanged }: { onChanged: () => Promise<void
               <tr>
                 <th>Name</th>
                 <th>Kind</th>
+                <th>Status</th>
                 <th>Read from</th>
                 <th>Pi-holes</th>
                 <th>Set by</th>
@@ -91,6 +108,9 @@ export function CompanionSettings({ onChanged }: { onChanged: () => Promise<void
                     <b>{e.name}</b>
                   </td>
                   <td>{kindLabel(e.kind)}</td>
+                  <td>
+                    <EndpointState state={states.find((s) => s.name === e.name)} />
+                  </td>
                   <td className="mono wrap-any">
                     {e.read === 'prometheus' && <span className="tag">Prometheus</span>} {e.target}
                   </td>
@@ -114,10 +134,11 @@ export function CompanionSettings({ onChanged }: { onChanged: () => Promise<void
           </table>
         </div>
       )}
-      {view && <PrometheusCard view={view} onChanged={() => void changed()} />}
+      {view && <PrometheusCard view={view} onChanged={() => void changed()} onAdd={(found) => { setEditing({ found }); }} />}
       {editing && view && (
         <EndpointForm
-          existing={editing === 'new' ? null : editing}
+          existing={editing === 'new' || 'found' in editing ? null : editing}
+          found={editing !== 'new' && 'found' in editing ? editing.found : null}
           hasPrometheus={view.prometheus !== null}
           onClose={() => { setEditing(null); }}
           onSaved={() => void changed(editing)}
@@ -127,7 +148,95 @@ export function CompanionSettings({ onChanged }: { onChanged: () => Promise<void
   );
 }
 
-function PrometheusCard({ view, onChanged }: { view: CompanionSettingsView; onChanged: () => void }) {
+function EndpointState({ state }: { state: CompanionView | undefined }) {
+  if (!state) return <span className="muted">—</span>;
+  const { dot, text } = COMPANION_STATE[state.state];
+  return (
+    <>
+      <span className={`dot ${dot}`} />
+      {text}
+      {state.checkedAt !== null && <span className="muted small"> · {timeAgo(state.checkedAt)}</span>}
+      {state.error && <div className="warn-text small">{state.error}</div>}
+    </>
+  );
+}
+
+// Whether the server answers, and which Unbound and dnsdist series it has:
+// without an endpoint that reads them, nothing else in the app shows that.
+function PrometheusStatus({ view, onAdd }: { view: CompanionSettingsView; onAdd: (f: Found) => void }) {
+  const [status, setStatus] = useState<PrometheusStatusView | null>(null);
+  const { busy, error, run } = useBusy();
+  const check = useCallback(async () => {
+    const s = await run(() => getJson<PrometheusStatusView | null>('/api/admin/companions/prometheus/status'));
+    if (s !== undefined) setStatus(s);
+  }, [run]);
+  // Again when the server or the endpoints change.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: checks again on a change of view
+  useEffect(() => {
+    void check();
+    const t = setInterval(() => void check(), 60_000);
+    return () => { clearInterval(t); };
+  }, [check, view]);
+  if (error) return <ErrorBox error={error} />;
+  if (!status) return <p className="muted small">Checking…</p>;
+  return (
+    <>
+      <div className="row gap wrap">
+        <span>
+          <span className={`dot ${status.ok ? 'ok' : 'bad'}`} />
+          <b>{status.ok ? 'Connected' : 'Not answering'}</b> <span className="muted small">· {timeAgo(status.checkedAt)}</span>
+        </span>
+        <button type="button" disabled={busy} onClick={() => void check()}>
+          {busy ? 'Checking…' : 'Check again'}
+        </button>
+      </div>
+      {status.error && <div className="error-box">{status.error}</div>}
+      {status.ok && status.found.length === 0 && (
+        <p className="note small">
+          It has no Unbound or dnsdist metrics yet. Let Prometheus scrape unbound_exporter or dnsdist, then check again.
+        </p>
+      )}
+      {status.found.length > 0 && (
+        <div className="table-wrap top-gap">
+          <table className="compact">
+            <thead>
+              <tr>
+                <th>Found in Prometheus</th>
+                <th>Labels</th>
+                <th>Shown as</th>
+              </tr>
+            </thead>
+            <tbody>
+              {status.found.map((f) => (
+                <tr key={JSON.stringify([f.kind, f.labels])}>
+                  <td>{kindLabel(f.kind)}</td>
+                  <td className="mono wrap-any">{f.labels.map(([k, v]) => `${k}="${v}"`).join(', ')}</td>
+                  <td>
+                    {f.usedBy ?? (
+                      <button type="button" onClick={() => { onAdd(f); }}>
+                        Add
+                      </button>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </>
+  );
+}
+
+function PrometheusCard({
+  view,
+  onChanged,
+  onAdd,
+}: {
+  view: CompanionSettingsView;
+  onChanged: () => void;
+  onAdd: (f: Found) => void;
+}) {
   const p = view.prometheus;
   const [open, setOpen] = useState(false);
   const { busy, error, run } = useBusy();
@@ -135,8 +244,9 @@ function PrometheusCard({ view, onChanged }: { view: CompanionSettingsView; onCh
   if (p?.source === 'env') {
     return (
       <div className="card top-gap">
-        <strong>Prometheus server</strong>
+        <h2>Prometheus server</h2>
         <p className="mono wrap-any">{p.url}</p>
+        <PrometheusStatus view={view} onAdd={onAdd} />
         <p className="muted small">Set in the environment or config file; change it there.</p>
       </div>
     );
@@ -148,7 +258,7 @@ function PrometheusCard({ view, onChanged }: { view: CompanionSettingsView; onCh
   return (
     <div className="card top-gap">
       <div className="row gap between">
-        <strong>Prometheus server</strong>
+        <h2>Prometheus server</h2>
         {!open && (
           <div className="row gap">
             <button type="button" disabled={busy} onClick={() => { setOpen(true); }}>
@@ -163,6 +273,7 @@ function PrometheusCard({ view, onChanged }: { view: CompanionSettingsView; onCh
         )}
       </div>
       {!open && <p className={p ? 'mono wrap-any' : 'muted small'}>{p ? p.url : 'Only needed for endpoints read from Prometheus.'}</p>}
+      {!open && p && <PrometheusStatus view={view} onAdd={onAdd} />}
       <ErrorBox error={error} />
       {open && (
         <TargetEditor
@@ -198,33 +309,28 @@ function TargetEditor({
   onSaved: () => void;
 }) {
   const [target, setTarget] = useState(() => targetState(fields));
-  const [testedFor, setTestedFor] = useState<string | null>(null);
   const { busy, error, run } = useBusy();
   const input = () => targetInput(target);
-  const test = async () => {
-    const t = input();
-    setTestedFor(null);
-    if (await run(() => postJson(testPath, t))) setTestedFor(JSON.stringify(t));
-  };
+  const { test, testing, tested, reset } = useTest(run, input, (v) => postJson(testPath, v));
   const submit = async (e: FormEvent) => {
     e.preventDefault();
-    setTestedFor(null);
+    reset();
     if (await run(() => save(input()))) onSaved();
   };
   return (
     <form className="form" onSubmit={(e) => void submit(e)}>
       <TargetInputs value={target} onChange={setTarget} stored={fields} placeholder={placeholder} />
       <ErrorBox error={error} />
-      {testedFor !== null && testedFor === JSON.stringify(input()) && <p className="small">Prometheus answered with these settings.</p>}
+      {tested && <TestPassed title="Connection works">Prometheus answers queries at this address.</TestPassed>}
       <div className="row gap end">
         <button type="button" onClick={onClose}>
           Cancel
         </button>
         <button type="button" disabled={busy} onClick={() => void test()}>
-          Test
+          {testing ? 'Testing…' : 'Test'}
         </button>
         <button type="submit" className="primary" disabled={busy}>
-          {busy ? 'Checking…' : 'Save'}
+          {busy && !testing ? 'Checking…' : 'Save'}
         </button>
       </div>
     </form>
@@ -342,30 +448,38 @@ function TargetInputs({
   );
 }
 
+// "unbound 192.0.2.10" for a target 192.0.2.10:9167.
+function foundName(f: Found | null): string {
+  if (!f) return '';
+  const instance = f.labels.find(([k]) => k === 'instance')?.[1].replace(/:\d+$/, '') ?? '';
+  return `${f.kind} ${instance}`.trim().slice(0, 64);
+}
+
 function EndpointForm({
   existing,
+  found,
   hasPrometheus,
   onClose,
   onSaved,
 }: {
   existing: CompanionEndpointSettingsView | null;
+  found: Found | null;
   hasPrometheus: boolean;
   onClose: () => void;
   onSaved: () => void;
 }) {
   const f = existing?.fields ?? null;
-  const [name, setName] = useState(existing?.name ?? '');
-  const [kind, setKind] = useState<CompanionKind>(existing?.kind ?? 'unbound');
+  const [name, setName] = useState(existing?.name ?? foundName(found));
+  const [kind, setKind] = useState<CompanionKind>(existing?.kind ?? found?.kind ?? 'unbound');
   const [instances, setInstances] = useState<Selection>(existing?.instances.length ? existing.instances : null);
   // Pi-holes that were removed since are left out (the picker doesn't show
   // them either); none left means choosing again, not "all".
   const known = useInstances().map((i) => i.name);
   const chosen = instances === null ? null : instances.filter((n) => known.includes(n));
-  const [read, setRead] = useState<'scrape' | 'prometheus'>(f?.type ?? 'scrape');
+  const [read, setRead] = useState<'scrape' | 'prometheus'>(f?.type ?? (found ? 'prometheus' : 'scrape'));
   const scrape = f?.type === 'scrape' ? f : null;
   const [target, setTarget] = useState(() => targetState(scrape));
-  const [labels, setLabels] = useState<[string, string][]>(f?.type === 'prometheus' ? f.labels : [['job', ''], ['instance', '']]);
-  const [testedFor, setTestedFor] = useState<string | null>(null);
+  const [labels, setLabels] = useState<[string, string][]>(f?.type === 'prometheus' ? f.labels : (found?.labels ?? [['job', ''], ['instance', '']]));
   const { busy, error, run } = useBusy();
 
   const input = (): CompanionEndpointInput => ({
@@ -378,16 +492,11 @@ function EndpointForm({
         : { type: 'prometheus', labels: labels.filter(([k, v]) => k.trim() || v.trim()) },
   });
   const base = existing ? `/api/admin/companions/endpoints/${encodeURIComponent(existing.name)}` : '/api/admin/companions/endpoints';
-  const test = async () => {
-    const body = input();
-    setTestedFor(null);
-    if (await run(() => postJson(`${base}/test`, body))) setTestedFor(JSON.stringify(body));
-  };
-  const tested = testedFor !== null && testedFor === JSON.stringify(input());
+  const { test, testing, tested, reset } = useTest(run, input, (v) => postJson(`${base}/test`, v));
   // Saving reads the endpoint again on the server.
   const save = async (e: FormEvent) => {
     e.preventDefault();
-    setTestedFor(null);
+    reset();
     const ok = existing ? await run(() => sendJson('PUT', base, input())) : await run(() => postJson(base, input()));
     if (ok) onSaved();
   };
@@ -459,16 +568,16 @@ function EndpointForm({
           </fieldset>
         )}
         <ErrorBox error={error} />
-        {tested && <p className="small">Read: the endpoint answered with {kindLabel(kind)} stats.</p>}
+        {tested && <TestPassed title="Endpoint works">It answered with {kindLabel(kind)} stats.</TestPassed>}
         <div className="row gap end">
           <button type="button" onClick={onClose}>
             Cancel
           </button>
           <button type="button" disabled={busy} onClick={() => void test()}>
-            Test
+            {testing ? 'Testing…' : 'Test'}
           </button>
           <button type="submit" className="primary" disabled={busy || chosen?.length === 0}>
-            {busy ? 'Checking…' : 'Save'}
+            {busy && !testing ? 'Checking…' : 'Save'}
           </button>
         </div>
       </form>
