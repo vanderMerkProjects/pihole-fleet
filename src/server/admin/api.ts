@@ -15,7 +15,7 @@ import type {
   SiteSettingsInput,
   SiteSettingsView,
 } from '../../shared/types.js';
-import type { ApiTokenCreated, ApiTokenInput, ApiTokenSettingsView } from '../../shared/api.js';
+import type { ApiTokenCreated, ApiTokenInput, ApiTokenSettingsView, ApiTokenUpdate } from '../../shared/api.js';
 import type { Session } from '../auth/session.js';
 import type { Via } from '../auth/warnings.js';
 
@@ -94,5 +94,9 @@ export interface AdminApi {
   apiTokens(): ApiTokenSettingsView;
   // Returns the token itself, which is not stored and can't be shown again.
   createApiToken(input: ApiTokenInput, session: Session): Promise<ApiTokenCreated>;
+  // Name, scopes and sites; the token's value stays the same.
+  updateApiToken(name: string, input: ApiTokenUpdate, session: Session): Promise<void>;
+  // A new value with the same access and end date; the old one stops at once.
+  replaceApiToken(name: string, session: Session): Promise<ApiTokenCreated>;
   removeApiToken(name: string, session: Session): Promise<void>;
 }

@@ -9,6 +9,7 @@ import { destinationIdSchema, scheduleSchema } from '../backups/config.js';
 import { HEADER_NAME, labelPairsSchema } from '../companions/config.js';
 import { DEFAULT_ALLOWLIST_CLAIM } from '../config.js';
 import { parseBody } from '../routes/context.js';
+import { API_SCOPES } from '../../shared/api.js';
 import { scopesSchema, tokenNameSchema, tokenSitesSchema } from '../api/tokens.js';
 import { siteIdSchema } from '../sites.js';
 import { AdminError, type AdminApi } from './api.js';
@@ -154,6 +155,15 @@ const tokenSchema = z.object({
   scopes: scopesSchema,
   expiresInDays: z.number().int().min(1).max(3650).nullable(),
   sites: tokenSitesSchema.optional(),
+});
+
+const tokenUpdateSchema = z.object({
+  name: tokenNameSchema,
+  scopes: scopesSchema,
+  sites: tokenSitesSchema.optional(),
+  confirmed: z
+    .object({ scopes: z.array(z.enum(API_SCOPES)), sites: z.union([z.literal('all'), z.array(z.string().max(64)).max(500)]) })
+    .optional(),
 });
 
 type Handler = (req: Request, res: Response, session: Session) => Promise<void>;
@@ -367,6 +377,16 @@ export function adminRouter(admin: AdminApi): Router {
     const body = parseBody(tokenSchema, req, res);
     if (!body) return;
     res.status(201).json(await admin.createApiToken(body, s));
+  }));
+  r.put('/admin/tokens/:name', handle(async (req, res, s) => {
+    const body = parseBody(tokenUpdateSchema, req, res);
+    if (!body) return;
+    await admin.updateApiToken(String(req.params.name), body, s);
+    ok(res);
+  }));
+  r.post('/admin/tokens/:name/replace', handle(async (req, res, s) => {
+    res.set('Cache-Control', 'no-store');
+    res.json(await admin.replaceApiToken(String(req.params.name), s));
   }));
   r.delete('/admin/tokens/:name', handle(async (req, res, s) => {
     await admin.removeApiToken(String(req.params.name), s);

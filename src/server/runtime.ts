@@ -56,7 +56,7 @@ import {
 } from './companions/config.js';
 import { CompanionMonitor } from './companions/monitor.js';
 import { type StoredToken, TokenStore, newToken } from './api/tokens.js';
-import type { ApiTokenCreated, ApiTokenInput, ApiTokenSettingsView } from '../shared/api.js';
+import { addedAccess, type ApiTokenCreated, type ApiTokenInput, type ApiTokenSettingsView, type ApiTokenUpdate, type TokenAccess } from '../shared/api.js';
 import { Prometheus } from './companions/prometheus.js';
 import { OidcTestStaleError, type OidcTestHooks } from './auth/index.js';
 import { VersionChecker } from './version.js';
@@ -109,6 +109,19 @@ function oidcView(c: OidcConfig): OidcSettingsView {
     acceptStringEmailVerified: c.acceptStringEmailVerified,
     allowlistClaim: c.allowlistClaim,
   };
+}
+
+const sitesText = (sites: TokenAccess['sites']) => (sites === 'all' ? 'all' : sites.join(', '));
+const accessText = (a: TokenAccess) =>
+  [a.scopes.length ? `scopes: ${a.scopes.join(', ')}` : '', a.sites.length ? `sites: ${sitesText(a.sites)}` : ''].filter(Boolean).join('; ');
+
+// "All" includes sites added later. Only a token that manages sites needs
+// that; any other names its sites. Returns whether this one manages them.
+function checkTokenSites(input: { scopes: TokenAccess['scopes']; sites?: TokenAccess['sites'] | undefined }): boolean {
+  const manages = input.scopes.includes('sites');
+  if (manages && Array.isArray(input.sites)) throw new AdminError(400, 'A token with the Sites scope must be for all sites');
+  if (!manages && input.sites === 'all') throw new AdminError(400, 'Name the sites: only a token with the Sites scope is for all sites');
+  return manages;
 }
 
 export class Runtime implements AdminApi {
@@ -630,7 +643,7 @@ export class Runtime implements AdminApi {
     if (id === sites.defaultId) return 'This is the default site: choose another one first';
     if (id === sites.originalId) return 'Sync jobs, backup selections and API tokens that name no site belong to this one. Rename it instead';
     const token = apiTokens.find((t) => Array.isArray(t.sites) && t.sites.includes(id));
-    return token ? `API token "${token.name}" is for this site: remove the token first` : null;
+    return token ? `API token "${token.name}" is for this site: change or remove the token first` : null;
   }
 
   // The stored sites to change, with what was implied until now written down:
@@ -1224,8 +1237,7 @@ export class Runtime implements AdminApi {
   }
 
   async createApiToken(input: ApiTokenInput, session: Session): Promise<ApiTokenCreated> {
-    const managesSites = input.scopes.includes('sites');
-    if (managesSites && Array.isArray(input.sites)) throw new AdminError(400, 'A token with the Sites scope must be for all sites');
+    const managesSites = checkTokenSites(input);
     // Written down, so the token still works after it adds a second site.
     const sites = managesSites ? 'all' : input.sites;
     const { token, sha256 } = newToken();
@@ -1251,39 +1263,107 @@ export class Runtime implements AdminApi {
           throw new AdminError(409, `There already is an API token named "${input.name}".`);
         }
         list.push(stored);
+        return `${input.name} (${input.scopes.join(', ')}; sites: ${sitesText(this.tokenAccess(stored).sites)})`;
       },
       session.u,
-      'token.create',
-      `${input.name} (${input.scopes.join(', ')})`
+      'token.create'
     );
     return { name: input.name, token };
+  }
+
+  // A token that names no site has the original one.
+  private tokenAccess(t: StoredToken): TokenAccess {
+    return { scopes: t.scopes, sites: t.sites ?? [this.merged.cfg.sites.originalId] };
+  }
+
+  // A stored token to change. Names are unique ignoring case.
+  private storedToken(list: StoredToken[], name: string): StoredToken {
+    // A config-file token wins over a stored one of the same name, so changing
+    // the stored one would leave the token working as it did.
+    if (this.envCfg.apiTokens.some((t) => t.name.toLowerCase() === name.toLowerCase())) {
+      throw new AdminError(409, `API token "${name}" is set in the config file; change it there.`);
+    }
+    const token = list.find((t) => t.name.toLowerCase() === name.toLowerCase());
+    if (!token) throw new AdminError(404, `There is no API token named "${name}".`);
+    return token;
+  }
+
+  async updateApiToken(name: string, input: ApiTokenUpdate, session: Session): Promise<void> {
+    const managesSites = checkTokenSites(input);
+    await this.changeTokens(
+      (list) => {
+        const token = this.storedToken(list, name);
+        const key = input.name.toLowerCase();
+        if ([...this.envCfg.apiTokens, ...list.filter((t) => t !== token)].some((t) => t.name.toLowerCase() === key)) {
+          throw new AdminError(409, `There already is an API token named "${input.name}".`);
+        }
+        const before = this.tokenAccess(token);
+        let sites = managesSites ? 'all' : (input.sites ?? token.sites);
+        // Without the Sites scope a token keeps the sites there are now, and
+        // gets no new ones by itself.
+        if (!managesSites && sites === 'all') sites = this.merged.cfg.sites.list.map((s) => s.id);
+        if (Array.isArray(sites)) {
+          sites = [...new Set(sites)];
+          // One it already has may be gone by now.
+          for (const id of sites) if (before.sites === 'all' || !before.sites.includes(id)) this.knownSite(id);
+        }
+        const from = token.name;
+        token.name = input.name;
+        token.scopes = [...input.scopes];
+        if (sites !== undefined) token.sites = sites;
+        const after = this.tokenAccess(token);
+        // Compared with the token as it is now, which may have lost access
+        // since the user opened it.
+        const added = addedAccess(before, after);
+        if (added && (!input.confirmed || addedAccess(input.confirmed, added))) {
+          throw new AdminError(409, `This gives the token more access than was confirmed (${accessText(added)}). Open it again and check the change.`);
+        }
+        return `${from === token.name ? from : `${from} → ${token.name}`}; scopes: ${before.scopes.join(', ')} → ${after.scopes.join(', ')}; sites: ${sitesText(before.sites)} → ${sitesText(after.sites)}`;
+      },
+      session.u,
+      'token.update'
+    );
+  }
+
+  async replaceApiToken(name: string, session: Session): Promise<ApiTokenCreated> {
+    const { token: value, sha256 } = newToken();
+    let current = name;
+    await this.changeTokens(
+      (list) => {
+        const token = this.storedToken(list, name);
+        if (token.expires && Date.parse(token.expires) <= Date.now()) {
+          throw new AdminError(409, `API token "${token.name}" has expired, and a new value would be too. Make a new token instead.`);
+        }
+        current = token.name;
+        token.sha256 = sha256;
+        token.created = new Date().toISOString();
+        token.createdBy = session.u;
+        return `${token.name} (${accessText(this.tokenAccess(token))})`;
+      },
+      session.u,
+      'token.replace'
+    );
+    return { name: current, token: value };
   }
 
   async removeApiToken(name: string, session: Session): Promise<void> {
     await this.changeTokens(
       (list) => {
-        // Names are unique ignoring case.
-        // A config-file token wins over a stored one of the same name, so
-        // removing the stored one would leave the token working.
-        if (this.envCfg.apiTokens.some((t) => t.name.toLowerCase() === name.toLowerCase())) {
-          throw new AdminError(409, `API token "${name}" is set in the config file; remove it there.`);
-        }
-        const i = list.findIndex((t) => t.name.toLowerCase() === name.toLowerCase());
-        if (i < 0) throw new AdminError(404, `There is no API token named "${name}".`);
-        list.splice(i, 1);
+        list.splice(list.indexOf(this.storedToken(list, name)), 1);
+        return name;
       },
       session.u,
-      'token.remove',
-      name
+      'token.remove'
     );
   }
 
-  private changeTokens(change: (list: StoredToken[]) => void, user: string, action: string, detail: string): Promise<void> {
+  // `change` returns what the activity log says about it.
+  private changeTokens(change: (list: StoredToken[]) => string, user: string, action: string): Promise<void> {
     return this.queue(async () => {
       const file = this.requireFile();
       const next = structuredClone(this.stored ?? emptySettings());
       const list = next.apiTokens ?? [];
-      change(list);
+      const detail = change(list);
       next.apiTokens = list;
       const merged = mergeSettings(this.envCfg, next);
       invalid(merged);

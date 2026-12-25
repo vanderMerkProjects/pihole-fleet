@@ -71,6 +71,30 @@ export interface ApiTokenInput {
   sites?: 'all' | string[] | undefined;
 }
 
+export interface TokenAccess {
+  scopes: ApiScope[];
+  // 'all' includes sites added later.
+  sites: 'all' | string[];
+}
+
+// A change of a token; its value and end date stay.
+export interface ApiTokenUpdate {
+  name: string;
+  scopes: ApiScope[];
+  // Left out: as they are.
+  sites?: 'all' | string[] | undefined;
+  // The added access the user agreed to. Anything added beyond it is refused.
+  confirmed?: TokenAccess | undefined;
+}
+
+// What `after` allows that `before` doesn't; null when nothing.
+export function addedAccess(before: TokenAccess, after: TokenAccess): TokenAccess | null {
+  const scopes = after.scopes.filter((s) => !before.scopes.includes(s));
+  const had = before.sites;
+  const sites = had === 'all' ? [] : after.sites === 'all' ? 'all' : after.sites.filter((s) => !had.includes(s));
+  return scopes.length || sites.length ? { scopes, sites } : null;
+}
+
 // The token itself, shown once.
 export interface ApiTokenCreated {
   name: string;

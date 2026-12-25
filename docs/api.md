@@ -39,7 +39,7 @@ Teleporter exports and backups hold the Pi-holes' secrets, such as password hash
 why downloading them needs `backups`, not `read`.
 
 No token can reach the admin pages: Pi-hole instances, Sign-in, backup and companion settings,
-and the API tokens themselves. Those need a signed-in session. Sites are the exception: see [Managing sites](#managing-sites).
+and the API tokens themselves, so a token can never change a token, including itself. Those need a signed-in session. Sites are the exception: see [Managing sites](#managing-sites).
 
 ## Sites
 
@@ -92,6 +92,17 @@ When the app stores its settings (`DATA_DIR` is set), make tokens on the **API t
 Pick a name, the scopes, the sites (once there are several), and when the token expires (30 days, 90 days, a year or never). The
 token appears once, when it is made: copy it then. The app keeps only a SHA-256 hash of it.
 
+**Edit** changes the name, scopes and sites of a token. Its value stays the same, so nothing that uses it
+needs an update, and it isn't shown again. The change counts from the next request. Added scopes and
+sites are listed for you to confirm first. The end date can't be changed.
+
+**Replace token** gives it a new value, shown once, for when the old one has leaked. The old value stops at once;
+the name, scopes, sites and end date stay.
+
+A new site is never added to a token that names its sites. Only a token for all sites covers new ones: one with
+the `sites` scope, or with `sites: all` in the config file. When you take the `sites` scope away, the token keeps
+the sites there are at that moment unless you choose others.
+
 Removing a token stops it at once. The page also shows when each token was last used since the
 app started.
 
@@ -119,7 +130,7 @@ It prints the token, to give to the tool that uses it, and its hash for the conf
 hash in quotes: YAML would read a hash of only digits as a number. For a token you already have, pass it as an argument to get its hash.
 
 A token in the config file wins over one made in the app with the same name (names are compared
-ignoring case). The app lists it as set by the config file and can't remove it.
+ignoring case). The app lists it as set by the config file and can't change or remove it.
 
 ## Errors
 
@@ -133,6 +144,8 @@ ignoring case). The app lists it as set by the config file and can't remove it.
 Errors come back as JSON: `{"error": "…"}`.
 
 ## Activity log
+
+Changes of the tokens themselves show who made them, with the scopes and sites before and after.
 
 Changes made with a token appear in the activity log as `token:<name>`, so you can see which
 tool did what.
